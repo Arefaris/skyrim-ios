@@ -522,6 +522,8 @@ static void perf_report(void) {
 // where Xcode can open it. It records every draw with its full state, which is the right
 // instrument for "which draw painted this pixel" -- but the file is only readable in Xcode's
 // GPU debugger, so it is for the person at the keyboard, not for anything here.
+static id<MTLCaptureScope> cap_scope;
+
 static void gpu_capture_begin(void) {
     static int done;
     if (done) return;
@@ -533,19 +535,31 @@ static void gpu_capture_begin(void) {
         fprintf(stderr, "[capture] GPU trace documents unavailable; set METAL_CAPTURE_ENABLED=1\n");
         return;
     }
+    // Capture a scope on the command queue, not the device. Capturing the device produced a
+    // trace with no commands in it at all: the frame's command buffers are created and
+    // committed on the queue, and a scope is what marks the boundary Metal records between.
+    cap_scope = [mgr newCaptureScopeWithCommandQueue:queue];
+    cap_scope.label = @"frame";
     MTLCaptureDescriptor *d = [MTLCaptureDescriptor new];
-    d.captureObject = dev;
+    d.captureObject = cap_scope;
     d.destination = MTLCaptureDestinationGPUTraceDocument;
     d.outputURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
     NSError *e = nil;
-    if ([mgr startCaptureWithDescriptor:d error:&e])
-        fprintf(stderr, "[capture] capturing one frame to %s\n", path);
-    else
+    if (![mgr startCaptureWithDescriptor:d error:&e]) {
         fprintf(stderr, "[capture] failed: %s\n", e.localizedDescription.UTF8String);
+        cap_scope = nil;
+        return;
+    }
+    [cap_scope beginScope];
+    fprintf(stderr, "[capture] capturing one frame to %s\n", path);
 }
 static void gpu_capture_end(void) {
+    if (!cap_scope) return;
+    [cap_scope endScope];
+    cap_scope = nil;
     MTLCaptureManager *mgr = MTLCaptureManager.sharedCaptureManager;
-    if (mgr.isCapturing) { [mgr stopCapture]; fprintf(stderr, "[capture] frame captured\n"); }
+    if (mgr.isCapturing) [mgr stopCapture];
+    fprintf(stderr, "[capture] frame captured\n");
 }
 
 static id<MTLFunction> shader_fn(uint32_t o, HShader *h, const uint16_t *extra, int n_extra, uint32_t depth_mask) {
@@ -2066,7 +2080,6 @@ static void d3d_backend_resize_impl(D3DState *s) {
 void host_pump_events(void) { fnv_wait_active(); }
 
 static void d3d_backend_present_impl(D3DState *s) {
-    gpu_capture_end();          // one frame only: started at the previous present
     @autoreleasepool {
         uint64_t present_start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         uint64_t present_thread = 0; pthread_threadid_np(NULL, &present_thread);
@@ -2170,11 +2183,27 @@ static void pace_60fps(void) {
 }
 void d3d_backend_present(D3DState *s) {
     static uint64_t frames;
-    // Capture a frame once the interface is certainly up, not the first frame, which is a
-    // logo video and has none of what is being looked for.
-    if (++frames == 2500) gpu_capture_begin();
-
+    ++frames;
+    // A capture has to span a whole frame's worth of commands: start it after one present and
+    // stop it at the next. The first attempt started it here and stopped it inside
+    // present_impl, which runs immediately below -- a window of no commands at all, and the
+    // file Xcode got was empty.
+    //
+    // FNV_GPU_CAPTURE_FRAME picks the frame, because when the thing being looked at appears
+    // depends on the script being run. For scripts/capture/bars.script the health and magicka
+    // bars are both up from about frame 3900.
+    static uint64_t capture_at;
+    if (!capture_at) {
+        const char *f = getenv("FNV_GPU_CAPTURE_FRAME");
+        capture_at = f && *f ? strtoull(f, NULL, 0) : 3900;
+    }
     LOCKED_BEGIN d3d_backend_present_impl(s); LOCKED_END
+    // Both boundaries sit after the present, because present_impl is where the frame's command
+    // buffer is committed, and a scope records what is committed inside it. Closing the scope
+    // before the present -- which is what the first two attempts did -- left the frame's own
+    // work outside it, and Xcode opened a trace with no commands in it.
+    if (frames == capture_at + 1) gpu_capture_end();
+    else if (frames == capture_at) gpu_capture_begin();
     // Avoid software sleep fighting hardware VSync on 60 Hz panels; only pace when headless/non-vsync.
 #if TARGET_OS_OSX
     if (!layer || !layer.displaySyncEnabled) pace_60fps();

@@ -12,7 +12,15 @@ export FNV_INPUT_SCRIPT="$SCRIPT"
 export FNV_DUMP_DIR="$ROOT/build/capture/$NAME"
 export FNV_NOVSYNC=1
 [ $# -ge 2 ] && export FNV_MENU_PROBE="$2"
-rm -rf "$FNV_DUMP_DIR"; mkdir -p "$FNV_DUMP_DIR"
+# Keep the previous run rather than deleting it: a capture is often the only copy of a state
+# that took several minutes to reach, and someone comparing two runs should not have to think
+# about whether starting the second destroys the first.
+if [ -d "$FNV_DUMP_DIR" ] && [ -n "$(ls -A "$FNV_DUMP_DIR" 2>/dev/null)" ]; then
+    rm -rf "$FNV_DUMP_DIR.prev"
+    mv "$FNV_DUMP_DIR" "$FNV_DUMP_DIR.prev"
+    echo "предыдущий прогон сохранён в $(basename "$FNV_DUMP_DIR").prev"
+fi
+mkdir -p "$FNV_DUMP_DIR"
 echo "старт $(date '+%H:%M:%S')"
 timeout "${TIMEOUT:-420}" "$ROOT/scripts/run-mac.sh" >/dev/null 2>&1
 echo "exit=$? $(date '+%H:%M:%S')  снимков: $(ls "$FNV_DUMP_DIR"/mem_*.bin 2>/dev/null | wc -l | tr -d ' ')"
