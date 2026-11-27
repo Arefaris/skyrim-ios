@@ -1,0 +1,19 @@
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+2400 dump
+2500 pad 16 down
+2508 pad 16 up
+2650 dump
+2750 pad 8192 down
+2758 pad 8192 up
+2900 dump
+3000 pad 8192 down
+3008 pad 8192 up
+3150 dump
+3250 pad 8192 down
+3258 pad 8192 up
+3400 dump
+3460 quit

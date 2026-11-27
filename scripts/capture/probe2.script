@@ -1,0 +1,18 @@
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+2500 pad 16384 down
+2508 pad 16384 up
+2800 pad 16384 down
+2808 pad 16384 up
+3100 pad 16 down
+3108 pad 16 up
+3400 pad 8192 down
+3408 pad 8192 up
+3600 pad 8192 down
+3608 pad 8192 up
+3900 pad 8192 down
+3908 pad 8192 up
+4100 quit

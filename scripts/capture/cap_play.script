@@ -1,0 +1,10 @@
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+1900 dump
+1905 memdump 1
+2300 dump
+2305 memdump 2
+2360 quit

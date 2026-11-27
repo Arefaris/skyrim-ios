@@ -1,0 +1,6 @@
+0 waitsteady 60
+1000 dump
+1005 memdump 1
+1200 dump
+1205 memdump 2
+1260 quit

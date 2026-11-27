@@ -1,0 +1,28 @@
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+2300 dump
+2305 memdump 1
+2500 dump
+2505 memdump 2
+2600 pad 16384 down
+2608 pad 16384 up
+2900 dump
+2905 memdump 3
+3100 dump
+3105 memdump 4
+3200 pad 16384 down
+3208 pad 16384 up
+3500 dump
+3505 memdump 5
+3700 dump
+3705 memdump 6
+3800 pad 16384 down
+3808 pad 16384 up
+4100 dump
+4105 memdump 7
+4300 dump
+4305 memdump 8
+4360 quit
