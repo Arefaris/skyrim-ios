@@ -51,38 +51,48 @@ typedef struct {
     // fraction of the view instead, measured from the top-left, so they stay on their mark at
     // any resolution. Zero means "use ax/ay".
     float fx, fy;
+    // Sprint latches: a tap turns it on and the next tap turns it off. Holding a finger on a
+    // button for a long sprint costs a finger that the camera needs.
+    uint8_t toggle;
 } FNVControl;
 
 static const FNVControl kFNVControls[] = {
     // --- the primary action, everywhere -------------------------------------------------------
-    // Attack with the weapon out, Interact with it away, Accept inside a menu. Skyrim's own
-    // Menu Mode bindings make A the Accept key, so this is the same button throughout. It is
-    // the frontend's Accept: on the main menu the stick moves the selection and this takes it,
-    // and during the intro videos it skips them. Journal and the tab arrows have nothing to act
-    // on before a world is loaded, so those two are the only things hidden there.
+    // Right hand: attack with the weapon out, Interact with it away, Accept inside a menu.
+    // Skyrim's own Menu Mode bindings make A the Accept key, so this is the same button
+    // throughout. It is the frontend's Accept too: on the main menu the stick moves the
+    // selection and this takes it, and during the intro videos it skips them. Journal and the
+    // tab arrows have nothing to act on before a world is loaded, so those two are the only
+    // things hidden there.
     { "primary", "Interact", FNVControlPrimary,      0,      58, 190, 150, 1, FNVModeAlways },
 
+    // --- left hand, always out ------------------------------------------------------------------
+    // LT is not "block": it is whatever is in the left hand. A shield or a two-hander blocks,
+    // a spell casts, a one-hander swings. So the label follows the hand, and the button is up
+    // the whole time rather than only with a weapon drawn -- a spell in the left hand is just
+    // as useful with the right hand empty. It takes the slot the Draw button used to have,
+    // which is the easiest reach after the primary.
+    { "lhand",   "LHand",    FNVControlTriggerLeft,  0,      44, 326, 120, 1, FNVModePlay },
+
     // --- gameplay only ----------------------------------------------------------------------
-    { "weapon",  "Draw",     FNVControlButton, 0x4000,       40, 326, 120, 0, FNVModePlay },
+    { "weapon",  "Draw",     FNVControlButton, 0x4000,       36, 438, 212, 0, FNVModePlay },
     { "jump",    "Jump",     FNVControlButton, 0x8000,       36, 190, 300, 0, FNVModePlay },
     { "sneak",   "Sneak",    FNVControlButton, 0x0040,       36, 326, 262, 0, FNVModePlay },
     { "pov",     "View",     FNVControlButton, 0x0080,       26, 356, 650, 0, FNVModePlay },
 
     // --- combat only --------------------------------------------------------------------------
-    { "block",   "Block",    FNVControlTriggerLeft,  0,      44, 438, 212, 1, FNVModeDrawn },
     { "shout",   "Shout",    FNVControlButton, 0x0200,       36, 452,  80, 0, FNVModeDrawn },
-    { "sprint",  "Sprint",   FNVControlButton, 0x0100,       30, 560,  80, 0, FNVModeDrawn },
+    { "sprint",  "Sprint",   FNVControlButton, 0x0100,       30, 560,  80, 0, FNVModeDrawn, 0, 0, 1 },
 
     // --- menu only ----------------------------------------------------------------------------
-    // Menus switch their top-level tabs with LT and RT. A menu header draws those two glyphs
-    // itself, at the far ends of the tab row -- measured from the journal, at 15.4% and 85.1%
-    // of the width and 9.4% of the height -- so each arrow sits just outside its own glyph,
-    // and the player reads the pair as one control. Fractions, not fixed offsets, so they keep
-    // that alignment on any screen. The left stick already drives list and sub-tab navigation,
-    // so there is no d-pad: it would only duplicate the stick. Both appear when a menu opens
-    // and vanish when it closes.
-    { "tabl",    "\u25C0",   FNVControlTriggerLeft,  0,      28, 0, 0, 0, FNVModeMenu, 0.106f, 0.094f },
-    { "tabr",    "\u25B6",   FNVControlTriggerRight, 0,      28, 0, 0, 0, FNVModeMenu, 0.899f, 0.094f },
+    // Menus switch their top-level tabs with LT and RT, and a menu header draws those two
+    // glyphs itself at the far ends of the tab row, so each button sits just outside its own
+    // glyph and the pair reads as one control. Fractions, not fixed offsets, so they hold that
+    // alignment on any screen. They say L and R rather than arrows, to match the glyphs they
+    // stand next to. The left stick already drives list and sub-tab navigation, so there is no
+    // d-pad: it would only duplicate the stick.
+    { "tabl",    "L",        FNVControlTriggerLeft,  0,      28, 0, 0, 0, FNVModeMenu, 0.106f, 0.150f },
+    { "tabr",    "R",        FNVControlTriggerRight, 0,      28, 0, 0, 0, FNVModeMenu, 0.899f, 0.150f },
 
     // --- both: open a menu, and close it again ------------------------------------------------
     // Journal is Start, which both opens and closes the journal; it needs a loaded game, so it

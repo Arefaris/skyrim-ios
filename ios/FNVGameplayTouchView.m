@@ -30,6 +30,7 @@
     BOOL _keyboardUp;
     BOOL _weaponDrawn;
     uint8_t _gameMode;        // 0 while playing; otherwise FNVModeMenu or FNVModeFrontend
+    uint32_t _latched;        // bit per control: toggle buttons that are currently on
     CGVector _keyMove, _keyLook;
     uint16_t _dpadMask;
 }
@@ -108,6 +109,13 @@ static const CGFloat kLookDeadZone = 7.0;
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    static BOOL logged = NO;
+    if (!logged && w > 1 && h > 1) {
+        logged = YES;
+        fprintf(stderr, "[overlay] view %.0fx%.0f pt, scale %.1f, safe area l%.0f r%.0f t%.0f b%.0f\n",
+                w, h, (double)UIScreen.mainScreen.scale, self.safeAreaInsets.left,
+                self.safeAreaInsets.right, self.safeAreaInsets.top, self.safeAreaInsets.bottom);
+    }
     CGFloat right = w - self.safeAreaInsets.right, bottom = h - self.safeAreaInsets.bottom;
     CGFloat s = MAX(0.6, MIN(1.6, self.controlScale));
 
@@ -121,6 +129,8 @@ static const CGFloat kLookDeadZone = 7.0;
             v.caption.text = _gameMode ? @"Back" : @"Menu";
         else if (c->mask == 0x4000 && c->kind == FNVControlButton)
             v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";
+        else if (c->kind == FNVControlTriggerLeft && c->fx == 0)
+            v.caption.text = [self leftHandLabel];
         CGFloat rad = c->radius * s;
         v.bounds = CGRectMake(0, 0, rad * 2, rad * 2);
         v.center = c->fx > 0 ? CGPointMake(w * c->fx, h * c->fy)
@@ -142,7 +152,9 @@ static const CGFloat kLookDeadZone = 7.0;
         v.caption.font = [UIFont systemFontOfSize:MAX(9.0, rad * 0.30) weight:UIFontWeightSemibold];
     }
 
-    if (!_moveTouch) _moveOrigin = CGPointMake(self.safeAreaInsets.left + 104, bottom - 104);
+    // Up and in from the very corner: a thumb resting on the bottom-left edge of a tablet
+    // cannot reach past the bezel, and the corner is also where a hand grips the slate.
+    if (!_moveTouch) _moveOrigin = CGPointMake(self.safeAreaInsets.left + 150, bottom - 170);
     _stickRing.bounds = CGRectMake(0, 0, self.movementRadius * 2, self.movementRadius * 2);
     _stickRing.center = _moveOrigin;
     _stickRing.layer.cornerRadius = self.movementRadius;
@@ -189,6 +201,20 @@ static const CGFloat kLookDeadZone = 7.0;
 
 - (void)setControl:(NSInteger)i down:(BOOL)down {
     const FNVControl *c = &kFNVControls[i];
+    if (c->toggle) {
+        // A latching button acts on the press and ignores the release, so the finger is free
+        // again straight away. Releasing it is the next tap's job.
+        if (!down) return;
+        uint32_t bit = 1u << i;
+        BOOL on = !(_latched & bit);
+        _latched = on ? (_latched | bit) : (_latched & ~bit);
+        fnv_pad_button(c->mask, on);
+        FNVControlView *lv = _controls[(NSUInteger)i];
+        lv.backgroundColor = [(on ? UIColor.whiteColor : UIColor.blackColor)
+                              colorWithAlphaComponent:on ? 0.34 : 0.26];
+        lv.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:on ? 0.95 : 0.42].CGColor;
+        return;
+    }
     switch (c->kind) {
     case FNVControlTriggerLeft:  fnv_pad_trigger(0, down); break;
     case FNVControlTriggerRight: fnv_pad_trigger(1, down); break;
@@ -295,6 +321,16 @@ static const CGFloat kLookDeadZone = 7.0;
 - (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [self releaseTouches:t]; }
 
 - (void)resetTouches {
+    // Drop the latches first, so the loop below really does release every button rather than
+    // toggling a latched one back on.
+    for (NSUInteger i = 0; i < kFNVControlCount; i++) {
+        if (!(_latched & (1u << i))) continue;
+        _latched &= ~(1u << i);
+        fnv_pad_button(kFNVControls[i].mask, 0);
+        FNVControlView *lv = _controls[i];
+        lv.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.26];
+        lv.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.42].CGColor;
+    }
     for (FNVControlView *v in _controls) [self setControl:v.index down:NO];
     [_pressed removeAllObjects];
     _moveTouch = nil; _lookTouch = nil; _lookDeflect = CGVectorMake(0, 0);
@@ -305,6 +341,13 @@ static const CGFloat kLookDeadZone = 7.0;
 }
 
 - (void)willResign:(NSNotification *)n { [self resetTouches]; }
+
+// What the left hand is holding decides this label. The game state behind it -- which form is
+// equipped in the left hand -- is not wired up yet, so it reads as the generic hand for now and
+// this is the single place that changes once it is.
+- (NSString *)leftHandLabel {
+    return @"LHand";
+}
 
 - (void)onTick {
     if (self.lookChanged) {
