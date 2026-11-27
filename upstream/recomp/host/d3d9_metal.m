@@ -518,6 +518,36 @@ static void perf_report(void) {
         (unsigned long long)(frame_perf.upload_peak / 1024), memory_ok ? memory.phys_footprint / 1048576.0 : -1, (long)process.thermalState, (int)process.lowPowerModeEnabled);
     perf_last_stall = stall_ns; perf_reset_window(&frame_perf);
 }
+// FNV_GPU_CAPTURE=<path.gputrace>: capture one frame with Metal's own tooling and write it
+// where Xcode can open it. It records every draw with its full state, which is the right
+// instrument for "which draw painted this pixel" -- but the file is only readable in Xcode's
+// GPU debugger, so it is for the person at the keyboard, not for anything here.
+static void gpu_capture_begin(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    const char *path = getenv("FNV_GPU_CAPTURE");
+    if (!path || !*path) return;
+    MTLCaptureManager *mgr = MTLCaptureManager.sharedCaptureManager;
+    if (![mgr supportsDestination:MTLCaptureDestinationGPUTraceDocument]) {
+        fprintf(stderr, "[capture] GPU trace documents unavailable; set METAL_CAPTURE_ENABLED=1\n");
+        return;
+    }
+    MTLCaptureDescriptor *d = [MTLCaptureDescriptor new];
+    d.captureObject = dev;
+    d.destination = MTLCaptureDestinationGPUTraceDocument;
+    d.outputURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    NSError *e = nil;
+    if ([mgr startCaptureWithDescriptor:d error:&e])
+        fprintf(stderr, "[capture] capturing one frame to %s\n", path);
+    else
+        fprintf(stderr, "[capture] failed: %s\n", e.localizedDescription.UTF8String);
+}
+static void gpu_capture_end(void) {
+    MTLCaptureManager *mgr = MTLCaptureManager.sharedCaptureManager;
+    if (mgr.isCapturing) { [mgr stopCapture]; fprintf(stderr, "[capture] frame captured\n"); }
+}
+
 static id<MTLFunction> shader_fn(uint32_t o, HShader *h, const uint16_t *extra, int n_extra, uint32_t depth_mask) {
     uint32_t key = depth_mask * 2654435761u;
     for (int i = 0; i < n_extra; i++) key = (key ^ extra[i]) * 16777619u;
@@ -526,6 +556,20 @@ static id<MTLFunction> shader_fn(uint32_t o, HShader *h, const uint16_t *extra, 
     char err[256];
     char *msl = sm_translate((const uint32_t *)(void *)(MEM + G32(OBJ_F(o, 0))), G32(OBJ_F(o, 1)), &info, extra, n_extra, err, sizeof err);
     if (!msl) { fprintf(stderr, "[metal] translate failed: %s\n", err); return nil; }
+    // FNV_SHADER_DUMP=<dir>: write every translated shader out as it is produced, named by
+    // the guest address of its bytecode. Reading what a shader actually does is the only way
+    // to settle a question like "which channel does the interface write", and the renderer had
+    // no way to show its own output.
+    { const char *dir = getenv("FNV_SHADER_DUMP");
+      if (dir && *dir) {
+          char path[1024];
+          // Named by the bytecode address, which is what the draw diagnostic prints, so a
+          // draw can be matched to the shader that ran it without guessing.
+          snprintf(path, sizeof path, "%s/%s_%08x.metal", dir, h->info.is_ps ? "ps" : "vs", (unsigned)G32(OBJ_F(o, 0)));
+          FILE *fp = fopen(path, "w");
+          if (fp) { fputs(msl, fp); fclose(fp); }
+      } }
+
     NSError *e = nil;
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:msl] options:copts error:&e];
@@ -565,9 +609,49 @@ static MTLVertexDescriptor *vertex_desc(D3DState *s, const SMInfo *vi, uint32_t 
         (void)method;
         for (int r = 0; r < 16; r++) {
             if (vi->in_usage[r] != usage || vi->in_index[r] != uidx) continue;
-            vd.attributes[r].format = decl_fmt(type); vd.attributes[r].offset = off; vd.attributes[r].bufferIndex = stream;
+            MTLVertexFormat vf = decl_fmt(type);
+            // Experiment: read COLOR elements declared as D3DCOLOR (type 4) in plain byte
+            // order instead of BGRA. The interface takes its colour from the vertex colour --
+            // the bar shader computes it as vertexColour * cxmul + cxadd -- so if Scaleform
+            // fills that element itself rather than through D3DCOLOR_ARGB, the bytes are RGBA
+            // and reading them as BGRA is exactly the swap being chased.
+            if (usage == 10 && type == 4 && getenv("FNV_COLOR4_RGBA"))
+                vf = MTLVertexFormatUChar4Normalized;
+            vd.attributes[r].format = vf; vd.attributes[r].offset = off; vd.attributes[r].bufferIndex = stream;
             *streams_used |= 1u << stream;
             [key appendFormat:@"a%d:%d:%d:%d;", r, type, off, stream];
+            // FNV_DECL_DIAG=3 also dumps the first vertex's bytes for that attribute, for the
+            // interface's own draws. Knowing the declared type is not enough: four floats and
+            // a packed colour both satisfy "COLOR0", and only the bytes say which is really
+            // there and in what order.
+            if (usage == 10 && getenv("FNV_DECL_DIAG") && atoi(getenv("FNV_DECL_DIAG")) >= 3 && s->stream[stream]) {
+                static uint32_t shown3[16]; static int n3;
+                uint32_t sig = (uint32_t)(r << 16 | type << 8 | (off & 255));
+                int dup = 0;
+                for (int i = 0; i < n3; i++) if (shown3[i] == sig) { dup = 1; break; }
+                if (!dup && n3 < 16) {
+                    shown3[n3++] = sig;
+                    uint32_t data = G32(OBJ_F(s->stream[stream], B_DATA));
+                    const uint8_t *v = MEM + data + s->stream_off[stream] + off;
+                    float f[4]; memcpy(f, v, 16);
+                    fprintf(stderr, "[decl] v%d type %u off %u: bytes %02x %02x %02x %02x | as floats %.3f %.3f %.3f %.3f\n",
+                            r, type, off, v[0], v[1], v[2], v[3], f[0], f[1], f[2], f[3]);
+                }
+            }
+            // FNV_DECL_DIAG=2 lists every attribute binding: register, usage, declared type.
+            // Which register carries the interface's colour, and under what usage, is the
+            // thing that decides whether its bytes are read as BGRA or in memory order.
+            if (getenv("FNV_DECL_DIAG") && atoi(getenv("FNV_DECL_DIAG")) >= 2) {
+                static uint32_t seen2[64]; static int n2;
+                uint32_t sig = (uint32_t)(r << 16 | usage << 8 | type);
+                int dup = 0;
+                for (int i = 0; i < n2; i++) if (seen2[i] == sig) { dup = 1; break; }
+                if (!dup && n2 < 64) {
+                    seen2[n2++] = sig;
+                    fprintf(stderr, "[decl] v%d usage %u index %u type %u -> %s\n", r, usage, uidx, type,
+                            type == 4 ? "BGRA" : type == 8 ? "bytes in order" : type == 3 ? "float4" : "other");
+                }
+            }
             // FNV_DECL_DIAG=1 lists every colour element the game declares, once per type.
             // D3DDECLUSAGE_COLOR is 10; its D3DDECLTYPE decides whether the bytes are read
             // as BGRA (type 4, D3DCOLOR) or RGBA (type 8, UBYTE4N), and getting that backwards
@@ -869,9 +953,82 @@ static int setup_draw(D3DState *s) {
         // constant, the value sits here before the renderer touches it: a constant that is
         // already red-for-blue means the swap happened upstream, in the guest's own data, and
         // one that is correct means it happens downstream, in this renderer.
-        const float *pc = s->psc;   // the draw state is the device state
+        // Which draw lands where. Identifying the interface's draws by what they bind has
+        // misattributed state four times over -- the first blended draw, the first masked one,
+        // the first with a shader -- because the interface is dozens of draws a frame that all
+        // look alike from the outside. Position does not lie: the vertex shader's first four
+        // constants are its transform, so applying them to the first vertex says where on
+        // screen this draw puts its first corner, and the bar's own corner is known.
+        if (getenv("FNV_FIND_DRAW") && s->vs && s->stream[0]) {
+            float want_x = 0, want_y = 0;
+            if (sscanf(getenv("FNV_FIND_DRAW"), "%f,%f", &want_x, &want_y) == 2) {
+                uint32_t vdata = G32(OBJ_F(s->stream[0], B_DATA));
+                float v[4] = {0, 0, 0, 1};
+                memcpy(v, MEM + vdata + s->stream_off[0], 16);
+                const float *m = s->vsc;
+                float cx = v[0]*m[0] + v[1]*m[1] + v[2]*m[2] + v[3]*m[3];
+                float cy = v[0]*m[4] + v[1]*m[5] + v[2]*m[6] + v[3]*m[7];
+                float cw = v[0]*m[12] + v[1]*m[13] + v[2]*m[14] + v[3]*m[15];
+                if (cw > 0.0001f) {
+                    float sx = (cx / cw * 0.5f + 0.5f), sy = (0.5f - cy / cw * 0.5f);
+                    if (fabsf(sx - want_x) < 0.06f && fabsf(sy - want_y) < 0.04f)
+                    {
+                        // One line per draw in the window, deduplicated by the colour it
+                        // carries rather than by its shader: the bar's frame and its coloured
+                        // fill are the same shader at nearly the same place, so every filter
+                        // tried so far showed the frame and hid the fill.
+                        uint32_t cbytes = 0; int ctype = -1;
+                        if (s->decl) {
+                            uint32_t de = G32(OBJ_F(s->decl, 0)), dn = G32(OBJ_F(s->decl, 1));
+                            for (uint32_t di = 0; di < dn; di++, de += 8) {
+                                uint16_t dstream, doff; uint8_t dtype, dusage;
+                                memcpy(&dstream, MEM + de, 2); memcpy(&doff, MEM + de + 2, 2);
+                                dtype = MEM[de + 4]; dusage = MEM[de + 6];
+                                if (dstream == 0xFF) break;
+                                if (dusage != 10 || !s->stream[dstream]) continue;
+                                memcpy(&cbytes, MEM + G32(OBJ_F(s->stream[dstream], B_DATA))
+                                                + s->stream_off[dstream] + doff, 4);
+                                ctype = dtype;
+                            }
+                        }
+                        static uint32_t seenc[32]; static int nc;
+                        int dupc = 0;
+                        for (int i = 0; i < nc; i++) if (seenc[i] == cbytes) { dupc = 1; break; }
+                        if (!dupc && nc < 32) {
+                            seenc[nc++] = cbytes;
+                            fprintf(stderr, "[find] %.3f,%.3f ps %#x tex %u  colour type %d bytes %02x %02x %02x %02x  cxmul %.2f %.2f %.2f  cxadd %.2f %.2f %.2f\n",
+                                    sx, sy, (unsigned)G32(OBJ_F(s->ps, 0)), tf, ctype,
+                                    cbytes & 255, (cbytes >> 8) & 255, (cbytes >> 16) & 255, (cbytes >> 24) & 255,
+                                    s->psc[2][0], s->psc[2][1], s->psc[2][2],
+                                    s->psc[3][0], s->psc[3][1], s->psc[3][2]);
+                        }
+                    }
+                }
+            }
+        }
+
+        const float (*pc)[4] = s->psc;   // psc is [224][4]: index by register, then channel
+        // The interface's bars are an A8 mask (format 28) with a white vertex colour, so their
+        // colour is entirely the Scaleform colour transform in c2 and c3. Print those in full
+        // for exactly that draw, with no de-duplication: the earlier pass hid them because the
+        // same values had already appeared on an unrelated draw.
+        if (tf == 28) {
+            // One line per distinct colour transform, not per draw: the interface redraws the
+            // same bar every frame, and the first draw of the frame is some other white part
+            // of it. What matters is every transform that reaches a masked element.
+            static float seenm[24][8]; static int nm;
+            const float *m = pc[2], *a = pc[3];           // c2 multiply, c3 add
+            int dup = 0;
+            for (int i = 0; i < nm; i++)
+                if (!memcmp(seenm[i], m, 16) && !memcmp(seenm[i] + 4, a, 16)) { dup = 1; break; }
+            if (!dup && nm < 24) {
+                memcpy(seenm[nm], m, 16); memcpy(seenm[nm] + 4, a, 16); nm++;
+                fprintf(stderr, "[bar] multiply %.3f %.3f %.3f  add %.3f %.3f %.3f\n",
+                        m[0], m[1], m[2], a[0], a[1], a[2]);
+            }
+        }
         for (int ci = 0; ci < 4; ci++) {
-            float r0 = pc[ci * 4], g0 = pc[ci * 4 + 1], b0 = pc[ci * 4 + 2];
+            float r0 = pc[ci][0], g0 = pc[ci][1], b0 = pc[ci][2];
             if (r0 == g0 && g0 == b0) continue;                  // greyscale: not a tint
             if (r0 < 0 || r0 > 1 || g0 < 0 || g0 > 1 || b0 < 0 || b0 > 1) continue;
             static float shown[8][3]; static int nshown;
@@ -880,8 +1037,9 @@ static int setup_draw(D3DState *s) {
                 if (shown[i][0] == r0 && shown[i][1] == g0 && shown[i][2] == b0) { dup = 1; break; }
             if (dup || nshown >= 8) continue;
             shown[nshown][0] = r0; shown[nshown][1] = g0; shown[nshown][2] = b0; nshown++;
-            fprintf(stderr, "[draw] ps %#x c%d tint = %.3f %.3f %.3f  (texture %u, target format %u)\n",
-                    s->ps, ci, r0, g0, b0, tf, k.rtfmt[0]);
+            fprintf(stderr, "[draw] vs %#x ps %#x c%d = %.3f %.3f %.3f  (texture %u, target %u)\n",
+                    s->vs ? (unsigned)G32(OBJ_F(s->vs, 0)) : 0u,
+                    (unsigned)G32(OBJ_F(s->ps, 0)), ci, r0, g0, b0, tf, k.rtfmt[0]);
         }
     }
 
@@ -1908,6 +2066,7 @@ static void d3d_backend_resize_impl(D3DState *s) {
 void host_pump_events(void) { fnv_wait_active(); }
 
 static void d3d_backend_present_impl(D3DState *s) {
+    gpu_capture_end();          // one frame only: started at the previous present
     @autoreleasepool {
         uint64_t present_start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         uint64_t present_thread = 0; pthread_threadid_np(NULL, &present_thread);
@@ -2010,6 +2169,11 @@ static void pace_60fps(void) {
     }
 }
 void d3d_backend_present(D3DState *s) {
+    static uint64_t frames;
+    // Capture a frame once the interface is certainly up, not the first frame, which is a
+    // logo video and has none of what is being looked for.
+    if (++frames == 2500) gpu_capture_begin();
+
     LOCKED_BEGIN d3d_backend_present_impl(s); LOCKED_END
     // Avoid software sleep fighting hardware VSync on 60 Hz panels; only pace when headless/non-vsync.
 #if TARGET_OS_OSX
