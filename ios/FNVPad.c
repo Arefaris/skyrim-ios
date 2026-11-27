@@ -1,0 +1,153 @@
+#include "FNVPad.h"
+#include "input.h"
+#include <math.h>
+#include <pthread.h>
+#include <string.h>
+#include <time.h>
+
+// Touch overlay state and physical-controller state are kept separately and merged
+// in fnv_pad_snapshot, so a connected controller works alongside the touch layer
+// instead of replacing it.
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+// Touch overlay
+static int16_t x, y;
+static uint32_t packet;
+static int analog;
+static uint16_t buttons;
+static uint8_t triggers[2];
+
+// Physical controller
+static FNVPadState physical;
+static int connected;
+
+// Touch look. A swipe is a delta while a stick is a position, so the deflection is
+// held only briefly: a finger that stops moving sends no further events and the
+// stick recentres on its own, with no timer to run.
+#define LOOK_HOLD_NS 150000000ull  /* 150 ms: a safety net if the view's frame tick stops */
+static int16_t look_x, look_y;
+static uint64_t look_ns;
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static int16_t axis(float v) {
+    return (int16_t)lroundf(fmaxf(-1, fminf(1, v)) * 32767);
+}
+
+void fnv_move(float right, float forward) {
+    pthread_mutex_lock(&lock);
+    int16_t nextX = axis(right), nextY = axis(forward);
+    if (nextX != x || nextY != y) {
+        x = nextX; y = nextY; ++packet;
+        if (!analog) {
+            input_key(0x11, y > 5500); input_key(0x1f, y < -5500);
+            input_key(0x20, x > 5500); input_key(0x1e, x < -5500);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+// x/y are stick deflection in -1..1, resent every frame by the view while the finger is
+// held. Zero must register too, otherwise releasing the stick would not stop the camera.
+void fnv_pad_look(float x, float y) {
+    pthread_mutex_lock(&lock);
+    int16_t nx = axis(x), ny = axis(-y);                   // screen y grows downward
+    if (nx != look_x || ny != look_y) ++packet;
+    look_x = nx; look_y = ny; look_ns = now_ns();
+    pthread_mutex_unlock(&lock);
+}
+
+void fnv_pad_state(int16_t *outX, int16_t *outY, uint32_t *seq) {
+    pthread_mutex_lock(&lock);
+    *outX = x; *outY = y; *seq = packet;
+    pthread_mutex_unlock(&lock);
+}
+
+void fnv_use_analog(int enabled) {
+    // Called during startup, before accepting movement.
+    pthread_mutex_lock(&lock); analog = !!enabled; pthread_mutex_unlock(&lock);
+}
+
+// Analog stick handling is enabled either by the touch layer asking for it or by a
+// physical controller being present. dinput.c calls this to decide axis vs key input.
+int fnv_analog_enabled(void) {
+    pthread_mutex_lock(&lock);
+    int enabled = analog || connected;
+    pthread_mutex_unlock(&lock);
+    return enabled;
+}
+
+void fnv_pad_physical_state(const FNVPadState *state, int is_connected) {
+    pthread_mutex_lock(&lock);
+    connected = !!is_connected;
+    if (connected && state) {
+        // Compare everything except the incoming packet counter.
+        if (memcmp((const char *)state + 4, (const char *)&physical + 4,
+                   sizeof(FNVPadState) - 4) != 0) {
+            uint32_t next_pkt = physical.packet + 1;
+            physical = *state;
+            physical.packet = next_pkt;
+        }
+    } else {
+        uint32_t next_pkt = physical.packet + 1;
+        memset(&physical, 0, sizeof physical);
+        physical.packet = next_pkt;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+int fnv_pad_connected(void) {
+    pthread_mutex_lock(&lock);
+    int c = connected;
+    pthread_mutex_unlock(&lock);
+    return c;
+}
+
+// Merge both input sources: buttons and triggers combine, and the physical sticks
+// win only while actually deflected, so resting a controller never blocks touch.
+void fnv_pad_snapshot(FNVPadState *state) {
+    pthread_mutex_lock(&lock);
+    FNVPadState out;
+    out.packet = packet + physical.packet;
+    out.buttons = (uint16_t)(buttons | physical.buttons);
+    out.left_trigger  = triggers[0] > physical.left_trigger  ? triggers[0] : physical.left_trigger;
+    out.right_trigger = triggers[1] > physical.right_trigger ? triggers[1] : physical.right_trigger;
+    out.lx = physical.lx ? physical.lx : x;
+    out.ly = physical.ly ? physical.ly : y;
+    int fresh = look_ns && (now_ns() - look_ns) < LOOK_HOLD_NS;
+    out.rx = physical.rx ? physical.rx : (fresh ? look_x : 0);
+    out.ry = physical.ry ? physical.ry : (fresh ? look_y : 0);
+    *state = out;
+    pthread_mutex_unlock(&lock);
+}
+
+void fnv_pad_reset(void) {
+    fnv_move(0, 0);
+    pthread_mutex_lock(&lock);
+    if (buttons || triggers[0] || triggers[1]) {
+        buttons = 0; triggers[0] = triggers[1] = 0; packet++;
+    }
+    uint32_t next_pkt = physical.packet + 1;
+    memset(&physical, 0, sizeof physical);
+    physical.packet = next_pkt;
+    pthread_mutex_unlock(&lock);
+}
+
+// Touch overlay button and trigger presses, called from FNVGameplayTouchView.
+void fnv_pad_button(uint16_t mask, int down) {
+    pthread_mutex_lock(&lock);
+    uint16_t next = down ? (uint16_t)(buttons | mask) : (uint16_t)(buttons & ~mask);
+    if (next != buttons) { buttons = next; packet++; }
+    pthread_mutex_unlock(&lock);
+}
+
+void fnv_pad_trigger(int right, int down) {
+    pthread_mutex_lock(&lock);
+    unsigned i = !!right;
+    uint8_t next = down ? 255 : 0;
+    if (triggers[i] != next) { triggers[i] = next; packet++; }
+    pthread_mutex_unlock(&lock);
+}

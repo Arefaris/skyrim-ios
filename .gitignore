@@ -1,0 +1,22 @@
+# Build output
+/build/
+/build-catalyst/
+*.o
+*.ipa
+*.dSYM/
+
+# Prebuilt third-party libraries, rebuilt by tools/build_codecs.py and the ffmpeg script
+/deps/
+
+# Game files are never committed: they come from the player's own copy of Skyrim.
+# "Bring your own game" -- the repository holds only the port.
+*.exe
+*.bsa
+*.esm
+*.esp
+*.ess
+*.bik
+Data/
+GameData/
+
+.DS_Store

@@ -1,0 +1,318 @@
+#import <UIKit/UIKit.h>
+#import "FNVSurface.h"
+#import "FNVGameplayTouchView.h"
+#import "FNVPad.h"
+#include "FNVDisplay.h"
+#ifndef FNV_PROBE
+#include "FNVNativeMedia.h"
+#endif
+#import "input.h"
+#import <CommonCrypto/CommonDigest.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+@interface MetalView : UIView
+@end
+@implementation MetalView
++ (Class)layerClass { return CAMetalLayer.class; }
+@end
+
+static CAMetalLayer *screenLayer;
+static pthread_mutex_t activeLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t activeChanged = PTHREAD_COND_INITIALIZER;
+static BOOL active;
+
+static void setActive(BOOL value) {
+    pthread_mutex_lock(&activeLock);
+    active = value;
+    pthread_cond_broadcast(&activeChanged);
+    pthread_mutex_unlock(&activeLock);
+}
+void fnv_wait_active(void) {
+    pthread_mutex_lock(&activeLock);
+    while (!active) pthread_cond_wait(&activeChanged, &activeLock);
+    pthread_mutex_unlock(&activeLock);
+}
+static void onMain(dispatch_block_t work) {
+    if (NSThread.isMainThread) work(); else dispatch_sync(dispatch_get_main_queue(), work);
+}
+CAMetalLayer *fnv_surface(id<MTLDevice> device, CGSize size) {
+    onMain(^{
+        screenLayer.device = device;
+        screenLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        screenLayer.framebufferOnly = NO;
+        screenLayer.drawableSize = size;
+        screenLayer.contentsGravity = kCAGravityResizeAspect;
+    });
+    return screenLayer;
+}
+void fnv_resize_surface(CGSize size) { onMain(^{ screenLayer.drawableSize = size; }); }
+
+#ifndef FNV_PROBE
+static NSString *exeHash(NSURL *url) {
+    NSInputStream *stream = [NSInputStream inputStreamWithURL:url];
+    CC_SHA256_CTX hash;
+    CC_SHA256_Init(&hash);
+    [stream open];
+    uint8_t buffer[16384]; NSInteger n;
+    while ((n = [stream read:buffer maxLength:sizeof buffer]) > 0)
+        CC_SHA256_Update(&hash, buffer, (CC_LONG)n);
+    [stream close];
+    if (n < 0) return nil;
+    uint8_t bytes[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(bytes, &hash);
+    NSMutableString *result = [NSMutableString string];
+    for (size_t i=0; i<sizeof bytes; ++i) [result appendFormat:@"%02x",bytes[i]];
+    return result;
+}
+#endif
+
+// ---- Mac debug keyboard -------------------------------------------------------------------
+// Only for the Catalyst build, which runs in a window on the Mac for quick iteration. There is
+// one pointer there, so walking and turning at once is impossible with the on-screen controls
+// alone; this maps a keyboard onto the same virtual pad the overlay drives, so both paths end
+// up in exactly the same place and the build under test stays the shipping one.
+//
+//   WASD  move            arrow keys  camera        drag right half  camera
+//   Space jump            Shift sprint              C sneak
+//   E     activate/accept Return accept             Esc  back / cancel
+//   R     ready weapon    F shout                   Tab  journal
+//   Q / X left / right trigger (menu tabs, attack and block in play)
+@interface GameViewController : UIViewController
+@property(nonatomic,weak) FNVGameplayTouchView *touch;
+@end
+@implementation GameViewController {
+    NSMutableSet<NSNumber *> *_held;
+}
+- (BOOL)canBecomeFirstResponder { return YES; }
+
+- (NSMutableSet<NSNumber *> *)held {
+    if (!_held) _held = [NSMutableSet set];
+    return _held;
+}
+
+static uint16_t fnv_key_button(long code) {
+    switch (code) {
+    case UIKeyboardHIDUsageKeyboardSpacebar:   return 0x8000;  // Jump
+    case UIKeyboardHIDUsageKeyboardE:          return 0x1000;  // Activate / Accept
+    case UIKeyboardHIDUsageKeyboardReturnOrEnter: return 0x1000;
+    case UIKeyboardHIDUsageKeyboardEscape:     return 0x2000;  // Tween menu / Cancel
+    case UIKeyboardHIDUsageKeyboardR:          return 0x4000;  // Ready weapon
+    case UIKeyboardHIDUsageKeyboardF:          return 0x0200;  // Shout
+    case UIKeyboardHIDUsageKeyboardLeftShift:  return 0x0100;  // Sprint
+    case UIKeyboardHIDUsageKeyboardC:          return 0x0040;  // Sneak
+    case UIKeyboardHIDUsageKeyboardTab:        return 0x0010;  // Journal
+    case UIKeyboardHIDUsageKeyboardV:          return 0x0080;  // Toggle POV
+    default: return 0;
+    }
+}
+
+- (void)refreshAxes {
+    NSSet *h = self.held;
+    BOOL (^down)(long) = ^BOOL(long c){ return [h containsObject:@(c)]; };
+    float mx = (down(UIKeyboardHIDUsageKeyboardD) ? 1.f : 0.f) - (down(UIKeyboardHIDUsageKeyboardA) ? 1.f : 0.f);
+    float my = (down(UIKeyboardHIDUsageKeyboardW) ? 1.f : 0.f) - (down(UIKeyboardHIDUsageKeyboardS) ? 1.f : 0.f);
+    float lx = (down(UIKeyboardHIDUsageKeyboardRightArrow) ? 1.f : 0.f) - (down(UIKeyboardHIDUsageKeyboardLeftArrow) ? 1.f : 0.f);
+    float ly = (down(UIKeyboardHIDUsageKeyboardDownArrow) ? 1.f : 0.f) - (down(UIKeyboardHIDUsageKeyboardUpArrow) ? 1.f : 0.f);
+    [self.touch setKeyMoveX:mx y:my];
+    [self.touch setKeyLookX:lx y:ly];
+}
+
+- (BOOL)handleKey:(UIPress *)press down:(BOOL)down {
+    if (!press.key) return NO;
+    long c = (long)press.key.keyCode;
+    if (down) [self.held addObject:@(c)]; else [self.held removeObject:@(c)];
+    switch (c) {
+    case UIKeyboardHIDUsageKeyboardW: case UIKeyboardHIDUsageKeyboardA:
+    case UIKeyboardHIDUsageKeyboardS: case UIKeyboardHIDUsageKeyboardD:
+    case UIKeyboardHIDUsageKeyboardUpArrow: case UIKeyboardHIDUsageKeyboardDownArrow:
+    case UIKeyboardHIDUsageKeyboardLeftArrow: case UIKeyboardHIDUsageKeyboardRightArrow:
+        [self refreshAxes];
+        return YES;
+    case UIKeyboardHIDUsageKeyboardQ: fnv_pad_trigger(0, down); return YES;
+    case UIKeyboardHIDUsageKeyboardX: fnv_pad_trigger(1, down); return YES;
+    default: break;
+    }
+    uint16_t mask = fnv_key_button(c);
+    if (!mask) return NO;
+    fnv_pad_button(mask, down);
+    return YES;
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    NSMutableSet *rest = [NSMutableSet set];
+    for (UIPress *p in presses) if (![self handleKey:p down:YES]) [rest addObject:p];
+    if (rest.count) [super pressesBegan:rest withEvent:event];
+}
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    NSMutableSet *rest = [NSMutableSet set];
+    for (UIPress *p in presses) if (![self handleKey:p down:NO]) [rest addObject:p];
+    if (rest.count) [super pressesEnded:rest withEvent:event];
+}
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    for (UIPress *p in presses) [self handleKey:p down:NO];
+    [super pressesCancelled:presses withEvent:event];
+}
+@end
+
+@interface App : UIResponder <UIApplicationDelegate, UIWindowSceneDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@property(nonatomic,strong) UILabel *status;
+@property(nonatomic,strong) FNVGameplayTouchView *touch;
+@end
+@implementation App
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    return YES;
+}
+
+// iPadOS 26+ terminates apps that still drive the window from the application
+// delegate (EXC_BREAKPOINT in ___UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption),
+// so the window is created here, owned by the connecting window scene.
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    if (![scene isKindOfClass:UIWindowScene.class]) return;
+    UIWindowScene *windowScene = (UIWindowScene *)scene;
+    self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
+    self.window.frame = windowScene.coordinateSpace.bounds;
+    GameViewController *vc = [GameViewController new];
+    MetalView *view = [[MetalView alloc] initWithFrame:self.window.bounds];
+    vc.view = view; self.window.rootViewController = vc;
+    screenLayer = (CAMetalLayer *)view.layer;
+    self.touch = [[FNVGameplayTouchView alloc] initWithFrame:view.bounds];
+    self.touch.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.touch.movementChanged = ^(float x, float y){ fnv_move(x,y); };
+    self.touch.lookChanged = ^(float x, float y){ fnv_pad_look(x,y); };
+    [view addSubview:self.touch];
+    vc.touch = self.touch;
+    self.status = [UILabel new];
+    self.status.numberOfLines = 0; self.status.textColor = UIColor.whiteColor;
+    self.status.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.5];
+    self.status.font = [UIFont systemFontOfSize:15]; self.status.translatesAutoresizingMaskIntoConstraints = NO;
+    [view addSubview:self.status];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.status.leadingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.leadingAnchor constant:12],
+        [self.status.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
+        [self.status.trailingAnchor constraintLessThanOrEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-8]]];
+    [self.window makeKeyAndVisible];
+    NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *log = [docs URLByAppendingPathComponent:@"fnv.log"];
+    freopen(log.fileSystemRepresentation, "w", stderr); setvbuf(stderr, NULL, _IONBF, 0);
+    NSString *revision=[NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVBuildSourceCommit"]?:@"unknown";
+    NSString *buildVersion=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"unknown";
+    fprintf(stderr,"[build] source=%s version=%s\n",revision.UTF8String,buildVersion.UTF8String);
+    CGSize native=UIScreen.mainScreen.nativeBounds.size;fnv_display_configure((unsigned)native.width,(unsigned)native.height);
+#ifdef FNV_PROBE
+    fnv_use_analog(1);
+    self.status.text = @"Input / Metal probe · Swipe right half to change red and green. Hold left stick to change blue.";
+#else
+    // --- Skyrim (32-bit LE, TESV.exe 1.9.32.0.8) -----------------------------
+    NSFileManager *fm = NSFileManager.defaultManager;
+    // A pre-set SKYRIM_ROOT wins, which is how the Mac Catalyst debug build points straight
+    // at the game data already installed on this machine instead of needing its own copy.
+    const char *envRoot = getenv("SKYRIM_ROOT");
+    NSURL *root = (envRoot && *envRoot) ? [NSURL fileURLWithPath:[NSString stringWithUTF8String:envRoot]]
+                                        : [docs URLByAppendingPathComponent:@"Skyrim" isDirectory:YES];
+    NSURL *exe = [root URLByAppendingPathComponent:@"TESV.exe"];
+    if (![fm fileExistsAtPath:[root URLByAppendingPathComponent:@"Data/Skyrim.esm"].path] ||
+        ![fm fileExistsAtPath:exe.path]) {
+        self.status.text = @"Copy your TESV.exe and Data folder into Documents/Skyrim, then reopen.";
+        return;
+    }
+    if (chdir(root.fileSystemRepresentation)) { self.status.text = @"Could not open the game directory."; return; }
+    NSString *expected = [NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVExecutableSHA256"];
+    if (![expected isEqualToString:exeHash(exe)]) {
+        self.status.text = @"TESV.exe does not match this build. Use the executable the build was generated from.";
+        return;
+    }
+    setenv("SKYRIM_ROOT", root.fileSystemRepresentation, 1);
+    setenv("FNV_ROOT", root.fileSystemRepresentation, 1);
+    fnv_use_analog(1);
+
+    // Skyrim reads its plugin list and INIs from the guest's LocalAppData / My Games.
+    // Without SkyrimLauncher we write plugins.txt ourselves, listing only the masters
+    // and DLC whose files are actually present, in the official load order.
+    NSURL *userDir = [root URLByAppendingPathComponent:@"UserDocuments" isDirectory:YES];
+    NSString *localSkyrimDir = [userDir.path stringByAppendingPathComponent:@"LocalAppData/Skyrim"];
+    [fm createDirectoryAtPath:localSkyrimDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *pluginsTxt = [localSkyrimDir stringByAppendingPathComponent:@"plugins.txt"];
+    if (![fm fileExistsAtPath:pluginsTxt]) {
+        NSMutableArray<NSString *> *plugins = [NSMutableArray array];
+        NSArray<NSString *> *knownOrder = @[
+            @"Skyrim.esm", @"Update.esm", @"Dawnguard.esm", @"HearthFires.esm", @"Dragonborn.esm",
+            @"HighResTexturePack01.esp", @"HighResTexturePack02.esp", @"HighResTexturePack03.esp",
+        ];
+        NSString *dataDir = [root URLByAppendingPathComponent:@"Data"].path;
+        for (NSString *p in knownOrder)
+            if ([fm fileExistsAtPath:[dataDir stringByAppendingPathComponent:p]]) [plugins addObject:p];
+        if (plugins.count > 0)
+            [[[plugins componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"]
+                writeToFile:pluginsTxt atomically:YES encoding:NSISOLatin1StringEncoding error:NULL];
+        fprintf(stderr, "[plugins] wrote %lu entries\n", (unsigned long)plugins.count);
+    }
+
+    NSString *myGamesDir = [userDir.path stringByAppendingPathComponent:@"My Games/Skyrim"];
+    [fm createDirectoryAtPath:myGamesDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *prefs = [myGamesDir stringByAppendingPathComponent:@"SkyrimPrefs.ini"];
+    if (![fm fileExistsAtPath:prefs]) {
+        NSString *defaultPrefs = [root URLByAppendingPathComponent:@"Skyrim/SkyrimPrefs.ini"].path;
+        if ([fm fileExistsAtPath:defaultPrefs]) [fm copyItemAtPath:defaultPrefs toPath:prefs error:NULL];
+    }
+    NSString *skyrimIni = [myGamesDir stringByAppendingPathComponent:@"Skyrim.ini"];
+    if (![fm fileExistsAtPath:skyrimIni]) {
+        NSString *defaultIni = [root URLByAppendingPathComponent:@"Skyrim_default.ini"].path;
+        if ([fm fileExistsAtPath:defaultIni]) [fm copyItemAtPath:defaultIni toPath:skyrimIni error:NULL];
+    }
+
+    // A16 has far less GPU headroom than the M-series this engine was tested on, so the
+    // guest renders at 65% of the panel and MetalFX Spatial upscales to native output.
+    fnv_display_configure_scaled((unsigned)native.width, (unsigned)native.height, 65);
+    fnv_graphics_configure(1, 0);
+    fprintf(stderr, "[display] render %ux%u -> output %ux%u; upscaler=metalfx; aa=off\n",
+            fnv_display_width(), fnv_display_height(), fnv_output_width(), fnv_output_height());
+    fnv_audio_start();
+    self.status.text = nil;
+#endif
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            fnv_wait_active();
+#ifdef FNV_PROBE
+            extern int fnv_probe(unsigned);
+            int rc = fnv_probe(0);
+#else
+            extern int fnv_run_game(int, char **);
+            char *argv[] = {"skyrim-ios", "TESV.exe", NULL};
+            int rc = fnv_run_game(2, argv);
+#endif
+            __block NSString *failureDetail = nil;
+            if (rc) {
+                NSString *diagnostic = [NSString stringWithContentsOfURL:log encoding:NSUTF8StringEncoding error:NULL];
+                [diagnostic enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
+                    if ([line hasPrefix:@"[host] TRAP"]) failureDetail = line;
+                }];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.status.text = failureDetail ?: [NSString stringWithFormat:@"Host returned %d. See Documents/fnv.log.",rc];
+            });
+        }
+    }];
+    thread.stackSize = 8 * 1024 * 1024;
+    [thread start];
+}
+- (void)sceneWillResignActive:(UIScene *)scene { [self.touch resetTouches];
+#ifndef FNV_PROBE
+    fnv_media_active(0);
+    for (int i=0; i<2; ++i) input_mouse_button(i, 0);
+    int keys[] = {0xc8,0xd0,0x1c,0x01,0x12,0x0f};
+    for (unsigned i=0; i<sizeof keys/sizeof keys[0]; ++i) input_key(keys[i],0);
+#endif
+    setActive(NO); }
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+#ifndef FNV_PROBE
+    fnv_media_active(1);
+#endif
+    setActive(YES); }
+@end
+
+int main(int argc, char **argv) {
+    @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(App.class)); }
+}

@@ -1,0 +1,420 @@
+#import "FNVGameplayTouchView.h"
+#import "FNVTouchMath.h"
+#import "FNVTouchLayout.h"
+#include "input.h"
+#include "FNVPad.h"
+#import <QuartzCore/QuartzCore.h>
+#include <stdio.h>
+
+// On-screen control. Not a UIButton: buttons swallow touches, and the camera has to be able
+// to keep turning when a finger lands next to a control rather than on it.
+@interface FNVControlView : UIView
+@property (nonatomic) NSInteger index;
+@property (nonatomic, strong) UILabel *caption;
+@property (nonatomic, strong) NSArray<UILabel *> *arrows;   // d-pad only: up, down, left, right
+@end
+@implementation FNVControlView @end
+
+@interface FNVGameplayTouchView () <UIKeyInput>
+@end
+
+@implementation FNVGameplayTouchView {
+    UITouch *_moveTouch;
+    UITouch *_lookTouch;
+    NSMapTable *_pressed;            // UITouch -> boxed control index
+    CGPoint _moveOrigin, _lookOrigin;
+    CGVector _lookDeflect;
+    NSMutableArray<FNVControlView *> *_controls;
+    UIView *_stickRing, *_stickThumb;
+    CADisplayLink *_tick;
+    BOOL _keyboardUp;
+    BOOL _weaponDrawn;
+    uint8_t _gameMode;        // 0 while playing; otherwise FNVModeMenu or FNVModeFrontend
+    CGVector _keyMove, _keyLook;
+    uint16_t _dpadMask;
+}
+
+// The camera reaches full deflection this far from where the finger landed.
+static const CGFloat kLookRadius = 70.0;
+static const CGFloat kLookDeadZone = 7.0;
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return self;
+    self.multipleTouchEnabled = YES;
+    self.opaque = NO;
+    self.backgroundColor = UIColor.clearColor;
+    _lookGain = 1.0;
+    _movementRadius = 62.0;
+    _controlScale = 1.0;
+    _controlOpacity = 1.0;
+    _pressed = [NSMapTable strongToStrongObjectsMapTable];
+    _controls = [NSMutableArray array];
+
+#ifndef FNV_PROBE
+    for (NSUInteger i = 0; i < kFNVControlCount; i++) {
+        const FNVControl *c = &kFNVControls[i];
+        FNVControlView *v = [FNVControlView new];
+        v.index = (NSInteger)i;
+        v.userInteractionEnabled = NO;
+        v.layer.borderWidth = 1.5;
+        v.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.42].CGColor;
+        v.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.26];
+        if (c->kind == FNVControlDPad) {
+            NSMutableArray *arrows = [NSMutableArray array];
+            for (NSString *glyph in @[@"\u25B2", @"\u25BC", @"\u25C0", @"\u25B6"]) {
+                UILabel *a = [UILabel new];
+                a.text = glyph; a.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.75];
+                a.textAlignment = NSTextAlignmentCenter;
+                [v addSubview:a]; [arrows addObject:a];
+            }
+            v.arrows = arrows;
+            [self addSubview:v];
+            [_controls addObject:v];
+            continue;
+        }
+        UILabel *l = [UILabel new];
+        l.text = [NSString stringWithUTF8String:c->label];
+        l.textColor = UIColor.whiteColor;
+        l.textAlignment = NSTextAlignmentCenter;
+        l.adjustsFontSizeToFitWidth = YES;
+        l.minimumScaleFactor = 0.6;
+        [v addSubview:l];
+        v.caption = l;
+        [self addSubview:v];
+        [_controls addObject:v];
+    }
+#endif
+
+    _stickRing = [UIView new]; _stickThumb = [UIView new];
+    for (UIView *v in @[_stickRing, _stickThumb]) {
+        v.userInteractionEnabled = NO;
+        v.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.45].CGColor;
+        v.layer.borderWidth = 1.5;
+        v.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.12];
+        [self addSubview:v];
+    }
+
+    // One tick per displayed frame: resends the camera deflection while a finger is held
+    // (a still finger produces no touch events) and raises the keyboard when the game asks.
+    _tick = [CADisplayLink displayLinkWithTarget:self selector:@selector(onTick)];
+    [_tick addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(willResign:)
+        name:UIApplicationWillResignActiveNotification object:nil];
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    CGFloat right = w - self.safeAreaInsets.right, bottom = h - self.safeAreaInsets.bottom;
+    CGFloat s = MAX(0.6, MIN(1.6, self.controlScale));
+
+    for (FNVControlView *v in _controls) {
+        const FNVControl *c = &kFNVControls[v.index];
+        uint8_t mode = _gameMode ? _gameMode : (_weaponDrawn ? FNVModeDrawn : FNVModeSheathed);
+        v.hidden = !(c->modes & mode);
+        if (c->kind == FNVControlPrimary)
+            v.caption.text = _gameMode ? @"Accept" : (_weaponDrawn ? @"Attack" : @"Interact");
+        else if (c->mask == 0x2000 && c->kind == FNVControlButton)
+            v.caption.text = _gameMode ? @"Back" : @"Menu";
+        else if (c->mask == 0x4000 && c->kind == FNVControlButton)
+            v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";
+        CGFloat rad = c->radius * s;
+        v.bounds = CGRectMake(0, 0, rad * 2, rad * 2);
+        v.center = CGPointMake(right - c->ax * s, bottom - c->ay * s);
+        v.layer.cornerRadius = rad;
+        v.alpha = self.controlOpacity;
+        if (v.arrows) {
+            CGFloat g = rad * 0.52, box = rad * 0.52;
+            CGPoint at[4] = {{0, -g}, {0, g}, {-g, 0}, {g, 0}};
+            for (NSUInteger a = 0; a < 4; a++) {
+                UILabel *lab = v.arrows[a];
+                lab.font = [UIFont systemFontOfSize:MAX(10.0, rad * 0.26)];
+                lab.bounds = CGRectMake(0, 0, box * 2, box);
+                lab.center = CGPointMake(rad + at[a].x, rad + at[a].y);
+            }
+            continue;
+        }
+        v.caption.frame = CGRectInset(v.bounds, 5, rad - 11);
+        v.caption.font = [UIFont systemFontOfSize:MAX(9.0, rad * 0.30) weight:UIFontWeightSemibold];
+    }
+
+    if (!_moveTouch) _moveOrigin = CGPointMake(self.safeAreaInsets.left + 104, bottom - 104);
+    _stickRing.bounds = CGRectMake(0, 0, self.movementRadius * 2, self.movementRadius * 2);
+    _stickRing.center = _moveOrigin;
+    _stickRing.layer.cornerRadius = self.movementRadius;
+    _stickThumb.bounds = CGRectMake(0, 0, 46, 46);
+    if (!_moveTouch) _stickThumb.center = _moveOrigin;
+    _stickThumb.layer.cornerRadius = 23;
+    _stickRing.alpha = _stickThumb.alpha = self.controlOpacity;
+}
+
+// ---- control hit testing -----------------------------------------------------------------
+- (NSInteger)controlAt:(CGPoint)p {
+    // Nearest centre wins, so overlapping touch targets stay predictable.
+    NSInteger best = -1; CGFloat bestD = CGFLOAT_MAX;
+    for (FNVControlView *v in _controls) {
+        if (v.hidden) continue;
+        CGFloat dx = p.x - v.center.x, dy = p.y - v.center.y;
+        CGFloat d = hypot(dx, dy), rad = v.bounds.size.width / 2;
+        if (d <= rad && d < bestD) { bestD = d; best = v.index; }
+    }
+    return best;
+}
+
+// A real d-pad, not four buttons: the pressed direction follows the finger, and only one
+// direction is held at a time.
+- (void)dpadTo:(CGPoint)p in:(FNVControlView *)v {
+    uint16_t want = 0;
+    if (v) {
+        CGFloat dx = p.x - v.center.x, dy = p.y - v.center.y, rad = v.bounds.size.width / 2;
+        if (hypot(dx, dy) > rad * 0.28)                       // dead centre
+            want = fabs(dx) > fabs(dy) ? (dx < 0 ? 0x0004 : 0x0008)
+                                       : (dy < 0 ? 0x0001 : 0x0002);
+    }
+    if (want == _dpadMask) return;
+    if (_dpadMask) fnv_pad_button(_dpadMask, 0);
+    _dpadMask = want;
+    if (want) fnv_pad_button(want, 1);
+    if (v) {
+        static const uint16_t order[4] = {0x0001, 0x0002, 0x0004, 0x0008};
+        for (NSUInteger a = 0; a < 4; a++)
+            v.arrows[a].textColor = [UIColor.whiteColor colorWithAlphaComponent:
+                                     (order[a] == want) ? 1.0 : 0.75];
+    }
+}
+
+- (void)setControl:(NSInteger)i down:(BOOL)down {
+    const FNVControl *c = &kFNVControls[i];
+    switch (c->kind) {
+    case FNVControlTriggerLeft:  fnv_pad_trigger(0, down); break;
+    case FNVControlTriggerRight: fnv_pad_trigger(1, down); break;
+    case FNVControlPrimary:
+        // One button for both, chosen by whether the weapon is out. The overlay owns that
+        // state because the player toggles it here, with Weapon, so no game memory is read.
+        if (_weaponDrawn && !_gameMode) fnv_pad_trigger(1, down);
+        else fnv_pad_button(0x1000, down);   // Activate in play, Accept in a menu
+        break;
+    case FNVControlDPad:
+        if (!down) [self dpadTo:CGPointZero in:nil];
+        break;
+    default:
+        fnv_pad_button(c->mask, down);
+        // Ready Weapon toggles what the primary button does; tapping it again resyncs if the
+        // game sheathed by itself.
+        if (down && c->mask == 0x4000) { _weaponDrawn = !_weaponDrawn; [self setNeedsLayout]; }
+        break;
+    }
+    FNVControlView *v = _controls[(NSUInteger)i];
+    v.backgroundColor = [(down ? UIColor.whiteColor : UIColor.blackColor)
+                         colorWithAlphaComponent:down ? 0.34 : 0.26];
+}
+
+// ---- touches -----------------------------------------------------------------------------
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    // The keyboard has no button of its own: it is only wanted for the console and for
+    // renaming, so a three-finger tap raises it and another puts it away.
+    if (event.allTouches.count == 3) {
+        if (self.isFirstResponder) [self resignFirstResponder]; else [self becomeFirstResponder];
+        return;
+    }
+    for (UITouch *touch in touches) {
+        CGPoint p = [touch locationInView:self];
+        NSInteger i = [self controlAt:p];
+        if (i >= 0) {
+            [_pressed setObject:@(i) forKey:touch];
+            if (kFNVControls[i].kind == FNVControlDPad) [self dpadTo:p in:_controls[(NSUInteger)i]];
+            else [self setControl:i down:YES];
+            continue;
+        }
+        if (p.x < self.bounds.size.width * 0.40) {        // movement half
+            if (!_moveTouch) {
+                _moveTouch = touch; _moveOrigin = p;
+                _stickRing.center = p; _stickThumb.center = p;
+            }
+        } else if (!_lookTouch) {                          // open area: camera
+            _lookTouch = touch; _lookOrigin = p; _lookDeflect = CGVectorMake(0, 0);
+        }
+    }
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *touch in touches) {
+        CGPoint p = [touch locationInView:self];
+        NSNumber *held = [_pressed objectForKey:touch];
+        if (held) {
+            // Holding attack or block and sliding also steers the camera, so the player can
+            // strike and turn at the same time instead of choosing between them.
+            FNVControlView *hv = _controls[(NSUInteger)held.integerValue];
+            if (kFNVControls[held.integerValue].kind == FNVControlDPad) [self dpadTo:p in:hv];
+            else if (kFNVControls[held.integerValue].camera_drag) [self deflectFrom:hv.center to:p];
+            continue;
+        }
+        if (touch == _moveTouch) {
+            FNVMove m = FNVMoveFromOffset(p.x - _moveOrigin.x, p.y - _moveOrigin.y,
+                                          MAX(1.0, self.movementRadius));
+            if (self.movementChanged) self.movementChanged((float)m.x, (float)m.y);
+            _stickThumb.center = CGPointMake(_moveOrigin.x + m.x * self.movementRadius,
+                                             _moveOrigin.y - m.y * self.movementRadius);
+        } else if (touch == _lookTouch) {
+            [self deflectFrom:_lookOrigin to:p];
+        }
+    }
+}
+
+- (void)deflectFrom:(CGPoint)origin to:(CGPoint)p {
+    CGFloat dx = p.x - origin.x, dy = p.y - origin.y;
+    CGFloat len = hypot(dx, dy);
+    if (len <= kLookDeadZone) { _lookDeflect = CGVectorMake(0, 0); return; }
+    CGFloat scale = MIN(1.0, (len - kLookDeadZone) / kLookRadius) / len;
+    _lookDeflect = CGVectorMake(dx * scale, dy * scale);
+}
+
+- (void)releaseTouches:(NSSet<UITouch *> *)touches {
+    for (UITouch *touch in touches) {
+        NSNumber *held = [_pressed objectForKey:touch];
+        if (held) {
+            [self setControl:held.integerValue down:NO];
+            [_pressed removeObjectForKey:touch];
+            if (kFNVControls[held.integerValue].camera_drag) _lookDeflect = CGVectorMake(0, 0);
+            continue;
+        }
+        if (touch == _moveTouch) {
+            _moveTouch = nil;
+            if (self.movementChanged) self.movementChanged(0, 0);
+            [self setNeedsLayout];
+        } else if (touch == _lookTouch) {
+            _lookTouch = nil; _lookDeflect = CGVectorMake(0, 0);
+        }
+    }
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [self releaseTouches:t]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [self releaseTouches:t]; }
+
+- (void)resetTouches {
+    for (FNVControlView *v in _controls) [self setControl:v.index down:NO];
+    [_pressed removeAllObjects];
+    _moveTouch = nil; _lookTouch = nil; _lookDeflect = CGVectorMake(0, 0);
+    if (self.movementChanged) self.movementChanged(0, 0);
+    if (self.lookChanged) self.lookChanged((float)_keyLook.dx, (float)_keyLook.dy);
+    fnv_pad_reset();
+    [self setNeedsLayout];
+}
+
+- (void)willResign:(NSNotification *)n { [self resetTouches]; }
+
+- (void)onTick {
+    if (self.lookChanged) {
+        // Touch deflection and the debug keyboard add up, so either can drive the camera.
+        CGFloat lx = _lookDeflect.dx * self.lookGain + _keyLook.dx;
+        CGFloat ly = _lookDeflect.dy * self.lookGain + _keyLook.dy;
+        self.lookChanged((float)MAX(-1.0, MIN(1.0, lx)), (float)MAX(-1.0, MIN(1.0, ly)));
+    }
+    // Menu state comes from the game itself: fnv_menu_depth() reads Skyrim's own count of
+    // menus holding input. It returns -1 while the guest is not mapped yet, or if the value
+    // is not a plausible depth, and the overlay then keeps the gameplay set rather than
+    // flickering. An earlier attempt used buffered keyboard polling as the signal, but the
+    // game polls that during play too, which flipped the whole overlay mid-stride.
+    int depth = fnv_menu_depth(), world = fnv_world_loaded();
+    if (depth >= 0 && world >= 0) {
+        // Gameplay layout only when a world is up and nothing is holding input. On the main
+        // menu the count dips to zero for a frame or two while the menu is being built, and
+        // without the world check the overlay would flash the gameplay set there.
+        // Three states, not two. Before a world is up -- intro videos, the main menu, the load
+        // that follows -- Journal, Back and the tab arrows have nothing to act on, so the
+        // frontend gets the primary button alone.
+        uint8_t mode = !world ? FNVModeFrontend : (depth > 0 ? FNVModeMenu : 0);
+        if (mode != _gameMode) {
+            _gameMode = mode;
+            fprintf(stderr, "[overlay] %s (menu depth %d, world %d)\n",
+                    mode == FNVModeFrontend ? "frontend layout"
+                    : mode ? "menu layout" : "gameplay layout", depth, world);
+            // A menu takes the stick for navigation, so drop any camera deflection and let go
+            // of anything held down; otherwise a button stays pressed behind the menu.
+            if (mode) { _lookDeflect = CGVectorMake(0, 0); [self resetTouches]; }
+            [self setNeedsLayout];
+        }
+    }
+}
+
+// ---- system keyboard ---------------------------------------------------------------------
+// Raised automatically: Skyrim reads the keyboard buffered only while a text field is open,
+// which the host reports through input_text_wanted().
+static const uint8_t kLetterDIK[26] = {
+    0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+    0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C };
+
+static int FNVDikForChar(unichar c, int *shift) {
+    *shift = 0;
+    if (c >= 'a' && c <= 'z') return kLetterDIK[c - 'a'];
+    if (c >= 'A' && c <= 'Z') { *shift = 1; return kLetterDIK[c - 'A']; }
+    switch (c) {
+    case '1': return 0x02;  case '2': return 0x03;  case '3': return 0x04;  case '4': return 0x05;
+    case '5': return 0x06;  case '6': return 0x07;  case '7': return 0x08;  case '8': return 0x09;
+    case '9': return 0x0A;  case '0': return 0x0B;
+    case ' ': return 0x39;  case '\t': return 0x0F;
+    case '\n': case '\r': return 0x1C;
+    case '-': return 0x0C;  case '=': return 0x0D;  case '[': return 0x1A;  case ']': return 0x1B;
+    case ';': return 0x27;  case '\'': return 0x28; case '`': return 0x29;  case '\\': return 0x2B;
+    case ',': return 0x33;  case '.': return 0x34;  case '/': return 0x35;
+    case '!': *shift = 1; return 0x02;  case '@': *shift = 1; return 0x03;
+    case '#': *shift = 1; return 0x04;  case '$': *shift = 1; return 0x05;
+    case '%': *shift = 1; return 0x06;  case '^': *shift = 1; return 0x07;
+    case '&': *shift = 1; return 0x08;  case '*': *shift = 1; return 0x09;
+    case '(': *shift = 1; return 0x0A;  case ')': *shift = 1; return 0x0B;
+    case '_': *shift = 1; return 0x0C;  case '+': *shift = 1; return 0x0D;
+    case '{': *shift = 1; return 0x1A;  case '}': *shift = 1; return 0x1B;
+    case ':': *shift = 1; return 0x27;  case '"': *shift = 1; return 0x28;
+    case '~': *shift = 1; return 0x29;  case '|': *shift = 1; return 0x2B;
+    case '<': *shift = 1; return 0x33;  case '>': *shift = 1; return 0x34;
+    case '?': *shift = 1; return 0x35;
+    default: return 0;
+    }
+}
+
+// The guest polls once per frame, so the key is held briefly rather than pressed and released
+// inside one turn of the run loop, which a poll could miss.
+- (void)tapKey:(int)dik shift:(int)shift {
+    if (!dik) return;
+    if (shift) input_key(0x2A, 1);
+    input_key(dik, 1);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(50 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        input_key(dik, 0);
+        if (shift) input_key(0x2A, 0);
+    });
+}
+
+// ---- hardware keyboard (Mac debug) -------------------------------------------------------
+// The Catalyst build has no second finger, so walking and turning at the same time needs a
+// keyboard. The view keeps these apart from the touch state: a finger on the stick still
+// wins, and the camera simply adds the two together.
+- (void)setKeyMoveX:(float)x y:(float)y {
+    _keyMove = CGVectorMake(x, y);
+    if (!_moveTouch && self.movementChanged) self.movementChanged(x, y);
+}
+- (void)setKeyLookX:(float)x y:(float)y { _keyLook = CGVectorMake(x, y); }
+- (BOOL)isMenuOpen { return _gameMode != 0; }
+
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (BOOL)hasText { return YES; }
+- (UIKeyboardType)keyboardType { return UIKeyboardTypeASCIICapable; }
+- (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
+- (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }
+- (UITextSpellCheckingType)spellCheckingType { return UITextSpellCheckingTypeNo; }
+
+- (void)insertText:(NSString *)text {
+    for (NSUInteger i = 0; i < text.length; i++) {
+        int shift = 0;
+        [self tapKey:FNVDikForChar([text characterAtIndex:i], &shift) shift:shift];
+    }
+}
+- (void)deleteBackward { [self tapKey:0x0E shift:0]; }
+
+- (void)dealloc {
+    [_tick invalidate];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+@end
