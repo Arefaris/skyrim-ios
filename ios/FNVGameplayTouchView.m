@@ -1,6 +1,7 @@
 #import "FNVGameplayTouchView.h"
 #import "FNVTouchMath.h"
 #import "FNVTouchLayout.h"
+#import "FNVLayoutStore.h"
 #include "input.h"
 #include "FNVPad.h"
 #include "FNVDisplay.h"
@@ -134,8 +135,9 @@ static const CGFloat kLookDeadZone = 7.0;
                 w, h, img.size.width, img.size.height, img.origin.x, img.origin.y,
                 fnv_output_width(), fnv_output_height());
     }
-    CGFloat right = w - self.safeAreaInsets.right, bottom = h - self.safeAreaInsets.bottom;
+    CGFloat bottom = h - self.safeAreaInsets.bottom;
     CGFloat s = MAX(0.6, MIN(1.6, self.controlScale));
+    FNVLayoutSpace space = { UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets), img, s };
 
     for (FNVControlView *v in _controls) {
         const FNVControl *c = &kFNVControls[v.index];
@@ -149,11 +151,12 @@ static const CGFloat kLookDeadZone = 7.0;
             v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";
         else if (c->kind == FNVControlTriggerLeft && c->fx == 0)
             v.caption.text = [self leftHandLabel];
-        CGFloat rad = c->radius * s;
+        // Table position and size, then the player's overrides on top (FNVLayoutStore.h).
+        FNVPlacement place = FNVLayoutResolve(c, FNVLayoutSetForMode(mode), space);
+        v.hidden = v.hidden || place.hidden;
+        CGFloat rad = place.radius;
         v.bounds = CGRectMake(0, 0, rad * 2, rad * 2);
-        v.center = c->fx > 0 ? CGPointMake(CGRectGetMinX(img) + img.size.width * c->fx,
-                                           CGRectGetMinY(img) + img.size.height * c->fy)
-                             : CGPointMake(right - c->ax * s, bottom - c->ay * s);
+        v.center = place.center;
         v.layer.cornerRadius = rad;
         v.alpha = self.controlOpacity;
         if (v.arrows) {

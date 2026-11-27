@@ -1,0 +1,113 @@
+#pragma once
+#import <UIKit/UIKit.h>
+#import "FNVTouchLayout.h"
+
+// Player overrides for the on-screen control table.
+//
+// kFNVControls in FNVTouchLayout.h stays the source of truth for defaults. This is a separate
+// layer on top of it: a dictionary, keyed by the control's `id` string, holding only what the
+// player changed. A control the player never touched has no entry, so a default that moves in
+// the table moves for everybody who has not chosen otherwise, and an entry whose control has
+// been removed from the table is simply never looked up. Keying by index would break the
+// first time the table is reordered, which it is, often.
+//
+// What is stored, and why
+// -----------------------
+// Position is the control's centre as a FRACTION OF THE SAFE AREA (0..1 from its top-left),
+// not points from a corner. The table's points-from-the-bottom-right are tuned for one thumb
+// on one iPad; the same numbers on a 1024x768 Mac window push the top controls off the screen
+// and on an 11-inch iPad crowd the stick. Raw points are also what rotation breaks first:
+// the game is landscape-only, but a landscape-left to landscape-right flip moves the safe
+// area insets, and a fraction of whatever the safe area is now follows it without any
+// bookkeeping. A fraction cannot leave the screen, and whatever the window becomes, the
+// control keeps the same place relative to the others. It can distort distances between
+// controls when the aspect ratio changes a lot, so the resolver also clamps every control
+// inside the safe area with its radius, which is what actually keeps it reachable.
+//
+// Size is a multiplier on the table's radius, applied on top of the global size setting, so
+// "make everything bigger" and "make Jump bigger" compose rather than fight.
+//
+// Hidden is kept per layout set, not per control: Journal is useful in a menu (it closes the
+// journal) long after it has stopped being useful in play. Hiding it in one set must not take
+// it out of the other.
+//
+// Controls placed with fx/fy are anchored to glyphs the game draws itself and are NOT
+// movable. Their whole purpose is to land beside an icon at 15.4% and 85.1% across the
+// picture; moving one makes it a button that no longer reads as belonging to anything, and
+// the position is already resolution independent. They can still be resized (about their own
+// centre, so it stays on its mark, within a narrower range so it cannot swallow the glyph) and
+// hidden.
+//
+// Controls that appear in the frontend ("essential") cannot be hidden: Accept and Back are
+// the only way through the intro videos and out of the main menu's sub-screens, and a player
+// who hides them has no way to get them back without a controller.
+//
+// Main thread only.
+
+extern NSNotificationName const FNVLayoutDidChangeNotification;
+
+// Two editable layouts. A control belongs to a set if it can appear in any mode of it, so
+// Primary and Menu are in both and share one position, size and look: it is the same thumb
+// target before and after a menu opens, and it should not jump.
+typedef NS_ENUM(NSInteger, FNVLayoutSet) {
+    FNVLayoutSetPlay = 0,   // the world is up and nothing holds input
+    FNVLayoutSetMenu,       // any menu, the journal, and the frontend
+};
+
+FNVLayoutSet FNVLayoutSetForMode(uint8_t gameMode);          // what _gameMode shows
+BOOL FNVControlInSet(const FNVControl *c, FNVLayoutSet set);
+BOOL FNVControlIsAnchored(const FNVControl *c);              // fx/fy: fixed to the game's art
+BOOL FNVControlIsEssential(const FNVControl *c);             // cannot be hidden
+void FNVControlSizeRange(const FNVControl *c, CGFloat *lo, CGFloat *hi);
+
+typedef struct {
+    BOOL hasPosition;
+    CGFloat fx, fy;            // centre, as a fraction of the safe area, when hasPosition
+    CGFloat size;              // multiplier on the table radius; 1 is the table's own
+    BOOL hiddenInPlay, hiddenInMenu;
+} FNVControlOverride;
+
+// Everything the resolver needs to know about the view it is placing controls in.
+typedef struct {
+    CGRect safe;               // the view's bounds inset by its safe area
+    CGRect image;              // where the game's picture sits in the view (see FNVLayoutImageRect)
+    CGFloat scale;             // global control size, already clamped by the caller
+} FNVLayoutSpace;
+
+typedef struct {
+    CGPoint center;
+    CGFloat radius;
+    BOOL hidden;
+} FNVPlacement;
+
+// Where the Metal layer puts the game's picture inside `bounds`. It letterboxes with
+// kCAGravityResizeAspect, so on a window shaped differently from the render target the picture
+// is smaller than the view. Same arithmetic as -[FNVGameplayTouchView imageRect], which is
+// private to that file; keep the two in step.
+CGRect FNVLayoutImageRect(CGRect bounds);
+
+// The table's own placement for a control, ignoring the player's overrides.
+CGPoint FNVLayoutDefaultCenter(const FNVControl *c, FNVLayoutSpace space);
+
+// The single answer to "where is this control, how big, and is it there": the table, then the
+// override on top, then clamped into the safe area. Both the live overlay and the editor call
+// this, so what the editor shows is by construction what the game will draw.
+FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSpace space);
+
+@interface FNVLayoutStore : NSObject
++ (instancetype)shared;
+
+- (FNVControlOverride)overrideForControl:(const FNVControl *)c;
+// Stores the override, normalised: an override equal to the defaults deletes the entry, so
+// "reset" and "set it back by hand" leave the same thing behind.
+- (void)setOverride:(FNVControlOverride)o forControl:(const FNVControl *)c;
+- (void)resetControl:(const FNVControl *)c;
+- (void)resetAll;                       // back to the table, for both sets
+- (BOOL)hasAnyOverrides;
+- (BOOL)isModifiedControl:(const FNVControl *)c;
+
+// Changes are held in memory and written out shortly after the last one, so a drag that
+// changes the position sixty times a second does not serialise a dictionary sixty times a
+// second. -flush writes now; the editor calls it on Done and the app calls it when it resigns.
+- (void)flush;
+@end

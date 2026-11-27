@@ -1,0 +1,256 @@
+#import "FNVSettings.h"
+#include "FNVDisplay.h"
+#include "FNVPad.h"
+#include <math.h>
+#include <stdio.h>
+
+NSNotificationName const FNVSettingsDidChangeNotification = @"FNVSettingsDidChange";
+const BOOL FNVSettingsControllerDetectionWired = NO;
+
+// One prefix for everything this screen stores, so a defaults dump shows at a glance what
+// belongs to it and a reset can be as blunt as "remove every key that starts with this".
+#define KEY(name) (@"fnv.settings." name)
+
+static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+@implementation FNVSettings {
+    NSInteger _launchRenderScalePct;
+}
+
++ (NSInteger)renderScaleMin  { return 50; }
++ (NSInteger)renderScaleMax  { return 100; }
++ (CGFloat)controlScaleMin   { return 0.6; }   // layoutSubviews clamps to these two itself
++ (CGFloat)controlScaleMax   { return 1.6; }
++ (CGFloat)controlOpacityMin { return 0.2; }   // below this the controls cannot be found
++ (CGFloat)controlOpacityMax { return 1.0; }
++ (CGFloat)lookGainMin       { return 0.5; }
++ (CGFloat)lookGainMax       { return 2.0; }
++ (CGFloat)movementRadiusMin { return 40.0; }
++ (CGFloat)movementRadiusMax { return 110.0; }
+
++ (instancetype)shared {
+    static FNVSettings *s; static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [FNVSettings new]; });
+    return s;
+}
+
+// Defaults equal what FNVGameplayTouchView initialises its own properties to, and what
+// FNVApp.m used to hard-code for the display (65% with MetalFX Spatial, no AA: an A16 has far
+// less headroom than the M-series this engine was developed on), so a player who never opens
+// the screen sees no change.
+- (instancetype)init {
+    self = [super init];
+    if (!self) return self;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    _renderScalePct = [self snapScale:[self integer:KEY("renderScalePct") fallback:65 from:ud]];
+    _upscaler = [self integer:KEY("upscaler") fallback:1 from:ud] ? 1 : 0;
+    NSInteger aa = [self integer:KEY("antiAliasing") fallback:0 from:ud];
+    _antiAliasing = (aa >= 0 && aa <= 2) ? aa : 0;
+    _controlScale = Clamp([self real:KEY("controlScale") fallback:1.0 from:ud],
+                          FNVSettings.controlScaleMin, FNVSettings.controlScaleMax);
+    _controlOpacity = Clamp([self real:KEY("controlOpacity") fallback:1.0 from:ud],
+                            FNVSettings.controlOpacityMin, FNVSettings.controlOpacityMax);
+    _lookGain = Clamp([self real:KEY("lookGain") fallback:1.0 from:ud],
+                      FNVSettings.lookGainMin, FNVSettings.lookGainMax);
+    _movementRadius = Clamp([self real:KEY("movementRadius") fallback:62.0 from:ud],
+                            FNVSettings.movementRadiusMin, FNVSettings.movementRadiusMax);
+    NSInteger v = [self integer:KEY("controlsVisibility") fallback:FNVControlsAutomatic from:ud];
+    _controlsVisibility = (v == FNVControlsAlways || v == FNVControlsNever) ? v : FNVControlsAutomatic;
+    _launchRenderScalePct = _renderScalePct;   // until ConfigureDisplay says otherwise
+    return self;
+}
+
+// Stored values are checked, not trusted: a missing key, a string where a number belongs or a
+// NaN all fall back to the default instead of reaching the renderer or a frame computation.
+- (NSInteger)integer:(NSString *)key fallback:(NSInteger)d from:(NSUserDefaults *)ud {
+    id o = [ud objectForKey:key];
+    return [o isKindOfClass:NSNumber.class] ? [o integerValue] : d;
+}
+- (CGFloat)real:(NSString *)key fallback:(CGFloat)d from:(NSUserDefaults *)ud {
+    id o = [ud objectForKey:key];
+    return ([o isKindOfClass:NSNumber.class] && isfinite([o doubleValue])) ? [o doubleValue] : d;
+}
+- (NSInteger)snapScale:(NSInteger)pct {
+    pct = (NSInteger)Clamp((CGFloat)pct, (CGFloat)FNVSettings.renderScaleMin, (CGFloat)FNVSettings.renderScaleMax);
+    return ((pct + 2) / 5) * 5;
+}
+
+- (void)changedKey:(NSString *)key value:(id)value {
+    [NSUserDefaults.standardUserDefaults setObject:value forKey:key];
+    [NSNotificationCenter.defaultCenter postNotificationName:FNVSettingsDidChangeNotification object:self];
+}
+
+// --- Graphics -------------------------------------------------------------------------------
+- (void)setRenderScalePct:(NSInteger)pct {
+    pct = [self snapScale:pct];
+    if (pct == _renderScalePct) return;
+    _renderScalePct = pct;
+    // Deliberately NOT applied to the display here: the guest has already created its device
+    // at the old size, and changing the host's idea of the display under it would only make
+    // GetSystemMetrics and the present parameters disagree. It is written to the INI and
+    // configured at the next launch (FNVSettingsConfigureDisplay).
+    [self changedKey:KEY("renderScalePct") value:@(pct)];
+}
+- (NSInteger)launchRenderScalePct { return _launchRenderScalePct; }
+- (BOOL)renderScaleNeedsRestart { return _renderScalePct != _launchRenderScalePct; }
+
+- (void)applyGraphics { fnv_graphics_configure((int)_upscaler, (int)_antiAliasing); }
+
+- (void)setUpscaler:(NSInteger)u {
+    u = u ? 1 : 0;
+    if (u == _upscaler) return;
+    _upscaler = u;
+    [self applyGraphics];
+    [self changedKey:KEY("upscaler") value:@(u)];
+}
+- (void)setAntiAliasing:(NSInteger)aa {
+    if (aa < 0 || aa > 2 || aa == _antiAliasing) return;
+    _antiAliasing = aa;
+    [self applyGraphics];
+    [self changedKey:KEY("antiAliasing") value:@(aa)];
+}
+
+// --- Controls -------------------------------------------------------------------------------
+- (void)setControlScale:(CGFloat)v {
+    v = Clamp(v, FNVSettings.controlScaleMin, FNVSettings.controlScaleMax);
+    if (v == _controlScale) return;
+    _controlScale = v; [self changedKey:KEY("controlScale") value:@(v)];
+}
+- (void)setControlOpacity:(CGFloat)v {
+    v = Clamp(v, FNVSettings.controlOpacityMin, FNVSettings.controlOpacityMax);
+    if (v == _controlOpacity) return;
+    _controlOpacity = v; [self changedKey:KEY("controlOpacity") value:@(v)];
+}
+- (void)setLookGain:(CGFloat)v {
+    v = Clamp(v, FNVSettings.lookGainMin, FNVSettings.lookGainMax);
+    if (v == _lookGain) return;
+    _lookGain = v; [self changedKey:KEY("lookGain") value:@(v)];
+}
+- (void)setMovementRadius:(CGFloat)v {
+    v = Clamp(v, FNVSettings.movementRadiusMin, FNVSettings.movementRadiusMax);
+    if (v == _movementRadius) return;
+    _movementRadius = v; [self changedKey:KEY("movementRadius") value:@(v)];
+}
+- (void)setControlsVisibility:(FNVControlsVisibility)v {
+    if (v != FNVControlsAlways && v != FNVControlsNever) v = FNVControlsAutomatic;
+    if (v == _controlsVisibility) return;
+    _controlsVisibility = v; [self changedKey:KEY("controlsVisibility") value:@(v)];
+}
+
+// The one place the three-way setting becomes a yes or a no.
+//
+// Automatic asks fnv_pad_connected(), which is what fnv_pad_physical_state() sets and what
+// the merged pad snapshot already treats as "a controller is present". Nothing on iOS calls
+// fnv_pad_physical_state yet, so today that is always 0 and Automatic is Always. Nothing is
+// invented here to fake a controller; when the GameController code lands this starts
+// returning NO for a connected pad and the setting does what its name says.
+- (BOOL)overlayWanted {
+    switch (_controlsVisibility) {
+    case FNVControlsAlways: return YES;
+    case FNVControlsNever:  return NO;
+    case FNVControlsAutomatic: return !fnv_pad_connected();
+    }
+    return YES;
+}
+
+- (void)resetControlSettings {
+    self.controlScale = 1.0; self.controlOpacity = 1.0; self.lookGain = 1.0;
+    self.movementRadius = 62.0; self.controlsVisibility = FNVControlsAutomatic;
+}
+- (void)resetGraphicsSettings {
+    self.renderScalePct = 65; self.upscaler = 1; self.antiAliasing = 0;
+}
+
+// Same rounding as fnv_display_configure_scaled, which cannot be called to ask: it mutates the
+// display the running guest is using.
++ (CGSize)renderSizeForScale:(NSInteger)pct output:(CGSize)output {
+    unsigned ow = (unsigned)output.width, oh = (unsigned)output.height;
+    if (!ow || !oh) return CGSizeZero;
+    pct = pct < 50 ? 50 : (pct > 100 ? 100 : pct);
+    unsigned rw = ((ow * (unsigned)pct / 100u) / 2u) * 2u;
+    unsigned rh = ((oh * (unsigned)pct / 100u) / 2u) * 2u;
+    if (rw < 640u) rw = 640u;
+    if (rh < 480u) rh = 480u;
+    if (rw > ow) rw = ow;
+    if (rh > oh) rh = oh;
+    return CGSizeMake(rw, rh);
+}
+
+- (void)markLaunchedWith:(NSInteger)pct { _launchRenderScalePct = pct; }
+@end
+
+// ---- launch -------------------------------------------------------------------------------
+// Sets `key` to `value` in `[section]` of an INI, leaving every other byte alone, and reports
+// whether the file changed. Skyrim's INIs are Latin-1 and often CRLF; a line keeps its own
+// ending. Keys match case-insensitively, like GetPrivateProfile.
+static BOOL IniSet(NSString *path, NSString *section, NSArray<NSArray<NSString *> *> *pairs) {
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSISOLatin1StringEncoding error:NULL];
+    if (!text) return NO;
+    NSMutableArray<NSString *> *lines = [[text componentsSeparatedByString:@"\n"] mutableCopy];
+    NSString *eol = [text containsString:@"\r\n"] ? @"\r" : @"";
+    NSMutableSet<NSString *> *done = [NSMutableSet set];
+    BOOL inside = NO; NSInteger lastInside = -1, sectionLine = -1;
+    for (NSInteger i = 0; i < (NSInteger)lines.count; i++) {
+        NSString *t = [lines[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ([t hasPrefix:@"["]) {
+            inside = [t.lowercaseString isEqualToString:
+                      [NSString stringWithFormat:@"[%@]", section.lowercaseString]];
+            if (inside) sectionLine = i;
+            continue;
+        }
+        if (!inside) continue;
+        if (t.length) lastInside = i;
+        NSRange eq = [t rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [[t substringToIndex:eq.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        for (NSArray<NSString *> *p in pairs) {
+            if ([k caseInsensitiveCompare:p[0]] != NSOrderedSame) continue;
+            lines[i] = [NSString stringWithFormat:@"%@=%@%@", p[0], p[1], eol];
+            [done addObject:p[0]];
+        }
+    }
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
+    for (NSArray<NSString *> *p in pairs)
+        if (![done containsObject:p[0]]) [missing addObject:[NSString stringWithFormat:@"%@=%@%@", p[0], p[1], eol]];
+    if (missing.count) {
+        if (sectionLine >= 0) {
+            NSInteger at = (lastInside >= 0 ? lastInside : sectionLine) + 1;
+            for (NSString *m in missing) [lines insertObject:m atIndex:(NSUInteger)at++];
+        }
+    }
+    NSString *out = [lines componentsJoinedByString:@"\n"];
+    if (missing.count && sectionLine < 0)
+        out = [out stringByAppendingFormat:@"%@[%@]%@\n%@\n", [out hasSuffix:@"\n"] ? @"" : @"\n",
+               section, eol, [missing componentsJoinedByString:@"\n"]];
+    if ([out isEqualToString:text]) return NO;
+    return [out writeToFile:path atomically:YES encoding:NSISOLatin1StringEncoding error:NULL];
+}
+
+void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath) {
+    FNVSettings *s = FNVSettings.shared;
+    fnv_display_configure_scaled((unsigned)native.width, (unsigned)native.height,
+                                 (unsigned)s.renderScalePct);
+    fnv_graphics_configure((int)s.upscaler, (int)s.antiAliasing);
+    [s markLaunchedWith:s.renderScalePct];
+
+    // The guest sizes its device from iSize W / iSize H in this file, so this is the only
+    // thing that makes the scale real. The macOS launcher writes the same two keys; here
+    // nothing did, and the scale configured above reached only the output size and a few
+    // fallbacks. A backup is kept once, because on the Mac the file is shared with the real
+    // game install.
+    if (!prefsPath.length) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *backup = [prefsPath stringByAppendingString:@".before-ios-settings"];
+    if ([fm fileExistsAtPath:prefsPath] && ![fm fileExistsAtPath:backup])
+        [fm copyItemAtPath:prefsPath toPath:backup error:NULL];
+    BOOL wrote = IniSet(prefsPath, @"Display", @[
+        @[@"iSize W", [NSString stringWithFormat:@"%u", fnv_display_width()]],
+        @[@"iSize H", [NSString stringWithFormat:@"%u", fnv_display_height()]],
+    ]);
+    fprintf(stderr, "[settings] render scale %ld%%, upscaler=%s, aa=%s, controls=%s; iSize %ux%u %s\n",
+            (long)s.renderScalePct, s.upscaler ? "metalfx" : "bilinear",
+            s.antiAliasing == 1 ? "smaa" : (s.antiAliasing == 2 ? "fxaa" : "off"),
+            s.controlsVisibility == FNVControlsAlways ? "always"
+                : (s.controlsVisibility == FNVControlsNever ? "never" : "automatic"),
+            fnv_display_width(), fnv_display_height(), wrote ? "written" : "unchanged");
+}
