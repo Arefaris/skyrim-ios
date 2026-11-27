@@ -33,6 +33,7 @@ enum {
     FNVModeDrawn    = 2,
     FNVModeMenu     = 4,   // a menu is open over a loaded game
     FNVModeFrontend = 8,   // intro videos, main menu, the load that follows: no world yet
+    FNVModeJournal  = 16,  // that menu is the journal, the only one with LT/RT tabs
     FNVModePlay     = FNVModeSheathed | FNVModeDrawn,   // any time a menu is not up
     FNVModeInGame   = FNVModePlay | FNVModeMenu,        // a world is loaded, menu or not
     FNVModeAlways   = FNVModeInGame | FNVModeFrontend,
@@ -85,14 +86,19 @@ static const FNVControl kFNVControls[] = {
     { "sprint",  "Sprint",   FNVControlButton, 0x0100,       30, 560,  80, 0, FNVModeDrawn, 0, 0, 1 },
 
     // --- menu only ----------------------------------------------------------------------------
-    // Menus switch their top-level tabs with LT and RT, and a menu header draws those two
+    // Only the journal has top-level tabs, so these two are the only controls keyed to a
+    // particular menu rather than to menus in general: in the Tween menu and the skill tree
+    // there is nothing for LT and RT to switch, and a button that does nothing is worse than
+    // no button. Menus switch their top-level tabs with LT and RT, and a menu header draws those two
     // glyphs itself at the far ends of the tab row, so each button sits just outside its own
-    // glyph and the pair reads as one control. Fractions, not fixed offsets, so they hold that
-    // alignment on any screen. They say L and R rather than arrows, to match the glyphs they
+    // glyph and the pair reads as one control. The fractions are of the game's picture, not of
+    // the view -- the picture is letterboxed inside the view when the two differ in shape --
+    // and they were measured off a journal capture: the glyphs land at 15.4% and 85.1% across
+    // and 9.4% down. They say L and R rather than arrows, to match the glyphs they
     // stand next to. The left stick already drives list and sub-tab navigation, so there is no
     // d-pad: it would only duplicate the stick.
-    { "tabl",    "L",        FNVControlTriggerLeft,  0,      28, 0, 0, 0, FNVModeMenu, 0.106f, 0.150f },
-    { "tabr",    "R",        FNVControlTriggerRight, 0,      28, 0, 0, 0, FNVModeMenu, 0.899f, 0.150f },
+    { "tabl",    "L",        FNVControlTriggerLeft,  0,      28, 0, 0, 0, FNVModeJournal, 0.106f, 0.094f },
+    { "tabr",    "R",        FNVControlTriggerRight, 0,      28, 0, 0, 0, FNVModeJournal, 0.899f, 0.094f },
 
     // --- both: open a menu, and close it again ------------------------------------------------
     // Journal is Start, which both opens and closes the journal; it needs a loaded game, so it

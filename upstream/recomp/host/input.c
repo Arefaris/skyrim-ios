@@ -261,6 +261,27 @@ int fnv_menu_open(void) { int d = fnv_menu_depth(); return d > 0; }
 // gameplay layout before the player has even loaded a game.
 #define FNV_WORLD_FLAG_DEFAULT 0x012de6b4u
 
+// Bit 0 is set while the journal is up. The rest of the dword is a busy bitfield -- other
+// bits flicker several times a second during normal play -- which is why this reads as noise
+// unless it is masked. Confirmed live: bit 0 rises on the frame the journal opens and clears
+// on the frame it closes, and stays clear through the Tween menu.
+//
+// The overlay needs this because the tab arrows stand for LT and RT, and only the journal has
+// top-level tabs for them to switch. The menu counter says how many menus are open, not which.
+#define FNV_JOURNAL_FLAG_DEFAULT 0x01b3911cu
+
+int fnv_journal_open(void) {
+    static uint32_t addr = 0;
+    if (!addr) {
+        const char *e = getenv("FNV_JOURNAL_FLAG");
+        addr = e && *e ? (uint32_t)strtoul(e, NULL, 0) : FNV_JOURNAL_FLAG_DEFAULT;
+    }
+    if (!MEM || !addr) return -1;
+    uint32_t v;
+    memcpy(&v, MEM + host_image_base + (addr - 0x400000u), 4);
+    return (int)(v & 1u);
+}
+
 int fnv_world_loaded(void) {
     static uint32_t addr = 0;
     if (!addr) {

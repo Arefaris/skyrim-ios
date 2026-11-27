@@ -3,6 +3,7 @@
 #import "FNVTouchLayout.h"
 #include "input.h"
 #include "FNVPad.h"
+#include "FNVDisplay.h"
 #import <QuartzCore/QuartzCore.h>
 #include <stdio.h>
 
@@ -106,15 +107,32 @@ static const CGFloat kLookDeadZone = 7.0;
     return self;
 }
 
+// Where the game's picture actually sits inside the view. The Metal layer is set to
+// kCAGravityResizeAspect, so a window whose shape differs from the render target gets bars
+// rather than a stretched image -- on the Mac debug window that is 83 pt top and bottom. A
+// control that has to line up with something the game draws must be placed inside this
+// rectangle, not inside the view, or it drifts by the height of those bars.
+- (CGRect)imageRect {
+    CGRect b = self.bounds;
+    unsigned ow = fnv_output_width(), oh = fnv_output_height();
+    if (!ow || !oh || b.size.width <= 0 || b.size.height <= 0) return b;
+    CGFloat aspect = (CGFloat)ow / (CGFloat)oh;
+    CGFloat iw = b.size.width, ih = iw / aspect;
+    if (ih > b.size.height) { ih = b.size.height; iw = ih * aspect; }
+    return CGRectMake(b.origin.x + (b.size.width - iw) / 2,
+                      b.origin.y + (b.size.height - ih) / 2, iw, ih);
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
+    CGRect img = [self imageRect];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     static BOOL logged = NO;
     if (!logged && w > 1 && h > 1) {
         logged = YES;
-        fprintf(stderr, "[overlay] view %.0fx%.0f pt, scale %.1f, safe area l%.0f r%.0f t%.0f b%.0f\n",
-                w, h, (double)UIScreen.mainScreen.scale, self.safeAreaInsets.left,
-                self.safeAreaInsets.right, self.safeAreaInsets.top, self.safeAreaInsets.bottom);
+        fprintf(stderr, "[overlay] view %.0fx%.0f pt, image %.0fx%.0f at %.0f,%.0f, output %ux%u\n",
+                w, h, img.size.width, img.size.height, img.origin.x, img.origin.y,
+                fnv_output_width(), fnv_output_height());
     }
     CGFloat right = w - self.safeAreaInsets.right, bottom = h - self.safeAreaInsets.bottom;
     CGFloat s = MAX(0.6, MIN(1.6, self.controlScale));
@@ -133,7 +151,8 @@ static const CGFloat kLookDeadZone = 7.0;
             v.caption.text = [self leftHandLabel];
         CGFloat rad = c->radius * s;
         v.bounds = CGRectMake(0, 0, rad * 2, rad * 2);
-        v.center = c->fx > 0 ? CGPointMake(w * c->fx, h * c->fy)
+        v.center = c->fx > 0 ? CGPointMake(CGRectGetMinX(img) + img.size.width * c->fx,
+                                           CGRectGetMinY(img) + img.size.height * c->fy)
                              : CGPointMake(right - c->ax * s, bottom - c->ay * s);
         v.layer.cornerRadius = rad;
         v.alpha = self.controlOpacity;
@@ -370,10 +389,14 @@ static const CGFloat kLookDeadZone = 7.0;
         // that follows -- Journal, Back and the tab arrows have nothing to act on, so the
         // frontend gets the primary button alone.
         uint8_t mode = !world ? FNVModeFrontend : (depth > 0 ? FNVModeMenu : 0);
+        // The journal is a menu and also itself: controls that belong to any menu match
+        // FNVModeMenu, the tab arrows match only FNVModeJournal.
+        if (mode == FNVModeMenu && fnv_journal_open() == 1) mode |= FNVModeJournal;
         if (mode != _gameMode) {
             _gameMode = mode;
             fprintf(stderr, "[overlay] %s (menu depth %d, world %d)\n",
                     mode == FNVModeFrontend ? "frontend layout"
+                    : (mode & FNVModeJournal) ? "journal layout"
                     : mode ? "menu layout" : "gameplay layout", depth, world);
             // A menu takes the stick for navigation, so drop any camera deflection and let go
             // of anything held down; otherwise a button stays pressed behind the menu.

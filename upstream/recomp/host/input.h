@@ -28,5 +28,7 @@ int input_vk_to_char(int vk, int shift);
 // Number of Skyrim menus that are holding input, 0 during normal play, -1 if unknown.
 int fnv_menu_depth(void);
 int fnv_menu_open(void);
+// 1 while the journal is open, -1 if unknown.
+int fnv_journal_open(void);
 // 1 once a save is loaded, 0 on the main menu, -1 if unknown.
 int fnv_world_loaded(void);
