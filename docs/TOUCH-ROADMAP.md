@@ -11,6 +11,8 @@ live, frame by frame:
 | journal open | `0x01b3911c` | bit 0; the rest of the dword is a busy bitfield |
 | weapon away | `0x01b39a72` | one byte: 0 with a weapon or spell out, 1 with it away |
 
+The interface colour swap is fixed; docs/HANDOVER-COLOUR-BUG.md records what it was.
+
 Two of those three were missed on the first pass and found on the second, for the same reason
 both times: the search was too eager to discard. The journal flag was thrown out as noise
 because only bit 0 means anything and the other bits move constantly. The weapon byte was

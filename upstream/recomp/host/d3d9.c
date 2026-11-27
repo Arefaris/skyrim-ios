@@ -864,7 +864,27 @@ void d3d9_texture_dirty(uint32_t tex) {
     for (uint32_t f = 0; f < G32(OBJ_F(tex, T_FACES)); f++)
         for (uint32_t l = 0; l < G32(OBJ_F(tex, T_LEVELS)); l++) { surf_unpin(tex_surf(tex, f, l)); d3d_backend_dirty(tex_surf(tex, f, l)); }
 }
+// D3DX converts between the source format and the surface's own; this used to copy the bytes
+// straight through, whatever the two formats were. Scaleform builds the interface's gradient
+// strips as A8B8G8R8 -- byte order R,G,B,A -- and loads them into A8R8G8B8 surfaces, whose
+// byte order is B,G,R,A. Copying those raw left the health bar reading (29,29,183) instead of
+// (183,29,29): blue where it should be red, and magicka red where it should be blue.
+//
+// Only the 32-bit swap is implemented, because that is the conversion the game actually asks
+// for. Anything else is copied as before and reported once, so a format that needs real
+// conversion shows up as a log line rather than as quietly wrong colours.
+static int fmt32_is_rgba(uint32_t f) { return f == 32 || f == 33; }   // A8B8G8R8, X8B8G8R8
+static int fmt32_is_bgra(uint32_t f) { return f == 21 || f == 22; }   // A8R8G8B8, X8R8G8B8
+
+int d3d9_surface_load_fmt(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32_t w, uint32_t h,
+                          uint32_t src_fmt);
+
 int d3d9_surface_load(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32_t w, uint32_t h) {
+    return d3d9_surface_load_fmt(s, src, src_pitch, w, h, 0);
+}
+
+int d3d9_surface_load_fmt(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32_t w, uint32_t h,
+                          uint32_t src_fmt) {
     if (!s || OBJ_KIND(s) != K_SURF || !src) return 0;
     uint32_t dst_w = G32(OBJ_F(s, S_W)), dst_h = G32(OBJ_F(s, S_H)), fmt = G32(OBJ_F(s, S_FMT));
     uint32_t dst_pitch = 0, dst_sz = 0;
@@ -877,8 +897,27 @@ int d3d9_surface_load(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32
     if (rows > dst_rows) rows = dst_rows;
     uint32_t row_bytes = src_pitch < dst_pitch ? src_pitch : dst_pitch;
     (void)w;
-    for (uint32_t r = 0; r < rows; r++)
-        memcpy(MEM + d + (size_t)r * dst_pitch, src + (size_t)r * src_pitch, row_bytes);
+    int swap_rb = src_fmt && ((fmt32_is_rgba(src_fmt) && fmt32_is_bgra(fmt)) ||
+                              (fmt32_is_bgra(src_fmt) && fmt32_is_rgba(fmt)));
+    if (src_fmt && src_fmt != fmt && !swap_rb) {
+        static uint32_t warned_src, warned_dst;
+        if (src_fmt != warned_src || fmt != warned_dst) {
+            warned_src = src_fmt; warned_dst = fmt;
+            fprintf(stderr, "[d3d9] surface load %u -> %u: copied without conversion\n", src_fmt, fmt);
+        }
+    }
+    for (uint32_t r = 0; r < rows; r++) {
+        uint8_t *dp = MEM + d + (size_t)r * dst_pitch;
+        const uint8_t *sp = src + (size_t)r * src_pitch;
+        if (swap_rb) {
+            for (uint32_t x = 0; x + 4 <= row_bytes; x += 4) {
+                dp[x + 0] = sp[x + 2]; dp[x + 1] = sp[x + 1];
+                dp[x + 2] = sp[x + 0]; dp[x + 3] = sp[x + 3];
+            }
+        } else {
+            memcpy(dp, sp, row_bytes);
+        }
+    }
     surf_unpin(s);
     d3d_backend_dirty(s);
     return 1;

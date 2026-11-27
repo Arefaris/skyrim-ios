@@ -10,6 +10,8 @@ uint32_t d3d9_texture_level_data(uint32_t tex, uint32_t face, uint32_t level, ui
 void d3d9_texture_dirty(uint32_t tex);
 void d3d9_texture_check(uint32_t tex,uint32_t caller,const char *stage);
 int d3d9_surface_load(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32_t w, uint32_t h);
+int d3d9_surface_load_fmt(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32_t w, uint32_t h,
+                          uint32_t src_fmt);
 void host_path(const char *win, char *out, size_t n);
 
 static float *M(uint32_t a) { return (float *)(void *)(MEM + a); }
@@ -231,7 +233,11 @@ static void D3DXLoadSurfaceFromMemory_(CPU *c) {
     uint32_t surf = ARG(c, 0), src = ARG(c, 3), pitch = ARG(c, 5), srcrect = ARG(c, 7);
     uint32_t w = 0, h = 0;
     if (srcrect) { w = G32(srcrect + 8) - G32(srcrect); h = G32(srcrect + 12) - G32(srcrect + 4); }
-    int ok = src ? d3d9_surface_load(surf, MEM + src, pitch, w, h) : 0;
+    // SrcFormat is the fifth argument and was being ignored, which is what left the
+    // interface's colours reversed: Scaleform hands these in A8B8G8R8 and the surface is
+    // A8R8G8B8. Pass it down so the load can convert.
+    uint32_t srcfmt = ARG(c, 4);
+    int ok = src ? d3d9_surface_load_fmt(surf, MEM + src, pitch, w, h, srcfmt) : 0;
     RET(c, ok ? 0 : D3DXERR_INVALIDDATA, 10);
 }
 static void D3DXLoadSurfaceFromSurface_(CPU *c) { RET(c, 0, 8); }    // TODO(M3): blit through the backend

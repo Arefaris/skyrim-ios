@@ -638,7 +638,7 @@ static MTLVertexDescriptor *vertex_desc(D3DState *s, const SMInfo *vi, uint32_t 
             // interface's own draws. Knowing the declared type is not enough: four floats and
             // a packed colour both satisfy "COLOR0", and only the bytes say which is really
             // there and in what order.
-            if (usage == 10 && getenv("FNV_DECL_DIAG") && atoi(getenv("FNV_DECL_DIAG")) >= 3 && s->stream[stream]) {
+            if (usage == 10 && diag_decl >= 3 && s->stream[stream]) {
                 static uint32_t shown3[16]; static int n3;
                 uint32_t sig = (uint32_t)(r << 16 | type << 8 | (off & 255));
                 int dup = 0;
@@ -655,7 +655,7 @@ static MTLVertexDescriptor *vertex_desc(D3DState *s, const SMInfo *vi, uint32_t 
             // FNV_DECL_DIAG=2 lists every attribute binding: register, usage, declared type.
             // Which register carries the interface's colour, and under what usage, is the
             // thing that decides whether its bytes are read as BGRA or in memory order.
-            if (getenv("FNV_DECL_DIAG") && atoi(getenv("FNV_DECL_DIAG")) >= 2) {
+            if (diag_decl >= 2) {
                 static uint32_t seen2[64]; static int n2;
                 uint32_t sig = (uint32_t)(r << 16 | usage << 8 | type);
                 int dup = 0;
@@ -670,7 +670,7 @@ static MTLVertexDescriptor *vertex_desc(D3DState *s, const SMInfo *vi, uint32_t 
             // D3DDECLUSAGE_COLOR is 10; its D3DDECLTYPE decides whether the bytes are read
             // as BGRA (type 4, D3DCOLOR) or RGBA (type 8, UBYTE4N), and getting that backwards
             // swaps red and blue in whatever the element tints.
-            if (usage == 10 && getenv("FNV_DECL_DIAG")) {
+            if (usage == 10 && diag_decl) {
                 static uint32_t seen;
                 if (type < 32 && !(seen & (1u << type))) {
                     seen |= 1u << type;
@@ -895,7 +895,24 @@ static BOOL depth_renderable(MTLPixelFormat f) {
     }
 }
 
+// The draw diagnostics are read once. They sit in setup_draw, which runs for every draw of
+// every frame, and getenv walks the environment each call -- cheap on its own, ruinous there.
+static int diag_draw, diag_palette, diag_decl, diag_find;
+static float find_x, find_y;
+static void diag_init_once(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    diag_draw = getenv("FNV_DRAW_DIAG") != NULL;
+    diag_palette = getenv("FNV_DUMP_PALETTE") != NULL;
+    const char *d = getenv("FNV_DECL_DIAG");
+    diag_decl = d ? atoi(d) : 0;
+    const char *f = getenv("FNV_FIND_DRAW");
+    diag_find = f && sscanf(f, "%f,%f", &find_x, &find_y) == 2;
+}
+
 static int setup_draw(D3DState *s) {
+    diag_init_once();
     int screen=screen_fvf(s);
     if ((!s->vs || !s->ps) && !screen) {
         if(ff_skipped++<8)fprintf(stderr,"[metal] unsupported fixed draw fvf=%#x stride=%u vs=%#x ps=%#x color=%u/%u/%u alpha=%u/%u/%u next=%u\n",
@@ -952,7 +969,7 @@ static int setup_draw(D3DState *s) {
     // Only draws that actually run a pixel shader: a fixed-function draw leaves whatever
     // constants the previous draw set, and reporting those invites matching a colour to a
     // draw that never used it.
-    if (getenv("FNV_DRAW_DIAG") && k.blend_en && s->ps && s->tex[0] && OBJ_KIND(s->tex[0]) == K_TEX) {
+    if (diag_draw && k.blend_en && s->ps && s->tex[0] && OBJ_KIND(s->tex[0]) == K_TEX) {
         uint32_t tf = G32(OBJ_F(s->tex[0], T_FMT));
         static uint32_t seen[32]; static int nseen;
         int found = 0;
@@ -967,15 +984,47 @@ static int setup_draw(D3DState *s) {
         // constant, the value sits here before the renderer touches it: a constant that is
         // already red-for-blue means the swap happened upstream, in the guest's own data, and
         // one that is correct means it happens downstream, in this renderer.
+        // FNV_DUMP_PALETTE=1: the interface's bars take their colour from a 256x1 gradient
+        // strip, not from the vertex colour -- so what matters is what is in that strip. Print
+        // a few of its pixels, once per distinct texture.
+        if (diag_palette && s->tex[0] && OBJ_KIND(s->tex[0]) == K_TEX) {
+            __unsafe_unretained HTex *ht = host_tex(s->tex[0]);
+            id<MTLTexture> mt = ht ? ht.tex : nil;
+            if (!mt && ht) mt = ht.view;
+            // Anything short and wide: the gradient strip the bars sample is one row, but its
+            // width is not something to assume. Private-storage textures cannot be read back,
+            // so those are reported by shape alone rather than skipped silently.
+            if (mt && mt.height <= 4) {
+                static void *seenp[16]; static int np;
+                int dupp = 0;
+                for (int i = 0; i < np; i++) if (seenp[i] == (__bridge void *)mt) { dupp = 1; break; }
+                if (!dupp && np < 16) {
+                    seenp[np++] = (__bridge void *)mt;
+                    fprintf(stderr, "[palette] %ux%u guest format %u -> metal %u\n",
+                            (unsigned)mt.width, (unsigned)mt.height,
+                            (unsigned)G32(OBJ_F(s->tex[0], T_FMT)), (unsigned)mt.pixelFormat);
+                    if (mt.storageMode != MTLStorageModePrivate && mt.width <= 1024) {
+                        size_t bpr = mt.width * 4;
+                        uint8_t *row = malloc(bpr);
+                        [mt getBytes:row bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, mt.width, 1) mipmapLevel:0];
+                        for (unsigned i = mt.width / 8; i < mt.width; i += mt.width / 4)
+                            fprintf(stderr, "[palette]   [%3u] %02x %02x %02x %02x\n",
+                                    i, row[i*4], row[i*4+1], row[i*4+2], row[i*4+3]);
+                        free(row);
+                    }
+                }
+            }
+        }
+
         // Which draw lands where. Identifying the interface's draws by what they bind has
         // misattributed state four times over -- the first blended draw, the first masked one,
         // the first with a shader -- because the interface is dozens of draws a frame that all
         // look alike from the outside. Position does not lie: the vertex shader's first four
         // constants are its transform, so applying them to the first vertex says where on
         // screen this draw puts its first corner, and the bar's own corner is known.
-        if (getenv("FNV_FIND_DRAW") && s->vs && s->stream[0]) {
-            float want_x = 0, want_y = 0;
-            if (sscanf(getenv("FNV_FIND_DRAW"), "%f,%f", &want_x, &want_y) == 2) {
+        if (diag_find && s->vs && s->stream[0]) {
+            {
+                const float want_x = find_x, want_y = find_y;
                 uint32_t vdata = G32(OBJ_F(s->stream[0], B_DATA));
                 float v[4] = {0, 0, 0, 1};
                 memcpy(v, MEM + vdata + s->stream_off[0], 16);
