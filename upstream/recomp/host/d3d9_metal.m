@@ -568,6 +568,18 @@ static MTLVertexDescriptor *vertex_desc(D3DState *s, const SMInfo *vi, uint32_t 
             vd.attributes[r].format = decl_fmt(type); vd.attributes[r].offset = off; vd.attributes[r].bufferIndex = stream;
             *streams_used |= 1u << stream;
             [key appendFormat:@"a%d:%d:%d:%d;", r, type, off, stream];
+            // FNV_DECL_DIAG=1 lists every colour element the game declares, once per type.
+            // D3DDECLUSAGE_COLOR is 10; its D3DDECLTYPE decides whether the bytes are read
+            // as BGRA (type 4, D3DCOLOR) or RGBA (type 8, UBYTE4N), and getting that backwards
+            // swaps red and blue in whatever the element tints.
+            if (usage == 10 && getenv("FNV_DECL_DIAG")) {
+                static uint32_t seen;
+                if (type < 32 && !(seen & (1u << type))) {
+                    seen |= 1u << type;
+                    fprintf(stderr, "[decl] colour%u uses D3DDECLTYPE %u -> %s\n", uidx, type,
+                            type == 4 ? "UChar4Normalized_BGRA" : type == 8 ? "UChar4Normalized (RGBA)" : "other");
+                }
+            }
         }
     }
     for (int st = 0; st < 16; st++) if (*streams_used & (1u << st)) {
@@ -835,6 +847,43 @@ static int setup_draw(D3DState *s) {
     }
     if (s->rs[27]) { k.blend_en = 1; k.src = s->rs[19]; k.dst = s->rs[20]; k.op = s->rs[171];
         if (s->rs[206]) { k.sep = 1; k.srca = s->rs[207]; k.dsta = s->rs[208]; k.opa = s->rs[209]; } }
+
+    // FNV_DRAW_DIAG=1: one line per distinct (texture format, blend) pair among blended,
+    // textured draws. The interface is drawn that way, so its texture formats show up here
+    // without having to identify individual draw calls.
+    // Only draws that actually run a pixel shader: a fixed-function draw leaves whatever
+    // constants the previous draw set, and reporting those invites matching a colour to a
+    // draw that never used it.
+    if (getenv("FNV_DRAW_DIAG") && k.blend_en && s->ps && s->tex[0] && OBJ_KIND(s->tex[0]) == K_TEX) {
+        uint32_t tf = G32(OBJ_F(s->tex[0], T_FMT));
+        static uint32_t seen[32]; static int nseen;
+        int found = 0;
+        for (int i = 0; i < nseen; i++) if (seen[i] == tf) { found = 1; break; }
+        if (!found && nseen < 32) {
+            seen[nseen++] = tf;
+            char fcc[5] = {0};
+            if (tf > 0x20202020) { fcc[0]=(char)(tf&255); fcc[1]=(char)((tf>>8)&255); fcc[2]=(char)((tf>>16)&255); fcc[3]=(char)((tf>>24)&255); }
+            fprintf(stderr, "[draw] blended texture format %u%s%s\n", tf, fcc[0] ? " = " : "", fcc);
+        }
+        // The tint itself. If the interface colours its artwork through a pixel shader
+        // constant, the value sits here before the renderer touches it: a constant that is
+        // already red-for-blue means the swap happened upstream, in the guest's own data, and
+        // one that is correct means it happens downstream, in this renderer.
+        const float *pc = s->psc;   // the draw state is the device state
+        for (int ci = 0; ci < 4; ci++) {
+            float r0 = pc[ci * 4], g0 = pc[ci * 4 + 1], b0 = pc[ci * 4 + 2];
+            if (r0 == g0 && g0 == b0) continue;                  // greyscale: not a tint
+            if (r0 < 0 || r0 > 1 || g0 < 0 || g0 > 1 || b0 < 0 || b0 > 1) continue;
+            static float shown[8][3]; static int nshown;
+            int dup = 0;
+            for (int i = 0; i < nshown; i++)
+                if (shown[i][0] == r0 && shown[i][1] == g0 && shown[i][2] == b0) { dup = 1; break; }
+            if (dup || nshown >= 8) continue;
+            shown[nshown][0] = r0; shown[nshown][1] = g0; shown[nshown][2] = b0; nshown++;
+            fprintf(stderr, "[draw] ps %#x c%d tint = %.3f %.3f %.3f  (texture %u, target format %u)\n",
+                    s->ps, ci, r0, g0, b0, tf, k.rtfmt[0]);
+        }
+    }
 
     uint32_t h = 2166136261u; const uint32_t *kw = (const uint32_t *)&k;
     for (size_t i = 0; i < sizeof k / 4; i++) h = (h ^ kw[i]) * 16777619u;

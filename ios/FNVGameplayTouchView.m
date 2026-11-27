@@ -33,6 +33,7 @@
     BOOL _weaponDrawn;
     uint8_t _gameMode;        // 0 while playing; otherwise FNVModeMenu or FNVModeFrontend
     uint32_t _latched;        // bit per control: toggle buttons that are currently on
+    uint8_t _pendingMode; int _pendingTicks;   // see onTick: the overlay settles before it switches
     CGVector _keyMove, _keyLook;
     uint16_t _dpadMask;
 }
@@ -399,7 +400,17 @@ static const CGFloat kLookDeadZone = 7.0;
         // The journal is a menu and also itself: controls that belong to any menu match
         // FNVModeMenu, the tab arrows match only FNVModeJournal.
         if (mode == FNVModeMenu && fnv_journal_open() == 1) mode |= FNVModeJournal;
-        if (mode != _gameMode) {
+
+        // The overlay reads these from the UI thread while the game writes them from its own,
+        // so it samples at a different point in the frame than the game finishes at. The
+        // journal bit is briefly set part-way through a frame in menus that are not the
+        // journal -- sampling once per guest frame never sees it, sampling on the display link
+        // does -- and the tab arrows flickered in the Tween menu because of it. A value has to
+        // hold for a few ticks before the overlay acts on it. Three at 60 Hz is 50 ms: too
+        // short to notice, long enough that no transient survives it.
+        if (mode != _pendingMode) { _pendingMode = mode; _pendingTicks = 0; }
+        else if (_pendingTicks < 3) _pendingTicks++;
+        if (_pendingTicks >= 3 && mode != _gameMode) {
             _gameMode = mode;
             fprintf(stderr, "[overlay] %s (menu depth %d, world %d)\n",
                     mode == FNVModeFrontend ? "frontend layout"

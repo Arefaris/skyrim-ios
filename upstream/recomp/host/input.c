@@ -40,6 +40,7 @@ static void guest_data_dump(int tag) {
 }
 
 extern void fnv_pad_button(uint16_t mask, int down);
+extern void fnv_pad_trigger(int right, int down);
 
 static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t keys[256];
@@ -409,6 +410,10 @@ void input_script_tick(uint64_t frame) {
         else if (!strcmp(s->cmd, "dump")) dump_req = 1;
         else if (!strcmp(s->cmd, "memdump")) guest_data_dump(s->a);
         else if (!strcmp(s->cmd, "pad")) fnv_pad_button((uint16_t)s->a, s->b);
+        // The triggers are not buttons in the pad state, they are their own axes, so a script
+        // had no way to press LT or RT at all -- which left the two most-used controls in the
+        // game untestable. "trig 0 down" is the left one, "trig 1 down" the right.
+        else if (!strcmp(s->cmd, "trig")) fnv_pad_trigger(s->a, s->b);
         else if (!strcmp(s->cmd, "quit")) { fprintf(stderr, "[input] script quit at frame %llu\n", (unsigned long long)frame); exit(0); }
     }
 }

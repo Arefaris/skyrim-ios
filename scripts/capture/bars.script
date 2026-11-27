@@ -1,0 +1,67 @@
+# Cast the left-hand spell for a while, so the magicka bar appears and can be measured.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+2500 key 41 down   # open console
+2502 key 41 up
+2534 key 25 down   # p
+2536 key 25 up
+2538 key 38 down   # l
+2540 key 38 up
+2542 key 30 down   # a
+2544 key 30 up
+2546 key 21 down   # y
+2548 key 21 up
+2550 key 18 down   # e
+2552 key 18 up
+2554 key 19 down   # r
+2556 key 19 up
+2558 key 52 down   # .
+2560 key 52 up
+2562 key 32 down   # d
+2564 key 32 up
+2566 key 30 down   # a
+2568 key 30 up
+2570 key 50 down   # m
+2572 key 50 up
+2574 key 30 down   # a
+2576 key 30 up
+2578 key 34 down   # g
+2580 key 34 up
+2582 key 18 down   # e
+2584 key 18 up
+2586 key 30 down   # a
+2588 key 30 up
+2590 key 47 down   # v
+2592 key 47 up
+2594 key 57 down   #  
+2596 key 57 up
+2598 key 35 down   # h
+2600 key 35 up
+2602 key 18 down   # e
+2604 key 18 up
+2606 key 30 down   # a
+2608 key 30 up
+2610 key 38 down   # l
+2612 key 38 up
+2614 key 20 down   # t
+2616 key 20 up
+2618 key 35 down   # h
+2620 key 35 up
+2622 key 57 down   #  
+2624 key 57 up
+2626 key 7 down   # 6
+2628 key 7 up
+2630 key 11 down   # 0
+2632 key 11 up
+2634 key 28 down   # run
+2636 key 28 up
+2658 key 41 down   # close console
+2660 key 41 up
+3600 trig 0 down
+3900 dump
+4000 trig 0 up
+4100 dump
+4160 quit

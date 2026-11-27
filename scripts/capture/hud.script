@@ -1,0 +1,13 @@
+# Cast the left-hand spell for a while, so the magicka bar appears and can be measured.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+2400 dump
+2500 trig 0 down
+2800 dump
+3000 trig 0 up
+3060 dump
+3200 dump
+3260 quit
