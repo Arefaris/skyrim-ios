@@ -76,6 +76,7 @@ def main():
         if (args.cache/'manifest.json').exists():old_manifest=json.loads((args.cache/'manifest.json').read_text())
     name = 'FNVShimProbe' if probe else 'FNVGame'
     sources = [I/'FNVApp.m',I/'FNVGameplayTouchView.m',I/'FNVPad.c',I/'FNVDisplay.c',H/'d3d9_metal.m']
+    sources += [I/f for f in ('FNVSettings.m','FNVSettingsCoordinator.m','FNVSettingsViewController.m','FNVLayoutStore.m','FNVLayoutEditorController.m')]
     if probe:
         sources += [I/'FNVProbe.c', I/'ProbeRuntime.c']
         sources += [H/(s+'.c') for s in ['d3d9','dinput','com','gheap','input','sm2msl']]

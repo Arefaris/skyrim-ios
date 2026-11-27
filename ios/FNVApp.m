@@ -2,6 +2,7 @@
 #import "FNVSurface.h"
 #import "FNVGameplayTouchView.h"
 #import "FNVPad.h"
+#import "FNVSettings.h"
 #include "FNVDisplay.h"
 #ifndef FNV_PROBE
 #include "FNVNativeMedia.h"
@@ -184,6 +185,7 @@ static uint16_t fnv_key_button(long code) {
     self.touch.lookChanged = ^(float x, float y){ fnv_pad_look(x,y); };
     [view addSubview:self.touch];
     vc.touch = self.touch;
+    FNVSettingsInstall(vc, self.touch);
     self.status = [UILabel new];
     self.status.numberOfLines = 0; self.status.textColor = UIColor.whiteColor;
     self.status.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.5];
@@ -263,11 +265,12 @@ static uint16_t fnv_key_button(long code) {
         if ([fm fileExistsAtPath:defaultIni]) [fm copyItemAtPath:defaultIni toPath:skyrimIni error:NULL];
     }
 
-    // A16 has far less GPU headroom than the M-series this engine was tested on, so the
-    // guest renders at 65% of the panel and MetalFX Spatial upscales to native output.
-    fnv_display_configure_scaled((unsigned)native.width, (unsigned)native.height, 65);
-    fnv_graphics_configure(1, 0);
-    fprintf(stderr, "[display] render %ux%u -> output %ux%u; upscaler=metalfx; aa=off\n",
+    // Render scale, upscaler and AA come from the settings screen. The defaults are what used
+    // to be hard-coded here (65% with MetalFX Spatial, no AA: an A16 has far less GPU headroom
+    // than the M-series this engine was tested on). The scale also has to be written into
+    // SkyrimPrefs.ini, which is where the guest really takes its resolution from.
+    FNVSettingsConfigureDisplay(native, prefs);
+    fprintf(stderr, "[display] render %ux%u -> output %ux%u\n",
             fnv_display_width(), fnv_display_height(), fnv_output_width(), fnv_output_height());
     fnv_audio_start();
     self.status.text = nil;
