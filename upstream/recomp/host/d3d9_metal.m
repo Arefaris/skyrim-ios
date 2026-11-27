@@ -28,6 +28,8 @@
 #include "sm2msl.h"
 #include "input.h"
 
+static BOOL depth_renderable(MTLPixelFormat f);
+
 extern unsigned fnv_output_width(void);
 extern unsigned fnv_output_height(void);
 extern int fnv_display_refresh(void);
@@ -630,6 +632,10 @@ static void begin_pass(D3DState *s, uint32_t clear_flags, uint32_t color, float 
     }
     if (s->ds) {
         NSUInteger lv, sl; id<MTLTexture> t = surf_target(s->ds, &lv, &sl);
+        // Same guard as in setup_draw: a colour surface left bound as the depth-stencil target
+        // would assert inside Metal here too, when the pass is encoded rather than when the
+        // pipeline is built. The pass and the pipeline have to agree, so both skip it.
+        if (t && !depth_renderable(t.pixelFormat)) t = nil;
         if (t) {
             rp.depthAttachment.texture = t; rp.depthAttachment.loadAction = (clear_flags & 2) ? MTLLoadActionClear : MTLLoadActionLoad;
             rp.depthAttachment.clearDepth = z; rp.depthAttachment.storeAction = MTLStoreActionStore;
@@ -764,6 +770,21 @@ static uint32_t decl_streams(D3DState *s) {
     return m;
 }
 
+// Metal asserts rather than returning an error when a render pipeline descriptor names a depth
+// format that cannot be rendered to, so every candidate is checked before it reaches one.
+static BOOL depth_renderable(MTLPixelFormat f) {
+    switch (f) {
+    case MTLPixelFormatDepth16Unorm:
+    case MTLPixelFormatDepth32Float:
+    case MTLPixelFormatDepth32Float_Stencil8:
+    case MTLPixelFormatStencil8:
+    case MTLPixelFormatX32_Stencil8:
+        return YES;
+    default:
+        return NO;
+    }
+}
+
 static int setup_draw(D3DState *s) {
     int screen=screen_fvf(s);
     if ((!s->vs || !s->ps) && !screen) {
@@ -793,7 +814,25 @@ static int setup_draw(D3DState *s) {
         k.rtfmt[i] = (uint32_t)t.pixelFormat; k.samples = (uint32_t)t.sampleCount;
         k.rtwm[i] = i == 0 ? s->rs[168] : s->rs[189 + i];
     }
-    if (s->ds) { NSUInteger lv, sl; id<MTLTexture> t = surf_target(s->ds, &lv, &sl); if (t) { k.dsfmt = (uint32_t)t.pixelFormat; k.samples = (uint32_t)t.sampleCount; } }
+    if (s->ds) {
+        NSUInteger lv, sl; id<MTLTexture> t = surf_target(s->ds, &lv, &sl);
+        if (t && depth_renderable(t.pixelFormat)) { k.dsfmt = (uint32_t)t.pixelFormat; k.samples = (uint32_t)t.sampleCount; }
+        else if (t) {
+            // The guest can leave a colour surface bound as the depth-stencil target. Skyrim's
+            // movie player does exactly that while the intro videos play: it draws through
+            // DrawPrimitiveUP with s->ds still pointing at a BGRA surface. Metal does not
+            // return an error for an impossible depth format -- it asserts inside
+            // newRenderPipelineStateWithDescriptor and takes the process down -- so it has to
+            // be caught here. A format that cannot be a depth buffer means there is no depth
+            // buffer, which is what the movie wants anyway.
+            static MTLPixelFormat warned = MTLPixelFormatInvalid;
+            if (t.pixelFormat != warned) {
+                warned = t.pixelFormat;
+                fprintf(stderr, "[metal] depth-stencil surface has colour format %u; drawing without depth\n",
+                        (unsigned)t.pixelFormat);
+            }
+        }
+    }
     if (s->rs[27]) { k.blend_en = 1; k.src = s->rs[19]; k.dst = s->rs[20]; k.op = s->rs[171];
         if (s->rs[206]) { k.sep = 1; k.srca = s->rs[207]; k.dsta = s->rs[208]; k.opa = s->rs[209]; } }
 
