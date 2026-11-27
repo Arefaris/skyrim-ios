@@ -248,9 +248,8 @@ static const CGFloat kLookDeadZone = 7.0;
         break;
     default:
         fnv_pad_button(c->mask, down);
-        // Ready Weapon toggles what the primary button does; tapping it again resyncs if the
-        // game sheathed by itself.
-        if (down && c->mask == 0x4000) { _weaponDrawn = !_weaponDrawn; [self setNeedsLayout]; }
+        // Ready Weapon changes what the primary button does, but the overlay does not decide
+        // that -- the game does, and onTick reads it. Guessing here is what used to drift.
         break;
     }
     FNVControlView *v = _controls[(NSUInteger)i];
@@ -380,6 +379,11 @@ static const CGFloat kLookDeadZone = 7.0;
     // is not a plausible depth, and the overlay then keeps the gameplay set rather than
     // flickering. An earlier attempt used buffered keyboard polling as the signal, but the
     // game polls that during play too, which flipped the whole overlay mid-stride.
+    // Whether a weapon or spell is out comes from the game as well, so the Draw/Sheathe label
+    // and the primary button follow it even when the game puts the weapon away by itself.
+    int drawn = fnv_weapon_drawn();
+    if (drawn >= 0 && (BOOL)drawn != _weaponDrawn) { _weaponDrawn = (BOOL)drawn; [self setNeedsLayout]; }
+
     int depth = fnv_menu_depth(), world = fnv_world_loaded();
     if (depth >= 0 && world >= 0) {
         // Gameplay layout only when a world is up and nothing is holding input. On the main

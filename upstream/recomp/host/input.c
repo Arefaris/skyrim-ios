@@ -282,6 +282,28 @@ int fnv_journal_open(void) {
     return (int)(v & 1u);
 }
 
+// A single byte: 0 with a weapon or spell out, 1 with it away. Found by diffing eight
+// snapshots across three Draw/Sheathe presses, and it only turned up once the search dropped
+// to byte granularity -- it lives inside a dword whose other bytes hold something else, so a
+// dword-wide scan reads it as a large number and discards it.
+//
+// Confirmed live: over a whole session of play it changed exactly twice, each time on the
+// frame after the button was pressed, with no other movement at all. The overlay used to keep
+// this state itself, flipped by its own Draw button, which drifted the moment the game put
+// the weapon away on its own -- entering a menu, starting a conversation, sitting down.
+#define FNV_WEAPON_FLAG_DEFAULT 0x01b39a72u
+
+int fnv_weapon_drawn(void) {
+    static uint32_t addr = 0;
+    if (!addr) {
+        const char *e = getenv("FNV_WEAPON_FLAG");
+        addr = e && *e ? (uint32_t)strtoul(e, NULL, 0) : FNV_WEAPON_FLAG_DEFAULT;
+    }
+    if (!MEM || !addr) return -1;
+    uint8_t v = MEM[host_image_base + (addr - 0x400000u)];
+    return v <= 1u ? (int)(v == 0) : -1;
+}
+
 int fnv_world_loaded(void) {
     static uint32_t addr = 0;
     if (!addr) {
