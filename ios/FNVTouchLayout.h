@@ -47,6 +47,10 @@ typedef struct {
     float ax, ay;             // points from the bottom-right of the safe area
     int camera_drag;
     uint8_t modes;
+    // Controls that have to line up with something the game itself draws are placed as a
+    // fraction of the view instead, measured from the top-left, so they stay on their mark at
+    // any resolution. Zero means "use ax/ay".
+    float fx, fy;
 } FNVControl;
 
 static const FNVControl kFNVControls[] = {
@@ -70,13 +74,15 @@ static const FNVControl kFNVControls[] = {
     { "sprint",  "Sprint",   FNVControlButton, 0x0100,       30, 560,  80, 0, FNVModeDrawn },
 
     // --- menu only ----------------------------------------------------------------------------
-    // Menus switch their top-level tabs with LT and RT. They sit in the top strip, continuing
-    // the Journal/Menu row leftwards, which is where the game itself draws the two trigger
-    // glyphs in a menu header. The left stick already drives list and sub-tab navigation, so
-    // there is no d-pad: it would only duplicate the stick. These two appear when a menu opens
+    // Menus switch their top-level tabs with LT and RT. A menu header draws those two glyphs
+    // itself, at the far ends of the tab row -- measured from the journal, at 15.4% and 85.1%
+    // of the width and 9.4% of the height -- so each arrow sits just outside its own glyph,
+    // and the player reads the pair as one control. Fractions, not fixed offsets, so they keep
+    // that alignment on any screen. The left stick already drives list and sub-tab navigation,
+    // so there is no d-pad: it would only duplicate the stick. Both appear when a menu opens
     // and vanish when it closes.
-    { "tabl",    "\u25C0",   FNVControlTriggerLeft,  0,      28, 532, 650, 0, FNVModeMenu },
-    { "tabr",    "\u25B6",   FNVControlTriggerRight, 0,      28, 444, 650, 0, FNVModeMenu },
+    { "tabl",    "\u25C0",   FNVControlTriggerLeft,  0,      28, 0, 0, 0, FNVModeMenu, 0.106f, 0.094f },
+    { "tabr",    "\u25B6",   FNVControlTriggerRight, 0,      28, 0, 0, 0, FNVModeMenu, 0.899f, 0.094f },
 
     // --- both: open a menu, and close it again ------------------------------------------------
     // Journal is Start, which both opens and closes the journal; it needs a loaded game, so it

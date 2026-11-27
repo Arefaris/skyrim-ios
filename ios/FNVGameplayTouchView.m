@@ -123,7 +123,8 @@ static const CGFloat kLookDeadZone = 7.0;
             v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";
         CGFloat rad = c->radius * s;
         v.bounds = CGRectMake(0, 0, rad * 2, rad * 2);
-        v.center = CGPointMake(right - c->ax * s, bottom - c->ay * s);
+        v.center = c->fx > 0 ? CGPointMake(w * c->fx, h * c->fy)
+                             : CGPointMake(right - c->ax * s, bottom - c->ay * s);
         v.layer.cornerRadius = rad;
         v.alpha = self.controlOpacity;
         if (v.arrows) {
