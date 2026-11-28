@@ -497,6 +497,7 @@ static struct {
     uint64_t thread;         // whose ring that was: Present is not always the same thread
     uint64_t faults, pageins;
     uint64_t heap_bumped, heap_zeroed;   // guest-heap totals at the end of the frame
+    uint64_t thread_cpu;                 // CPU the presenting thread itself burned in this frame
 } last_frame;
 
 // Faults are the cheapest explanation to rule in or out. The guest owns a 4 GB mapping that is
@@ -531,10 +532,10 @@ static void perf_report_slow_frame(uint64_t interval) {
     double footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&memory, &n) == KERN_SUCCESS
                            ? memory.phys_footprint / 1048576.0 : -1;
     fprintf(stderr, "[slow] frame %llu %.0f ms = present %.1f (drawable %.1f, gpu wait %.1f, compile %.1f) "
-                    "+ guest %.1f | draws %llu upload %llu KiB footprint %.0f MiB (%+.0f)\n",
+                    "+ guest %.1f (of which this thread ran %.1f) | draws %llu upload %llu KiB footprint %.0f MiB (%+.0f)\n",
             (unsigned long long)last_frame.number, interval / 1e6, inside / 1e6,
             last_frame.drawable / 1e6, last_frame.inflight / 1e6, last_frame.compile / 1e6,
-            interval > inside ? (interval - inside) / 1e6 : 0.0,
+            interval > inside ? (interval - inside) / 1e6 : 0.0, last_frame.thread_cpu / 1e6,
             (unsigned long long)last_frame.draws, (unsigned long long)(last_frame.upload / 1024),
             footprint, last_frame.footprint ? footprint - (double)last_frame.footprint : 0.0);
     last_frame.footprint = (uint64_t)footprint;
@@ -574,6 +575,12 @@ static void perf_add_interval(FramePerf *p, uint64_t wall, uint64_t cpu, uint64_
         uint64_t interval = wall - p->last_wall;
         p->wall_ns += interval; p->intervals++;
         if (interval > p->max_interval_ns) p->max_interval_ns = interval;
+        // The one thing the report could not say: whether the guest spent the frame computing or
+        // waiting. This thread's own CPU clock against the wall interval answers it -- equal means
+        // it ran the whole time, far less means it was blocked or descheduled. Only meaningful
+        // when the frame began and ended on this thread, which is what the thread id is checked for.
+        last_frame.thread_cpu = (cpu && p->last_cpu && thread == p->last_thread && cpu >= p->last_cpu)
+                                    ? cpu - p->last_cpu : 0;
         if (slow_frame_ns() && interval >= slow_frame_ns()) perf_report_slow_frame(interval);
         if (p->last_cpu && cpu && thread && thread == p->last_thread && cpu >= p->last_cpu && cpu - p->last_cpu <= interval + 100000) {
             p->cpu_ns += cpu - p->last_cpu; p->cpu_intervals++;
@@ -694,7 +701,10 @@ static id<MTLFunction> shader_fn(uint32_t o, HShader *h, const uint16_t *extra, 
     id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:msl] options:copts error:&e];
     uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
     stall_ns += dt;
-    if (dt > 4000000) fprintf(stderr, "[metal] shader compile %.1f ms (%s)\n", (double)dt / 1e6, h->info.is_ps ? "ps" : "vs");
+    if (dt > 4000000)
+        fprintf(stderr, "[metal] shader compile %.1f ms (%s %#x, variant %u of this shader: depth_mask=%#x extra=%d)\n",
+                (double)dt / 1e6, h->info.is_ps ? "ps" : "vs", (unsigned)G32(OBJ_F(o, 0)),
+                (unsigned)h->nvar + 1, depth_mask, n_extra);
     free(msl);
     if (!lib) { fprintf(stderr, "[metal] compile failed: %s\n", e.localizedDescription.UTF8String); return nil; }
     id<MTLFunction> f = [lib newFunctionWithName:h->info.is_ps ? @"pmain" : @"vmain"];
@@ -1671,9 +1681,17 @@ static void prewarm_shader(uint32_t o) {
     if (!msl) return;
     NSString *src = [NSString stringWithUTF8String:msl];
     free(msl);
+    static uint32_t warmed;
+    uint32_t mine = ++warmed;
     dispatch_async(q, ^{
         dispatch_semaphore_wait(width, DISPATCH_TIME_FOREVER);
+        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         @autoreleasepool { (void)[dev newLibraryWithSource:src options:copts error:nil]; }
+        uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+        // Counted apart from stall_ns: this is off the game's threads, and the question being
+        // asked is how much of it the draw-time compiles then repeat.
+        if (dt > 40000000) fprintf(stderr, "[metal] prewarm %u: %.0f ms (%s)\n", mine, (double)dt / 1e6,
+                                   info.is_ps ? "ps" : "vs");
         dispatch_semaphore_signal(width);
     });
 }
