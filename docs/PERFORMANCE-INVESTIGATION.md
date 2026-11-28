@@ -111,3 +111,38 @@ that no longer happens. The run reports it directly: `skipped 1043 MB that was a
 Frame time again did not move -- the faults are spread across the frames that allocate rather than
 concentrated -- but on a 6 GB phone that was sitting at 2.56 GB, headroom is the scarcer resource,
 and it is what decides whether iOS keeps the app alive.
+
+### On the device (iPad15,7, 28 November 2026)
+
+Same device, same 100% render scale at 2360x1640, thermal state nominal in both, `FNV_SLOW_FRAME_MS`
+left at 100 so the two sessions' slow-frame counts mean the same thing. Played by hand, so the
+route is not identical -- which is what the per-draw-count bands below are for.
+
+| | before (`931a08c`, 348 s) | after (`7cc59a9`, 388 s) |
+|---|---|---|
+| peak footprint | 2673 MiB | **1946 MiB** |
+| frame median | 35.2 ms | 35.4 ms |
+| GPU median | 37.8 ms | 31.4 ms |
+| main cpu median | 12.0 ms | 10.5 ms |
+| drawable wait | 14.0 ms | 13.7 ms |
+| shader compile, total | 1491 ms | 2893 ms |
+| slow frames | 16, together 5790 ms | 26, together 9165 ms |
+
+The 727 MiB is the result, and it is larger than on the Mac. The hitches are not attributable
+either way from this pair: the new session is 40 s longer, rendered about 37% more frames, and paid
+twice the shader compilation because installing the IPA wipes Metal's on-disk shader cache -- the
+same cold-cache effect that produced the one 1.76 s hitch on the Mac. That question needs one more
+session with the cache warm.
+
+Windows grouped by draw count, which is the closest thing to comparing the same scene:
+
+| draws/frame | before: frame / GPU / cpu | after: frame / GPU / cpu |
+|---|---|---|
+| 700-1200 | 28.2 / 37.7 / 11.9 ms | 26.4 / 33.5 / 10.7 ms |
+| 1200-1700 | 29.4 / 38.0 / 12.7 ms | 28.3 / 36.1 / 14.1 ms |
+
+What the session says plainly is that the iPad is GPU-bound and the player is running at 100%:
+GPU median 31-38 ms against a 35 ms frame, with 13.7 ms of every frame spent waiting for the
+drawable. The largest lever available on this device is therefore the render scale, which is a
+setting rather than a change -- 65% on the Mac left the GPU median where it was but halved the
+worst frame. Nothing measured today touches the GPU.
