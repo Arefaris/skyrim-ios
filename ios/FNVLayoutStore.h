@@ -27,16 +27,21 @@
 // Size is a multiplier on the table's radius, applied on top of the global size setting, so
 // "make everything bigger" and "make Jump bigger" compose rather than fight.
 //
-// Hidden is kept per layout set, not per control: Journal is useful in a menu (it closes the
-// journal) long after it has stopped being useful in play. Hiding it in one set must not take
-// it out of the other.
+// EVERYTHING IS PER LAYOUT SET. A control that appears in both sets -- Interact/Accept,
+// Menu/Back, Journal -- is two different buttons as far as the hand is concerned: Back is
+// pressed while reading a menu, Menu while fighting, and the comfortable spot for one is not
+// the comfortable spot for the other. The first version of this file shared position and size
+// between the sets and only kept `hidden` apart, and the first thing the player did was drag
+// Back where they wanted it in a menu and find the Menu button had moved in play. So the
+// stored entry is keyed by id and then by set, and an edit reaches exactly the layout being
+// edited.
 //
-// Controls placed with fx/fy are anchored to glyphs the game draws itself and are NOT
-// movable. Their whole purpose is to land beside an icon at 15.4% and 85.1% across the
-// picture; moving one makes it a button that no longer reads as belonging to anything, and
-// the position is already resolution independent. They can still be resized (about their own
-// centre, so it stays on its mark, within a narrower range so it cannot swallow the glyph) and
-// hidden.
+// Controls placed with fx/fy start on a glyph the game draws itself (the journal's LT/RT tab
+// icons at 10.6% and 89.9% across the picture). That is where they belong by default and
+// nothing else needs to be resolution independent for them to land on the mark -- but it is a
+// default, not a cage. The player can drag one away like any other button, and Reset puts it
+// back on the glyph; until they do, it tracks the picture rather than the safe area, so it
+// stays on the icon through a resize or a change of render scale.
 //
 // Controls that appear in the frontend ("essential") cannot be hidden: Accept and Back are
 // the only way through the intro videos and out of the main menu's sub-screens, and a player
@@ -46,9 +51,8 @@
 
 extern NSNotificationName const FNVLayoutDidChangeNotification;
 
-// Two editable layouts. A control belongs to a set if it can appear in any mode of it, so
-// Primary and Menu are in both and share one position, size and look: it is the same thumb
-// target before and after a menu opens, and it should not jump.
+// Two editable layouts. A control belongs to a set if it can appear in any mode of it; what it
+// looks like and where it sits is then stored once per set it belongs to.
 typedef NS_ENUM(NSInteger, FNVLayoutSet) {
     FNVLayoutSetPlay = 0,   // the world is up and nothing holds input
     FNVLayoutSetMenu,       // any menu, the journal, and the frontend
@@ -56,15 +60,16 @@ typedef NS_ENUM(NSInteger, FNVLayoutSet) {
 
 FNVLayoutSet FNVLayoutSetForMode(uint8_t gameMode);          // what _gameMode shows
 BOOL FNVControlInSet(const FNVControl *c, FNVLayoutSet set);
-BOOL FNVControlIsAnchored(const FNVControl *c);              // fx/fy: fixed to the game's art
+BOOL FNVControlIsAnchored(const FNVControl *c);              // fx/fy: starts on the game's art
 BOOL FNVControlIsEssential(const FNVControl *c);             // cannot be hidden
 void FNVControlSizeRange(const FNVControl *c, CGFloat *lo, CGFloat *hi);
 
+// One layout's worth of changes to one control.
 typedef struct {
     BOOL hasPosition;
     CGFloat fx, fy;            // centre, as a fraction of the safe area, when hasPosition
     CGFloat size;              // multiplier on the table radius; 1 is the table's own
-    BOOL hiddenInPlay, hiddenInMenu;
+    BOOL hidden;               // in this set only
 } FNVControlOverride;
 
 // Everything the resolver needs to know about the view it is placing controls in.
@@ -97,14 +102,14 @@ FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSp
 @interface FNVLayoutStore : NSObject
 + (instancetype)shared;
 
-- (FNVControlOverride)overrideForControl:(const FNVControl *)c;
+- (FNVControlOverride)overrideForControl:(const FNVControl *)c inSet:(FNVLayoutSet)set;
 // Stores the override, normalised: an override equal to the defaults deletes the entry, so
 // "reset" and "set it back by hand" leave the same thing behind.
-- (void)setOverride:(FNVControlOverride)o forControl:(const FNVControl *)c;
-- (void)resetControl:(const FNVControl *)c;
+- (void)setOverride:(FNVControlOverride)o forControl:(const FNVControl *)c inSet:(FNVLayoutSet)set;
+- (void)resetControl:(const FNVControl *)c inSet:(FNVLayoutSet)set;   // this layout only
 - (void)resetAll;                       // back to the table, for both sets
 - (BOOL)hasAnyOverrides;
-- (BOOL)isModifiedControl:(const FNVControl *)c;
+- (BOOL)isModifiedControl:(const FNVControl *)c inSet:(FNVLayoutSet)set;
 
 // Changes are held in memory and written out shortly after the last one, so a drag that
 // changes the position sixty times a second does not serialise a dictionary sixty times a

@@ -19,6 +19,9 @@ static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d  ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 #define NEAR(a, b) (fabs((double)(a) - (double)(b)) < 0.01)
 
+static NSString *const kV1 = @"fnv.layout.overrides.v1";
+static NSString *const kV2 = @"fnv.layout.overrides.v2";
+
 static const FNVControl *Find(const char *id) {
     for (NSUInteger i = 0; i < kFNVControlCount; i++)
         if (!strcmp(kFNVControls[i].id, id)) return &kFNVControls[i];
@@ -71,9 +74,9 @@ static void TestDefaultsUnchanged(void) {
 static void TestMoveSurvivesResize(void) {
     FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
     const FNVControl *jump = Find("jump");
-    FNVControlOverride o = [st overrideForControl:jump];
+    FNVControlOverride o = [st overrideForControl:jump inSet:FNVLayoutSetPlay];
     o.hasPosition = YES; o.fx = 0.25; o.fy = 0.75;
-    [st setOverride:o forControl:jump];
+    [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay];
 
     // iPad, a Mac window, and the iPad again rotated 180 degrees (insets swap sides).
     struct { CGRect b; UIEdgeInsets in; } cases[] = {
@@ -91,7 +94,7 @@ static void TestMoveSurvivesResize(void) {
     }
     // A very small window: the control must still be inside it, never outside.
     FNVLayoutSpace tiny = Space(CGRectMake(0, 0, 300, 200), UIEdgeInsetsZero, 1.0);
-    o.fx = 1.0; o.fy = 1.0; [st setOverride:o forControl:jump];
+    o.fx = 1.0; o.fy = 1.0; [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay];
     FNVPlacement p = FNVLayoutResolve(jump, FNVLayoutSetPlay, tiny);
     CHECK(p.center.x + p.radius <= 300.01 && p.center.y + p.radius <= 200.01 &&
           p.center.x - p.radius >= -0.01 && p.center.y - p.radius >= -0.01, "tiny window escape");
@@ -102,31 +105,86 @@ static void TestMoveSurvivesResize(void) {
     [st resetAll];
 }
 
-static void TestAnchoredAndEssential(void) {
+// The L and R buttons sit on the journal's own tab icons by default, and used to be nailed
+// there: a drag in the editor did nothing, which is the bug this covers. They move like any
+// other button now, and Reset puts them back on the icon.
+static void TestAnchoredIsMovable(void) {
     FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
-    const FNVControl *tabl = Find("tabl"), *primary = Find("primary"), *stats = Find("stats");
+    const FNVControl *tabl = Find("tabl");
     FNVLayoutSpace sp = Space(CGRectMake(0, 0, 1194, 834), UIEdgeInsetsZero, 1.0);
-    FNVPlacement before = FNVLayoutResolve(tabl, FNVLayoutSetMenu, sp);
+    FNVPlacement glyph = FNVLayoutResolve(tabl, FNVLayoutSetMenu, sp);
+    CHECK(NEAR(glyph.center.x, CGRectGetMinX(sp.image) + sp.image.size.width * tabl->fx),
+          "default is not on the glyph");
 
-    FNVControlOverride o = [st overrideForControl:tabl];
-    o.hasPosition = YES; o.fx = 0.5; o.fy = 0.5; o.size = 3.0;
-    [st setOverride:o forControl:tabl];
-    FNVPlacement after = FNVLayoutResolve(tabl, FNVLayoutSetMenu, sp);
-    CHECK(NEAR(after.center.x, before.center.x) && NEAR(after.center.y, before.center.y),
-          "anchored control moved");
-    CHECK(NEAR(after.radius, tabl->radius * 1.4), "anchored size not clamped: %.2f", after.radius);
-    CHECK(![st overrideForControl:tabl].hasPosition, "anchored position was stored");
+    FNVControlOverride o = [st overrideForControl:tabl inSet:FNVLayoutSetMenu];
+    o.hasPosition = YES; o.fx = 0.5; o.fy = 0.5; o.size = 1.8;
+    [st setOverride:o forControl:tabl inSet:FNVLayoutSetMenu];
+    FNVPlacement moved = FNVLayoutResolve(tabl, FNVLayoutSetMenu, sp);
+    CHECK(NEAR(moved.center.x, CGRectGetMidX(sp.safe)) && NEAR(moved.center.y, CGRectGetMidY(sp.safe)),
+          "anchored control did not move: %.1f,%.1f", moved.center.x, moved.center.y);
+    CHECK(NEAR(moved.radius, tabl->radius * 1.8), "anchored size clamped: %.2f", moved.radius);
+    CHECK([st overrideForControl:tabl inSet:FNVLayoutSetMenu].hasPosition, "position not stored");
 
-    // Essential: hiding is refused, in both layouts.
-    const FNVControl *essential[] = { primary, stats };
+    // A moved one is a safe-area fraction and is kept on screen like the rest.
+    FNVLayoutSpace tiny = Space(CGRectMake(0, 0, 300, 200), UIEdgeInsetsZero, 1.0);
+    o.fx = 1.0; o.fy = 1.0; [st setOverride:o forControl:tabl inSet:FNVLayoutSetMenu];
+    FNVPlacement t = FNVLayoutResolve(tabl, FNVLayoutSetMenu, tiny);
+    CHECK(t.center.x + t.radius <= 300.01 && t.center.y + t.radius <= 200.01, "moved anchor escaped");
+
+    [st resetControl:tabl inSet:FNVLayoutSetMenu];
+    FNVPlacement back = FNVLayoutResolve(tabl, FNVLayoutSetMenu, sp);
+    CHECK(NEAR(back.center.x, glyph.center.x) && NEAR(back.center.y, glyph.center.y) &&
+          NEAR(back.radius, glyph.radius), "reset did not put it back on the glyph");
+    [st resetAll];
+}
+
+static void TestEssentialCannotHide(void) {
+    FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
+    FNVLayoutSpace sp = Space(CGRectMake(0, 0, 1194, 834), UIEdgeInsetsZero, 1.0);
+    const FNVControl *essential[] = { Find("primary"), Find("stats") };
     for (int k = 0; k < 2; k++) {
         const FNVControl *c = essential[k];
-        FNVControlOverride e = [st overrideForControl:c];
-        e.hiddenInPlay = YES; e.hiddenInMenu = YES;
-        [st setOverride:e forControl:c];
-        CHECK(!FNVLayoutResolve(c, FNVLayoutSetPlay, sp).hidden, "%s hidden in play", c->id);
-        CHECK(!FNVLayoutResolve(c, FNVLayoutSetMenu, sp).hidden, "%s hidden in menu", c->id);
+        for (FNVLayoutSet set = FNVLayoutSetPlay; set <= FNVLayoutSetMenu; set++) {
+            FNVControlOverride e = [st overrideForControl:c inSet:set];
+            e.hidden = YES;
+            [st setOverride:e forControl:c inSet:set];
+            CHECK(!FNVLayoutResolve(c, set, sp).hidden, "%s hidden in set %ld", c->id, (long)set);
+        }
     }
+    [st resetAll];
+}
+
+// The second editor bug: Back and Menu are one control in the table, shown in both layouts,
+// and moving one used to move the other because position and size were stored once.
+static void TestPlacementPerSet(void) {
+    FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
+    const FNVControl *stats = Find("stats");      // "Menu" in play, "Back" in menus
+    CHECK(FNVControlInSet(stats, FNVLayoutSetPlay) && FNVControlInSet(stats, FNVLayoutSetMenu),
+          "stats is not in both layouts");
+    FNVLayoutSpace sp = Space(CGRectMake(0, 0, 1194, 834), UIEdgeInsetsZero, 1.0);
+    FNVPlacement playBefore = FNVLayoutResolve(stats, FNVLayoutSetPlay, sp);
+
+    FNVControlOverride o = [st overrideForControl:stats inSet:FNVLayoutSetMenu];
+    o.hasPosition = YES; o.fx = 0.2; o.fy = 0.8; o.size = 1.5;
+    [st setOverride:o forControl:stats inSet:FNVLayoutSetMenu];
+
+    FNVPlacement play = FNVLayoutResolve(stats, FNVLayoutSetPlay, sp);
+    FNVPlacement menu = FNVLayoutResolve(stats, FNVLayoutSetMenu, sp);
+    CHECK(NEAR(play.center.x, playBefore.center.x) && NEAR(play.center.y, playBefore.center.y) &&
+          NEAR(play.radius, playBefore.radius),
+          "moving Back in menus moved Menu in play: %.1f,%.1f r%.1f", play.center.x, play.center.y, play.radius);
+    CHECK(NEAR(menu.center.x, CGRectGetMinX(sp.safe) + sp.safe.size.width * 0.2) &&
+          NEAR(menu.radius, stats->radius * 1.5), "menu copy not placed");
+    CHECK(![st isModifiedControl:stats inSet:FNVLayoutSetPlay], "play entry created");
+    CHECK([st isModifiedControl:stats inSet:FNVLayoutSetMenu], "menu entry missing");
+
+    // Resetting one layout leaves the other alone.
+    FNVControlOverride p = [st overrideForControl:stats inSet:FNVLayoutSetPlay];
+    p.hasPosition = YES; p.fx = 0.9; p.fy = 0.1;
+    [st setOverride:p forControl:stats inSet:FNVLayoutSetPlay];
+    [st resetControl:stats inSet:FNVLayoutSetPlay];
+    CHECK(![st isModifiedControl:stats inSet:FNVLayoutSetPlay], "play reset left an entry");
+    CHECK([st overrideForControl:stats inSet:FNVLayoutSetMenu].hasPosition, "play reset took the menu copy");
     [st resetAll];
 }
 
@@ -134,9 +192,9 @@ static void TestHiddenPerSet(void) {
     FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
     const FNVControl *journal = Find("journal");
     FNVLayoutSpace sp = Space(CGRectMake(0, 0, 1194, 834), UIEdgeInsetsZero, 1.0);
-    FNVControlOverride o = [st overrideForControl:journal];
-    o.hiddenInPlay = YES;
-    [st setOverride:o forControl:journal];
+    FNVControlOverride o = [st overrideForControl:journal inSet:FNVLayoutSetPlay];
+    o.hidden = YES;
+    [st setOverride:o forControl:journal inSet:FNVLayoutSetPlay];
     CHECK(FNVLayoutResolve(journal, FNVLayoutSetPlay, sp).hidden, "journal not hidden in play");
     CHECK(!FNVLayoutResolve(journal, FNVLayoutSetMenu, sp).hidden, "journal hidden in menu too");
     [st resetAll];
@@ -157,39 +215,76 @@ static void TestSetMembership(void) {
 static void TestResetAndPersistence(void) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll]; [st flush];
-    CHECK([ud objectForKey:@"fnv.layout.overrides.v1"] == nil, "reset left a key behind");
+    CHECK([ud objectForKey:kV2] == nil, "reset left a key behind");
 
     const FNVControl *jump = Find("jump");
-    FNVControlOverride o = [st overrideForControl:jump];
+    FNVControlOverride o = [st overrideForControl:jump inSet:FNVLayoutSetPlay];
     o.hasPosition = YES; o.fx = 0.3; o.fy = 0.6; o.size = 1.5;
-    [st setOverride:o forControl:jump]; [st flush];
-    NSDictionary *raw = [ud objectForKey:@"fnv.layout.overrides.v1"];
-    CHECK([raw[@"jump"][@"size"] doubleValue] == 1.5, "size not written");
-    CHECK(raw[@"jump"][@"hidePlay"] == nil, "default flag written");
+    [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay]; [st flush];
+    NSDictionary *raw = [ud objectForKey:kV2];
+    CHECK([raw[@"jump"][@"play"][@"size"] doubleValue] == 1.5, "size not written");
+    CHECK(raw[@"jump"][@"play"][@"hide"] == nil, "default flag written");
+    CHECK(raw[@"jump"][@"menu"] == nil, "the other layout was written too");
 
     // A second instance, as after a relaunch, reads the same thing back.
     FNVLayoutStore *again = [FNVLayoutStore new];
-    FNVControlOverride r = [again overrideForControl:jump];
+    FNVControlOverride r = [again overrideForControl:jump inSet:FNVLayoutSetPlay];
     CHECK(r.hasPosition && NEAR(r.fx, 0.3) && NEAR(r.fy, 0.6) && NEAR(r.size, 1.5), "round trip");
 
     // Setting everything back by hand leaves the same as reset: no entry.
-    o.hasPosition = NO; o.size = 1.0; [st setOverride:o forControl:jump];
-    CHECK(![st isModifiedControl:jump] && ![st hasAnyOverrides], "entry survived being set to defaults");
+    o.hasPosition = NO; o.size = 1.0; [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay];
+    CHECK(![st isModifiedControl:jump inSet:FNVLayoutSetPlay] && ![st hasAnyOverrides],
+          "entry survived being set to defaults");
 
-    // Hostile defaults: wrong types, out of range, an id the table does not have.
-    [ud setObject:@{ @"jump": @{ @"x": @5, @"y": @"no", @"size": @99, @"hidePlay": @"yes" },
-                     @"sneak": @{ @"x": @-3, @"y": @0.5, @"size": @0.01 },
-                     @"ghost": @{ @"x": @0.5, @"y": @0.5 },
-                     @"pov": @"junk" }
-           forKey:@"fnv.layout.overrides.v1"];
+    // Hostile defaults: wrong types, out of range, an id the table does not have, a layout
+    // name that is not one, and a control whose value is not a dictionary of layouts.
+    [ud setObject:@{ @"jump": @{ @"play": @{ @"x": @5, @"y": @"no", @"size": @99, @"hide": @"yes" } },
+                     @"sneak": @{ @"menu": @{ @"x": @-3, @"y": @0.5, @"size": @0.01 } },
+                     @"pov": @{ @"nowhere": @{ @"x": @0.5, @"y": @0.5 } },
+                     @"ghost": @{ @"play": @{ @"x": @0.5, @"y": @0.5 } },
+                     @"shout": @"junk" }
+           forKey:kV2];
     FNVLayoutStore *bad = [FNVLayoutStore new];
-    FNVControlOverride j = [bad overrideForControl:jump];
+    FNVControlOverride j = [bad overrideForControl:jump inSet:FNVLayoutSetPlay];
     CHECK(!j.hasPosition, "half a position accepted");
     CHECK(NEAR(j.size, 2.0), "size not clamped: %.2f", j.size);
-    FNVControlOverride sn = [bad overrideForControl:Find("sneak")];
+    FNVControlOverride sn = [bad overrideForControl:Find("sneak") inSet:FNVLayoutSetMenu];
     CHECK(sn.hasPosition && NEAR(sn.fx, 0) && NEAR(sn.size, 0.5), "sneak clamp");
-    CHECK(![bad isModifiedControl:Find("pov")], "junk entry accepted");
-    [ud removeObjectForKey:@"fnv.layout.overrides.v1"];
+    CHECK(![bad isModifiedControl:Find("sneak") inSet:FNVLayoutSetPlay], "other layout invented");
+    CHECK(![bad isModifiedControl:Find("pov") inSet:FNVLayoutSetPlay] &&
+          ![bad isModifiedControl:Find("pov") inSet:FNVLayoutSetMenu], "unknown layout accepted");
+    CHECK(![bad isModifiedControl:Find("shout") inSet:FNVLayoutSetPlay], "junk entry accepted");
+    [ud removeObjectForKey:kV2];
+    [st resetAll];
+}
+
+// A player who had already moved things when position was shared keeps them, in both layouts,
+// and can move each copy on its own from then on.
+static void TestMigrationFromV1(void) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll]; [st flush];
+    [ud removeObjectForKey:kV2];
+    [ud setObject:@{ @"stats": @{ @"x": @0.4, @"y": @0.7, @"size": @1.25 },
+                     @"journal": @{ @"hidePlay": @YES },
+                     @"sneak": @{ @"x": @0.1, @"y": @0.2, @"hideMenu": @YES } }
+           forKey:kV1];
+    FNVLayoutStore *m = [FNVLayoutStore new];
+
+    for (FNVLayoutSet set = FNVLayoutSetPlay; set <= FNVLayoutSetMenu; set++) {
+        FNVControlOverride o = [m overrideForControl:Find("stats") inSet:set];
+        CHECK(o.hasPosition && NEAR(o.fx, 0.4) && NEAR(o.fy, 0.7) && NEAR(o.size, 1.25),
+              "stats lost its place in set %ld", (long)set);
+    }
+    CHECK([m overrideForControl:Find("journal") inSet:FNVLayoutSetPlay].hidden &&
+          ![m overrideForControl:Find("journal") inSet:FNVLayoutSetMenu].hidden, "journal hide");
+    CHECK(![m overrideForControl:Find("journal") inSet:FNVLayoutSetMenu].hasPosition,
+          "a position appeared out of a hide flag");
+    CHECK([m overrideForControl:Find("sneak") inSet:FNVLayoutSetMenu].hidden &&
+          ![m overrideForControl:Find("sneak") inSet:FNVLayoutSetPlay].hidden, "sneak hide");
+    // The old key is read once and taken away, and v2 is written in its place.
+    CHECK([ud objectForKey:kV1] == nil, "v1 key left behind");
+    CHECK([[ud objectForKey:kV2][@"stats"][@"menu"][@"x"] doubleValue] == 0.4, "v2 not written");
+    [ud removeObjectForKey:kV2];
     [st resetAll];
 }
 
@@ -301,9 +396,12 @@ int main(void) {
         TestSetMembership();
         TestDefaultsUnchanged();
         TestMoveSurvivesResize();
-        TestAnchoredAndEssential();
+        TestAnchoredIsMovable();
+        TestEssentialCannotHide();
+        TestPlacementPerSet();
         TestHiddenPerSet();
         TestResetAndPersistence();
+        TestMigrationFromV1();
         TestRenderSizeMatchesDisplay();
         TestSettingsAndIni();
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:domain];

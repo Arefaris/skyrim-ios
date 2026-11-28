@@ -5,14 +5,21 @@
 
 NSNotificationName const FNVLayoutDidChangeNotification = @"FNVLayoutDidChange";
 
-// Versioned so a future change of representation (say, per-set positions) can read the old
-// one instead of guessing at it. The per-control keys below are the schema of v1.
-static NSString *const kOverridesKey = @"fnv.layout.overrides.v1";
+// v2: id -> set name -> {x, y, size, hide}. v1 was id -> {x, y, size, hidePlay, hideMenu},
+// one position and size shared by both layouts; it is read once and folded into both sets, so
+// a player who had moved things keeps them where they were and can now move each layout's copy
+// on its own. Only the keys that differ from the default are ever written, at either level: an
+// empty set is dropped, and a control with no sets left is dropped.
+static NSString *const kOverridesKey = @"fnv.layout.overrides.v2";
+static NSString *const kLegacyKey = @"fnv.layout.overrides.v1";
+static NSString *const kSetPlay = @"play", *const kSetMenu = @"menu";
 static NSString *const kKeyX = @"x", *const kKeyY = @"y", *const kKeySize = @"size";
-static NSString *const kKeyHidePlay = @"hidePlay", *const kKeyHideMenu = @"hideMenu";
+static NSString *const kKeyHide = @"hide";
+static NSString *const kLegacyHidePlay = @"hidePlay", *const kLegacyHideMenu = @"hideMenu";
 
-static const CGFloat kSizeLo = 0.5, kSizeHi = 2.0;           // free controls
-static const CGFloat kAnchoredSizeLo = 0.7, kAnchoredSizeHi = 1.4;   // see FNVControlSizeRange
+static const CGFloat kSizeLo = 0.5, kSizeHi = 2.0;
+
+static NSString *SetKey(FNVLayoutSet set) { return set == FNVLayoutSetMenu ? kSetMenu : kSetPlay; }
 
 // ---- which control belongs where ----------------------------------------------------------
 FNVLayoutSet FNVLayoutSetForMode(uint8_t mode) {
@@ -31,13 +38,14 @@ BOOL FNVControlIsAnchored(const FNVControl *c) { return c->fx > 0; }
 // Anything the frontend shows is a way through the intro videos or out of a sub-screen.
 BOOL FNVControlIsEssential(const FNVControl *c) { return (c->modes & FNVModeFrontend) != 0; }
 
-// A free control can be anything from half to double the table's size. An anchored one sits
-// next to a glyph the game draws at a fixed size, so past roughly 1.4x it covers that glyph
-// and below 0.7x it stops being a finger-sized target.
+// Half to double the table's size, for every control. The anchored ones used to be held to a
+// narrower range so they could not swallow the glyph they sit on; now that they can be dragged
+// off it, a limit justified by the glyph would be a limit on buttons no longer next to one.
+// The hook stays per control for the next one that needs it.
 void FNVControlSizeRange(const FNVControl *c, CGFloat *lo, CGFloat *hi) {
-    BOOL a = FNVControlIsAnchored(c);
-    if (lo) *lo = a ? kAnchoredSizeLo : kSizeLo;
-    if (hi) *hi = a ? kAnchoredSizeHi : kSizeHi;
+    (void)c;
+    if (lo) *lo = kSizeLo;
+    if (hi) *hi = kSizeHi;
 }
 
 // ---- placement ----------------------------------------------------------------------------
@@ -53,7 +61,7 @@ CGRect FNVLayoutImageRect(CGRect b) {
 
 // The expressions that used to live in layoutSubviews, moved here unchanged so the editor can
 // ask for them too: bottom-right-relative points scaled by the global size, or a fraction of
-// the picture for the controls that must line up with the game's own glyphs.
+// the picture for the controls that start on the game's own glyphs.
 CGPoint FNVLayoutDefaultCenter(const FNVControl *c, FNVLayoutSpace sp) {
     if (c->fx > 0)
         return CGPointMake(CGRectGetMinX(sp.image) + sp.image.size.width * c->fx,
@@ -75,20 +83,19 @@ static CGPoint KeepInside(CGPoint p, CGFloat r, CGRect safe) {
 }
 
 FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSpace sp) {
-    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c];
+    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c inSet:set];
     CGFloat lo, hi; FNVControlSizeRange(c, &lo, &hi);
     FNVPlacement out;
     out.radius = c->radius * sp.scale * Clamp(o.size, lo, hi);
-    out.hidden = !FNVControlIsEssential(c) && (set == FNVLayoutSetPlay ? o.hiddenInPlay
-                                                                       : o.hiddenInMenu);
-    if (FNVControlIsAnchored(c)) {
-        // Anchored to the picture, not to the safe area, and not clamped: it belongs where
-        // the game's glyph is, even if that is partly outside a very small window.
-        out.center = FNVLayoutDefaultCenter(c, sp);
-    } else if (o.hasPosition) {
+    out.hidden = !FNVControlIsEssential(c) && o.hidden;
+    if (o.hasPosition) {
         out.center = KeepInside(CGPointMake(CGRectGetMinX(sp.safe) + sp.safe.size.width * o.fx,
                                             CGRectGetMinY(sp.safe) + sp.safe.size.height * o.fy),
                                 out.radius, sp.safe);
+    } else if (FNVControlIsAnchored(c)) {
+        // Still on its glyph: anchored to the picture, not to the safe area, and not clamped,
+        // because it belongs on the mark even if that is partly outside a very small window.
+        out.center = FNVLayoutDefaultCenter(c, sp);
     } else {
         // Defaults are clamped too. On the iPad this changes nothing, every table entry is
         // inside it; on a small Mac window the controls at 650 pt from the bottom used to
@@ -100,11 +107,11 @@ FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSp
 
 // ---- the store ----------------------------------------------------------------------------
 static FNVControlOverride DefaultOverride(void) {
-    return (FNVControlOverride){ NO, 0, 0, 1.0, NO, NO };
+    return (FNVControlOverride){ NO, 0, 0, 1.0, NO };
 }
 
 @implementation FNVLayoutStore {
-    // id string -> {x, y, size, hidePlay, hideMenu}, only the keys that differ from default.
+    // id string -> set name -> {x, y, size, hide}, only the keys that differ from default.
     NSMutableDictionary<NSString *, NSDictionary *> *_entries;
     BOOL _flushScheduled;
 }
@@ -122,13 +129,22 @@ static FNVControlOverride DefaultOverride(void) {
     // Defaults can hold anything if a previous build or a hand edit wrote it, so every value
     // is checked rather than trusted: wrong types and non-finite numbers are dropped, not
     // propagated into a frame.
-    id raw = [NSUserDefaults.standardUserDefaults objectForKey:kOverridesKey];
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    id raw = [ud objectForKey:kOverridesKey];
     if ([raw isKindOfClass:NSDictionary.class]) {
         [(NSDictionary *)raw enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
-            if (![k isKindOfClass:NSString.class] || ![v isKindOfClass:NSDictionary.class]) return;
-            NSDictionary *clean = [FNVLayoutStore sanitised:v];
+            if (![k isKindOfClass:NSString.class]) return;
+            NSDictionary *clean = [FNVLayoutStore sanitisedControl:v];
             if (clean.count) _entries[k] = clean;
         }];
+    } else if ((raw = [ud objectForKey:kLegacyKey]) && [raw isKindOfClass:NSDictionary.class]) {
+        [(NSDictionary *)raw enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            if (![k isKindOfClass:NSString.class]) return;
+            NSDictionary *clean = [FNVLayoutStore migratedFromV1:v];
+            if (clean.count) _entries[k] = clean;
+        }];
+        if (_entries.count) [ud setObject:_entries forKey:kOverridesKey];
+        [ud removeObjectForKey:kLegacyKey];
     }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(flush)
         name:UIApplicationWillResignActiveNotification object:nil];
@@ -137,7 +153,11 @@ static FNVControlOverride DefaultOverride(void) {
     return self;
 }
 
-+ (NSDictionary *)sanitised:(NSDictionary *)d {
+// One layout's fields. A position needs both halves to mean anything, so half of one is
+// dropped rather than completed with a guess.
++ (NSDictionary *)sanitisedSet:(id)v {
+    if (![v isKindOfClass:NSDictionary.class]) return @{};
+    NSDictionary *d = v;
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
     NSNumber *x = d[kKeyX], *y = d[kKeyY], *z = d[kKeySize];
     if ([x isKindOfClass:NSNumber.class] && [y isKindOfClass:NSNumber.class] &&
@@ -147,45 +167,74 @@ static FNVControlOverride DefaultOverride(void) {
     }
     if ([z isKindOfClass:NSNumber.class] && isfinite(z.doubleValue))
         out[kKeySize] = @(Clamp(z.doubleValue, kSizeLo, kSizeHi));
-    for (NSString *k in @[kKeyHidePlay, kKeyHideMenu])
-        if ([d[k] isKindOfClass:NSNumber.class] && [d[k] boolValue]) out[k] = @YES;
+    if ([d[kKeyHide] isKindOfClass:NSNumber.class] && [d[kKeyHide] boolValue]) out[kKeyHide] = @YES;
     return out;
 }
 
-- (FNVControlOverride)overrideForControl:(const FNVControl *)c {
++ (NSDictionary *)sanitisedControl:(id)v {
+    if (![v isKindOfClass:NSDictionary.class]) return @{};
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    for (NSString *set in @[kSetPlay, kSetMenu]) {
+        NSDictionary *clean = [self sanitisedSet:((NSDictionary *)v)[set]];
+        if (clean.count) out[set] = clean;
+    }
+    return out;
+}
+
+// v1's single position and size applied to both layouts; its two hide flags were already per
+// layout. Nothing is invented: a control with nothing but hidePlay comes back with one set.
++ (NSDictionary *)migratedFromV1:(id)v {
+    if (![v isKindOfClass:NSDictionary.class]) return @{};
+    NSDictionary *old = v;
+    NSMutableDictionary *shared = [[self sanitisedSet:old] mutableCopy];
+    [shared removeObjectForKey:kKeyHide];        // v1 never wrote one at this level
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    NSString *legacyHide[] = { kLegacyHidePlay, kLegacyHideMenu };
+    NSString *sets[] = { kSetPlay, kSetMenu };
+    for (int i = 0; i < 2; i++) {
+        NSMutableDictionary *e = [shared mutableCopy];
+        id h = old[legacyHide[i]];
+        if ([h isKindOfClass:NSNumber.class] && [h boolValue]) e[kKeyHide] = @YES;
+        if (e.count) out[sets[i]] = e;
+    }
+    return out;
+}
+
+- (FNVControlOverride)overrideForControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
     FNVControlOverride o = DefaultOverride();
-    NSDictionary *e = _entries[@(c->id)];
+    NSDictionary *e = _entries[@(c->id)][SetKey(set)];
     if (!e) return o;
     if (e[kKeyX]) { o.hasPosition = YES; o.fx = [e[kKeyX] doubleValue]; o.fy = [e[kKeyY] doubleValue]; }
     if (e[kKeySize]) o.size = [e[kKeySize] doubleValue];
-    o.hiddenInPlay = [e[kKeyHidePlay] boolValue];
-    o.hiddenInMenu = [e[kKeyHideMenu] boolValue];
+    o.hidden = [e[kKeyHide] boolValue];
     return o;
 }
 
-- (void)setOverride:(FNVControlOverride)o forControl:(const FNVControl *)c {
+- (void)setOverride:(FNVControlOverride)o forControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
     NSMutableDictionary *e = [NSMutableDictionary dictionary];
-    // Anchored controls never carry a position, and essential ones never a hidden flag, even
-    // if the caller supplies one: the resolver ignores them anyway, and leaving them out keeps
-    // a stale value from coming alive if the table later changes a control's kind.
-    if (o.hasPosition && !FNVControlIsAnchored(c) && isfinite(o.fx) && isfinite(o.fy)) {
+    // An essential control never carries a hidden flag, even if the caller supplies one: the
+    // resolver ignores it anyway, and leaving it out keeps a stale value from coming alive if
+    // the table later takes that control out of the frontend.
+    if (o.hasPosition && isfinite(o.fx) && isfinite(o.fy)) {
         e[kKeyX] = @(Clamp(o.fx, 0, 1)); e[kKeyY] = @(Clamp(o.fy, 0, 1));
     }
     CGFloat lo, hi; FNVControlSizeRange(c, &lo, &hi);
     CGFloat size = isfinite(o.size) ? Clamp(o.size, lo, hi) : 1.0;
     if (fabs(size - 1.0) > 0.005) e[kKeySize] = @(size);
-    if (!FNVControlIsEssential(c)) {
-        if (o.hiddenInPlay) e[kKeyHidePlay] = @YES;
-        if (o.hiddenInMenu) e[kKeyHideMenu] = @YES;
-    }
-    NSString *key = @(c->id);
-    NSDictionary *old = _entries[key];
-    if (e.count == 0) { if (!old) return; [_entries removeObjectForKey:key]; }
-    else { if ([e isEqualToDictionary:old]) return; _entries[key] = e; }
+    if (o.hidden && !FNVControlIsEssential(c)) e[kKeyHide] = @YES;
+
+    NSString *key = @(c->id), *sk = SetKey(set);
+    NSDictionary *control = _entries[key];
+    if ([e isEqualToDictionary:(control[sk] ?: @{})]) return;   // nothing to write, nothing to clear
+    NSMutableDictionary *merged = [(control ?: @{}) mutableCopy];
+    if (e.count) merged[sk] = e; else [merged removeObjectForKey:sk];
+    if (merged.count) _entries[key] = merged; else [_entries removeObjectForKey:key];
     [self changed];
 }
 
-- (void)resetControl:(const FNVControl *)c { [self setOverride:DefaultOverride() forControl:c]; }
+- (void)resetControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
+    [self setOverride:DefaultOverride() forControl:c inSet:set];
+}
 
 - (void)resetAll {
     if (!_entries.count) return;
@@ -194,7 +243,10 @@ static FNVControlOverride DefaultOverride(void) {
 }
 
 - (BOOL)hasAnyOverrides { return _entries.count > 0; }
-- (BOOL)isModifiedControl:(const FNVControl *)c { return _entries[@(c->id)] != nil; }
+
+- (BOOL)isModifiedControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
+    return _entries[@(c->id)][SetKey(set)] != nil;
+}
 
 - (void)changed {
     [NSNotificationCenter.defaultCenter postNotificationName:FNVLayoutDidChangeNotification object:self];

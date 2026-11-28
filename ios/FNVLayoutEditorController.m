@@ -251,10 +251,11 @@
 
 - (void)refreshInspector {
     const FNVControl *c = _selected.control;
-    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c];
     FNVLayoutSet set = [self currentSet];
+    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c inSet:set];
     BOOL anchored = FNVControlIsAnchored(c), essential = FNVControlIsEssential(c);
     BOOL both = FNVControlInSet(c, FNVLayoutSetPlay) && FNVControlInSet(c, FNVLayoutSetMenu);
+    NSString *here = set == FNVLayoutSetPlay ? @"Gameplay" : @"Menus";
 
     _inspTitle.text = [self captionFor:c];
     _inspSub.text = c->modes == FNVModeDrawn ? @"with the weapon drawn"
@@ -263,18 +264,23 @@
     _sizeSlider.minimumValue = (float)lo; _sizeSlider.maximumValue = (float)hi;
     _sizeSlider.value = (float)o.size;
     _sizeValue.text = [NSString stringWithFormat:@"%.0f%%", o.size * 100];
-    _shownLabel.text = set == FNVLayoutSetPlay ? @"Show in Gameplay" : @"Show in Menus";
-    _shown.on = !(set == FNVLayoutSetPlay ? o.hiddenInPlay : o.hiddenInMenu) || essential;
+    _shownLabel.text = [NSString stringWithFormat:@"Show in %@", here];
+    _shown.on = !o.hidden || essential;
     _shown.enabled = !essential;
 
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
-    if (anchored) [notes addObject:@"Fixed in place: it sits beside the game's own tab icons in the journal, so it can be resized or hidden but not moved."];
+    if (anchored) [notes addObject:@"Starts beside the game's own tab icon and follows the picture while it is there. Drag it anywhere; Reset puts it back on the icon."];
     if (essential) [notes addObject:@"Always shown: it is the only way to accept and go back on the main menu."];
-    if (both && !essential) [notes addObject:@"Shared: its position and size are the same in Gameplay and Menus. Hiding it applies to this layout only."];
-    else if (both) [notes addObject:@"Its position and size are shared between Gameplay and Menus."];
+    if (both) [notes addObject:[NSString stringWithFormat:@"The same button appears in both layouts, with its own position, size and visibility in each. You are editing %@.", here]];
     _inspNote.text = [notes componentsJoinedByString:@" "];
     _inspNote.hidden = notes.count == 0;
-    _resetOne.enabled = [FNVLayoutStore.shared isModifiedControl:c];
+
+    // A control in one layout only has one copy, so "this button" is unambiguous; one in both
+    // needs to say which copy goes back, or a player resets Back and wonders why Menu did not.
+    UIButtonConfiguration *rc = _resetOne.configuration;
+    rc.title = both ? [NSString stringWithFormat:@"Reset in %@", here] : @"Reset This Button";
+    _resetOne.configuration = rc;
+    _resetOne.enabled = [FNVLayoutStore.shared isModifiedControl:c inSet:set];
 }
 
 - (void)setChanged {
@@ -300,7 +306,6 @@
         return;
     }
     const FNVControl *c = d.control;
-    if (FNVControlIsAnchored(c)) return;       // see the inspector note: it explains why
     CGPoint t = [g translationInView:self.view];
     CGPoint p = CGPointMake(_dragStart.x + t.x, _dragStart.y + t.y);
     CGFloat r = d.bounds.size.width / 2;
@@ -309,11 +314,12 @@
     if (p.x + r > CGRectGetMinX(bar) && p.x - r < CGRectGetMaxX(bar))
         p.y = MAX(p.y, CGRectGetMaxY(bar) + r);
     CGRect safe = [self safeRect];
-    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c];
+    FNVLayoutSet set = [self currentSet];
+    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c inSet:set];
     o.hasPosition = YES;
     o.fx = safe.size.width > 0 ? (p.x - CGRectGetMinX(safe)) / safe.size.width : 0.5;
     o.fy = safe.size.height > 0 ? (p.y - CGRectGetMinY(safe)) / safe.size.height : 0.5;
-    [FNVLayoutStore.shared setOverride:o forControl:c];
+    [FNVLayoutStore.shared setOverride:o forControl:c inSet:set];
     [self layoutDiscs];
     [self placeInspector];
     _resetOne.enabled = YES;
@@ -323,11 +329,12 @@
     if (!_selected) return;
     double v = round(_sizeSlider.value / 0.05) * 0.05;
     const FNVControl *c = _selected.control;
-    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c];
+    FNVLayoutSet set = [self currentSet];
+    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c inSet:set];
     o.size = v;
-    [FNVLayoutStore.shared setOverride:o forControl:c];
+    [FNVLayoutStore.shared setOverride:o forControl:c inSet:set];
     _sizeValue.text = [NSString stringWithFormat:@"%.0f%%", v * 100];
-    _resetOne.enabled = [FNVLayoutStore.shared isModifiedControl:c];
+    _resetOne.enabled = [FNVLayoutStore.shared isModifiedControl:c inSet:set];
     [self layoutDiscs];
     [self placeInspector];
 }
@@ -335,17 +342,17 @@
 - (void)shownToggled {
     if (!_selected) return;
     const FNVControl *c = _selected.control;
-    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c];
-    BOOL hide = !_shown.on;
-    if ([self currentSet] == FNVLayoutSetPlay) o.hiddenInPlay = hide; else o.hiddenInMenu = hide;
-    [FNVLayoutStore.shared setOverride:o forControl:c];
-    _resetOne.enabled = [FNVLayoutStore.shared isModifiedControl:c];
+    FNVLayoutSet set = [self currentSet];
+    FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c inSet:set];
+    o.hidden = !_shown.on;
+    [FNVLayoutStore.shared setOverride:o forControl:c inSet:set];
+    _resetOne.enabled = [FNVLayoutStore.shared isModifiedControl:c inSet:set];
     [self layoutDiscs];
 }
 
 - (void)resetOne {
     if (!_selected) return;
-    [FNVLayoutStore.shared resetControl:_selected.control];
+    [FNVLayoutStore.shared resetControl:_selected.control inSet:[self currentSet]];
     [self refreshInspector];
     [self layoutDiscs];
     [self placeInspector];

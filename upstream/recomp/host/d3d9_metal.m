@@ -598,6 +598,22 @@ static id<MTLFunction> shader_fn(uint32_t o, HShader *h, const uint16_t *extra, 
     return f;
 }
 
+// The draw diagnostics are read once. They sit in setup_draw, which runs for every draw of
+// every frame, and getenv walks the environment each call -- cheap on its own, ruinous there.
+static int diag_draw, diag_palette, diag_decl, diag_find;
+static float find_x, find_y;
+static void diag_init_once(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    diag_draw = getenv("FNV_DRAW_DIAG") != NULL;
+    diag_palette = getenv("FNV_DUMP_PALETTE") != NULL;
+    const char *d = getenv("FNV_DECL_DIAG");
+    diag_decl = d ? atoi(d) : 0;
+    const char *f = getenv("FNV_FIND_DRAW");
+    diag_find = f && sscanf(f, "%f,%f", &find_x, &find_y) == 2;
+}
+
 static MTLVertexFormat decl_fmt(int t) {
     switch (t) {
     case 0: return MTLVertexFormatFloat;  case 1: return MTLVertexFormatFloat2; case 2: return MTLVertexFormatFloat3; case 3: return MTLVertexFormatFloat4;
@@ -893,22 +909,6 @@ static BOOL depth_renderable(MTLPixelFormat f) {
     default:
         return NO;
     }
-}
-
-// The draw diagnostics are read once. They sit in setup_draw, which runs for every draw of
-// every frame, and getenv walks the environment each call -- cheap on its own, ruinous there.
-static int diag_draw, diag_palette, diag_decl, diag_find;
-static float find_x, find_y;
-static void diag_init_once(void) {
-    static int done;
-    if (done) return;
-    done = 1;
-    diag_draw = getenv("FNV_DRAW_DIAG") != NULL;
-    diag_palette = getenv("FNV_DUMP_PALETTE") != NULL;
-    const char *d = getenv("FNV_DECL_DIAG");
-    diag_decl = d ? atoi(d) : 0;
-    const char *f = getenv("FNV_FIND_DRAW");
-    diag_find = f && sscanf(f, "%f,%f", &find_x, &find_y) == 2;
 }
 
 static int setup_draw(D3DState *s) {

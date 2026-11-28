@@ -33,22 +33,30 @@ objects live on the heap, and a dump of `.data` cannot follow a pointer into it.
 does hold is a per-menu flag, and that is enough: only the journal has tabs, so the arrows are
 keyed to the journal flag and stay hidden everywhere else.
 
-## 2. Layout editor: two bugs reported from the device
+## 2. ~~Layout editor: two bugs reported from the device~~ (done)
 
-Both are the editor working as it was designed, and the design is wrong.
+Both were the editor working as designed, and the design was wrong.
 
-**The L and R buttons cannot be moved.** They are anchored to glyphs the game draws at fixed
-fractions of its picture, so the editor refuses to move them. That reasoning holds for the
-default position and not for the player: a thumb that cannot reach the top corners needs them
-somewhere else, and a player who moves them has decided the pairing matters less than the
-reach. Let them move, keep the measured position as the default, and have Reset put them back
-on the glyphs.
+**The L and R buttons could not be moved.** They are anchored to glyphs the game draws at
+fixed fractions of its picture, and the editor refused to move them. That reasoning holds for
+the default position and not for the player: a thumb that cannot reach the top corners needs
+them somewhere else. They move now. Until one is moved it is still placed off the picture, so
+it tracks the LT/RT icons through a resize or a change of render scale; a drag stores a
+safe-area fraction like any other control and Reset puts it back on the glyph. The narrower
+size range (0.7-1.4x, there so the button could not swallow the glyph it sat on) is gone with
+the reason for it: everything is 0.5-2x.
 
-**Moving Back in a menu also moved Menu in gameplay.** Controls that appear in both layouts
-share one position, on the argument that a control should not jump when a menu opens. But
-Back and Menu are the same button doing different jobs in places with different crowding, and
-the player asked for them apart. Position and size should be per layout, like hiding already
-is. Keep one position as the default for both, so nothing changes until the player moves one.
+**Moving Back in a menu also moved Menu in gameplay.** Controls in both layouts shared one
+position, on the argument that a control should not jump when a menu opens. Back and Menu are
+the same button doing different jobs in places with different crowding. Position and size are
+now per layout, like hiding already was: the stored entry is keyed by control `id` and then by
+layout (`fnv.layout.overrides.v2`). The old single-position form is read once, folded into both
+layouts and removed, so an existing arrangement survives the change. For a control in both
+layouts the editor's reset button names the copy it resets.
+
+Both are covered in `tests/ios_layout_test.py`, and both checks were run against the old
+behaviour first to see them fail -- `TestPlacementPerSet` fails with "moving Back in menus
+moved Menu in play", which is the report it came from.
 
 ## 3. What is in the left hand
 

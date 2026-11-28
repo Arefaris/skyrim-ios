@@ -46,10 +46,15 @@ overlay). A hardware keyboard is unaffected.
 ## Layout overrides
 
 `kFNVControls` stays the source of truth. Overrides are a separate dictionary in
-`NSUserDefaults` (`fnv.layout.overrides.v1`), keyed by control `id`, holding only what
-differs: `x`/`y` (centre as a fraction of the safe area), `size` (multiplier on the table's
-radius), `hidePlay`/`hideMenu`. Reset removes entries; an entry equal to the defaults is
-deleted rather than stored.
+`NSUserDefaults` (`fnv.layout.overrides.v2`), keyed by control `id` and then by layout
+(`play`, `menu`), holding only what differs: `x`/`y` (centre as a fraction of the safe area),
+`size` (multiplier on the table's radius), `hide`. Reset removes entries; an entry equal to
+the defaults is deleted rather than stored, at either level.
+
+`v1` kept one position and size per control, shared by both layouts, with only `hidePlay`/
+`hideMenu` apart. It is read once if it is the only key present, folded into both layouts, and
+removed, so a player who had already arranged their controls keeps them exactly where they
+were.
 
 * **Position is a fraction of the safe area**, not points from a corner. The table's offsets
   are tuned for one iPad; the same points put controls off a smaller Mac window, and a
@@ -57,11 +62,16 @@ deleted rather than stored.
   resolver also clamps every control inside the safe area, which fixes a latent problem:
   at control size 1.6 on an 11-inch iPad, Journal, Menu and View were placed above the top
   edge by the table's own 650 pt offset.
-* **`fx`/`fy` controls (the journal's L and R) cannot be moved.** They exist to sit beside
-  glyphs the game draws at fixed fractions of its picture. They can be resized (0.7 to 1.4x,
-  about their own centre) and hidden.
+* **`fx`/`fy` controls (the journal's L and R) start on the game's own glyphs.** While they
+  have no stored position they are placed at a fixed fraction of the picture, so they stay on
+  the LT/RT tab icons through any window size or render scale. That is a default, not a cage:
+  dragging one stores a safe-area fraction like any other control, and Reset puts it back on
+  the glyph. Size is 0.5 to 2x, same as everything else.
 * **Controls the main menu shows cannot be hidden** (Interact/Accept and Menu/Back): they
   are the only way through the intro and out of the menu's sub-screens.
-* **Two layouts, shared controls.** Gameplay and Menus are different sets. A control in both
-  (Interact/Accept, Menu/Back, Journal) has one position and size: it is the same thumb target
-  either side of a menu opening. Hiding is per layout.
+* **Two layouts, nothing shared.** Gameplay and Menus are different sets, and a control in
+  both (Interact/Accept, Menu/Back, Journal) keeps its own position, size and visibility in
+  each. Back is pressed while reading a menu and Menu while fighting, so one shared position
+  meant dragging Back where you wanted it in a menu moved the Menu button in play. The editor
+  edits the layout its picker shows, and for a control in both layouts the reset button says
+  which copy it puts back ("Reset in Gameplay" / "Reset in Menus").
