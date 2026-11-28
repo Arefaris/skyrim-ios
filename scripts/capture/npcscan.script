@@ -1,0 +1,39 @@
+# Turn a full circle with the right stick, dumping a frame as it goes: who is standing near
+# the Helgen-escape save point, and does the stick turn the view at all.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+1900 dump
+1950 look 60 0
+1980 look 0 0
+2000 dump
+2040 look 60 0
+2070 look 0 0
+2090 dump
+2130 look 60 0
+2160 look 0 0
+2180 dump
+2220 look 60 0
+2250 look 0 0
+2270 dump
+2310 look 60 0
+2340 look 0 0
+2360 dump
+2400 look 60 0
+2430 look 0 0
+2450 dump
+2490 look 60 0
+2520 look 0 0
+2540 dump
+2580 look 60 0
+2610 look 0 0
+2630 dump
+2670 look 60 0
+2700 look 0 0
+2720 dump
+2760 look 60 0
+2790 look 0 0
+2810 dump
+2850 quit

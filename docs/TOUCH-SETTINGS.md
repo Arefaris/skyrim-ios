@@ -69,6 +69,15 @@ were.
   the glyph. Size is 0.5 to 2x, same as everything else.
 * **Controls the main menu shows cannot be hidden** (Interact/Accept and Menu/Back): they
   are the only way through the intro and out of the menu's sub-screens.
+* **A device profile underneath, where there is one.** `ios/FNVLayoutProfiles.m` holds
+  layouts arranged by hand for particular models, matched on the model identifier
+  (`iPad15,7`). A profile is a default, not stored changes: it sits between the table and the
+  player's overrides, the player's field wins, Reset lands on the profile, and what is written
+  to defaults is the difference from it -- so dragging a button back onto the profile's mark
+  stops overriding it, and showing a button the profile hides stores an explicit `hide: false`
+  rather than being overruled by an absent key. Settings -> Copy Layout for Sharing exports
+  the visible layout in the profile's own shape; `FNV_LAYOUT_PROFILE=<file.json>` loads one
+  without a rebuild.
 * **Two layouts, nothing shared.** Gameplay and Menus are different sets, and a control in
   both (Interact/Accept, Menu/Back, Journal) keeps its own position, size and visibility in
   each. Back is pressed while reading a menu and Menu while fighting, so one shared position

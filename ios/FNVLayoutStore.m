@@ -1,4 +1,5 @@
 #import "FNVLayoutStore.h"
+#import "FNVLayoutProfiles.h"
 #include "FNVDisplay.h"
 #include <math.h>
 #include <string.h>
@@ -22,14 +23,17 @@ static const CGFloat kSizeLo = 0.5, kSizeHi = 2.0;
 static NSString *SetKey(FNVLayoutSet set) { return set == FNVLayoutSetMenu ? kSetMenu : kSetPlay; }
 
 // ---- which control belongs where ----------------------------------------------------------
+// A conversation is placed from the Menus layout: the two buttons it shows are Accept and
+// Back, which is what that layout is for, and a player who moved them in menus meant there.
 FNVLayoutSet FNVLayoutSetForMode(uint8_t mode) {
-    return (mode & (FNVModeMenu | FNVModeJournal | FNVModeFrontend)) ? FNVLayoutSetMenu
-                                                                      : FNVLayoutSetPlay;
+    return (mode & (FNVModeMenu | FNVModeJournal | FNVModeFrontend | FNVModeDialogue))
+               ? FNVLayoutSetMenu : FNVLayoutSetPlay;
 }
 
 BOOL FNVControlInSet(const FNVControl *c, FNVLayoutSet set) {
-    uint8_t mask = set == FNVLayoutSetPlay ? FNVModePlay
-                                           : (FNVModeMenu | FNVModeJournal | FNVModeFrontend);
+    uint8_t mask = set == FNVLayoutSetPlay
+                       ? FNVModePlay
+                       : (FNVModeMenu | FNVModeJournal | FNVModeFrontend | FNVModeDialogue);
     return (c->modes & mask) != 0;
 }
 
@@ -111,8 +115,11 @@ static FNVControlOverride DefaultOverride(void) {
 }
 
 @implementation FNVLayoutStore {
-    // id string -> set name -> {x, y, size, hide}, only the keys that differ from default.
+    // id string -> set name -> {x, y, size, hide}: what the player changed, and only that.
     NSMutableDictionary<NSString *, NSDictionary *> *_entries;
+    // The same shape, from FNVLayoutProfiles: this device's built-in layout, under the
+    // player's. Read-only, and never written back to defaults.
+    NSDictionary<NSString *, NSDictionary *> *_profile;
     BOOL _flushScheduled;
 }
 
@@ -146,6 +153,16 @@ static FNVControlOverride DefaultOverride(void) {
         if (_entries.count) [ud setObject:_entries forKey:kOverridesKey];
         [ud removeObjectForKey:kLegacyKey];
     }
+    // Sanitised like anything else: a profile is hand-written source, which is exactly where
+    // a 2.0 in a 0..1 field comes from.
+    NSMutableDictionary *prof = [NSMutableDictionary dictionary];
+    [FNVLayoutProfileForThisDevice() enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+        if (![k isKindOfClass:NSString.class]) return;
+        NSDictionary *clean = [FNVLayoutStore sanitisedControl:v];
+        if (clean.count) prof[k] = clean;
+    }];
+    _profile = prof;
+
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(flush)
         name:UIApplicationWillResignActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(flush)
@@ -167,7 +184,9 @@ static FNVControlOverride DefaultOverride(void) {
     }
     if ([z isKindOfClass:NSNumber.class] && isfinite(z.doubleValue))
         out[kKeySize] = @(Clamp(z.doubleValue, kSizeLo, kSizeHi));
-    if ([d[kKeyHide] isKindOfClass:NSNumber.class] && [d[kKeyHide] boolValue]) out[kKeyHide] = @YES;
+    // Kept even when false: with a device profile underneath, "shown" is a real decision that
+    // has to outweigh a profile that hides this control, and absence means "no opinion".
+    if ([d[kKeyHide] isKindOfClass:NSNumber.class]) out[kKeyHide] = @([d[kKeyHide] boolValue]);
     return out;
 }
 
@@ -200,28 +219,52 @@ static FNVControlOverride DefaultOverride(void) {
     return out;
 }
 
+// The device profile's entry and the player's, one dictionary, the player's field winning
+// wherever they both have one. A field the player has no opinion about follows the profile,
+// and a profile with nothing for this control leaves the table's own numbers in place.
+- (NSDictionary *)entryForControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
+    NSString *key = @(c->id), *sk = SetKey(set);
+    NSDictionary *base = _profile[key][sk], *top = _entries[key][sk];
+    if (!base.count) return top ?: @{};
+    if (!top.count) return base;
+    NSMutableDictionary *out = [base mutableCopy];
+    if (top[kKeyX]) { out[kKeyX] = top[kKeyX]; out[kKeyY] = top[kKeyY]; }
+    if (top[kKeySize]) out[kKeySize] = top[kKeySize];
+    if (top[kKeyHide]) out[kKeyHide] = top[kKeyHide];
+    return out;
+}
+
 - (FNVControlOverride)overrideForControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
     FNVControlOverride o = DefaultOverride();
-    NSDictionary *e = _entries[@(c->id)][SetKey(set)];
-    if (!e) return o;
+    NSDictionary *e = [self entryForControl:c inSet:set];
+    if (!e.count) return o;
     if (e[kKeyX]) { o.hasPosition = YES; o.fx = [e[kKeyX] doubleValue]; o.fy = [e[kKeyY] doubleValue]; }
     if (e[kKeySize]) o.size = [e[kKeySize] doubleValue];
     o.hidden = [e[kKeyHide] boolValue];
     return o;
 }
 
+// What is stored is the difference from what this device would do on its own -- the profile
+// where there is one, the table where there is not. So a player who drags a button back to
+// exactly where the profile had it stops overriding it, and a player who shows a button the
+// profile hides stores that decision rather than being quietly overruled by it.
 - (void)setOverride:(FNVControlOverride)o forControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
+    NSDictionary *base = _profile[@(c->id)][SetKey(set)];
     NSMutableDictionary *e = [NSMutableDictionary dictionary];
     // An essential control never carries a hidden flag, even if the caller supplies one: the
     // resolver ignores it anyway, and leaving it out keeps a stale value from coming alive if
     // the table later takes that control out of the frontend.
     if (o.hasPosition && isfinite(o.fx) && isfinite(o.fy)) {
-        e[kKeyX] = @(Clamp(o.fx, 0, 1)); e[kKeyY] = @(Clamp(o.fy, 0, 1));
+        CGFloat fx = Clamp(o.fx, 0, 1), fy = Clamp(o.fy, 0, 1);
+        BOOL same = base[kKeyX] && fabs(fx - [base[kKeyX] doubleValue]) < 0.0005 &&
+                                   fabs(fy - [base[kKeyY] doubleValue]) < 0.0005;
+        if (!same) { e[kKeyX] = @(fx); e[kKeyY] = @(fy); }
     }
     CGFloat lo, hi; FNVControlSizeRange(c, &lo, &hi);
     CGFloat size = isfinite(o.size) ? Clamp(o.size, lo, hi) : 1.0;
-    if (fabs(size - 1.0) > 0.005) e[kKeySize] = @(size);
-    if (o.hidden && !FNVControlIsEssential(c)) e[kKeyHide] = @YES;
+    CGFloat baseSize = base[kKeySize] ? [base[kKeySize] doubleValue] : 1.0;
+    if (fabs(size - baseSize) > 0.005) e[kKeySize] = @(size);
+    if (!FNVControlIsEssential(c) && o.hidden != [base[kKeyHide] boolValue]) e[kKeyHide] = @(o.hidden);
 
     NSString *key = @(c->id), *sk = SetKey(set);
     NSDictionary *control = _entries[key];
@@ -232,8 +275,18 @@ static FNVControlOverride DefaultOverride(void) {
     [self changed];
 }
 
+// Reset means "no opinion", so the entry goes away and whatever is underneath -- the device
+// profile, or the table -- comes back. Writing the table's own values instead would store an
+// override saying "size 1.0, shown", which on a device with a profile is a different layout
+// from the one the player asked to go back to.
 - (void)resetControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
-    [self setOverride:DefaultOverride() forControl:c inSet:set];
+    NSString *key = @(c->id), *sk = SetKey(set);
+    NSDictionary *control = _entries[key];
+    if (!control[sk]) return;
+    NSMutableDictionary *merged = [control mutableCopy];
+    [merged removeObjectForKey:sk];
+    if (merged.count) _entries[key] = merged; else [_entries removeObjectForKey:key];
+    [self changed];
 }
 
 - (void)resetAll {
@@ -246,6 +299,32 @@ static FNVControlOverride DefaultOverride(void) {
 
 - (BOOL)isModifiedControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
     return _entries[@(c->id)][SetKey(set)] != nil;
+}
+
+- (NSString *)profileName {
+    return _profile.count ? FNVLayoutProfileNameForThisDevice() : nil;
+}
+
+// The whole visible layout -- profile and player together -- in the shape FNVLayoutProfiles
+// wants, so an arrangement someone is happy with can become the built-in default for that
+// model by pasting it in. Only what differs from the table is listed, and only for the layouts
+// a control actually appears in.
+- (NSDictionary *)exportedLayout {
+    NSMutableDictionary *layout = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < kFNVControlCount; i++) {
+        const FNVControl *c = &kFNVControls[i];
+        NSMutableDictionary *sets = [NSMutableDictionary dictionary];
+        for (FNVLayoutSet set = FNVLayoutSetPlay; set <= FNVLayoutSetMenu; set++) {
+            if (!FNVControlInSet(c, set)) continue;
+            NSDictionary *e = [self entryForControl:c inSet:set];
+            if (e.count) sets[SetKey(set)] = e;
+        }
+        if (sets.count) layout[@(c->id)] = sets;
+    }
+    NSString *model = FNVDeviceModelIdentifier();
+    return @{ @"models": model.length ? @[model] : @[],
+              @"name": FNVLayoutProfileNameForThisDevice() ?: (model.length ? model : @"unknown device"),
+              @"layout": layout };
 }
 
 - (void)changed {

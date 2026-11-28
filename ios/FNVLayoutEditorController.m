@@ -359,8 +359,12 @@
 }
 
 - (void)confirmResetAll {
+    NSString *profile = FNVLayoutStore.shared.profileName;
+    NSString *where = profile.length
+        ? [NSString stringWithFormat:@"Every button goes back to the built-in layout for the %@, and hidden buttons come back. This covers both Gameplay and Menus.", profile]
+        : @"Every button goes back to its original position and size, and hidden buttons come back. This covers both Gameplay and Menus.";
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Reset layout to defaults?"
-        message:@"Every button goes back to its original position and size, and hidden buttons come back. This covers both Gameplay and Menus."
+        message:where
         preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {

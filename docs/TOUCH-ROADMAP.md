@@ -10,6 +10,7 @@ live, frame by frame:
 | world loaded | `0x012de6b4` | 1 once a save is up, 0 on the main menu |
 | journal open | `0x01b3911c` | bit 0; the rest of the dword is a busy bitfield |
 | weapon away | `0x01b39a72` | one byte: 0 with a weapon or spell out, 1 with it away |
+| in conversation | `0x01b3e438` | one byte: 1 while a dialogue is on screen (also 1 on the main menu) |
 
 The interface colour swap is fixed; docs/HANDOVER-COLOUR-BUG.md records what it was.
 
@@ -58,7 +59,47 @@ Both are covered in `tests/ios_layout_test.py`, and both checks were run against
 behaviour first to see them fail -- `TestPlacementPerSet` fails with "moving Back in menus
 moved Menu in play", which is the report it came from.
 
-## 3. What is in the left hand
+## 3. ~~Talking to somebody~~ (done)
+
+A conversation leaves the menu counter at 0 -- the game runs on behind it, the player can
+still turn -- so the overlay read it as ordinary play and drew the whole gameplay set over the
+NPC's face. None of those buttons do anything while someone is talking.
+
+The flag is the byte at `0x01b3e438`, 16 bytes past the menu counter. Found by dumping `.data`
+in play, twice inside a conversation and again after backing out, and keeping the bytes equal
+within each pair and different between them: 188 survived, and this one sits in the menu state
+the overlay already reads. It is also 1 on the main menu, so the overlay only consults it with
+a world loaded and no menu holding input, where the two cannot be confused.
+
+`FNVModeDialogue` is on exactly two controls, Accept and Back ("Exit", which is what the game
+calls it there); everything else is hidden, the Settings button included. Placement comes from
+the Menus layout, since those two buttons are what that layout is for.
+
+Getting there under a script needed two things that were missing. Skyrim ignores mouse
+movement while `bGamepadEnable` is set, which it always is here, so `mouse` could not turn the
+camera and scripts had no way to look around at all; `look` and `move` drive the sticks
+instead, and a look stays deflected until set back to `0 0`. And the NPC has a schedule: Alvor
+walks out of the crosshair within a few hundred frames of the load, so anything that needs him
+happens first in the script, before the menus.
+
+## 4. Control layouts per device
+
+A layout that falls under the thumbs of an 11-inch iPad is not the one for a 13-inch, and the
+table is one set of numbers for every screen there is. A profile is somebody's arrangement for
+one model, compiled in and used as the default for that model (`ios/FNVLayoutProfiles.m`).
+
+It is a default, not stored changes: the player's own entry wins field by field, Reset lands on
+the profile, and what gets written is the difference from it. So a profile that improves later
+reaches everybody who never touched that button, and nobody's arrangement is overwritten.
+
+Settings has Copy Layout for Sharing, which puts the visible layout on the clipboard in the
+shape the profile table wants. `FNV_LAYOUT_PROFILE=<file.json>` loads one without a rebuild,
+which is how a profile gets tried before it ships.
+
+No profiles ship yet. The first will be the 11-inch iPad (A16) this was built on, once its
+layout has been exported from the device.
+
+## 5. What is in the left hand
 
 The LT button should say what it will do, because LT is not "block" -- it is the left hand.
 
@@ -74,7 +115,7 @@ This is the deepest of the three: it needs the equipped form in the left hand an
 a flag. Equipping different things from a script is awkward, so the console (`player.equipitem`)
 is likely the way to drive the capture.
 
-## 4. Icons instead of text
+## 6. Icons instead of text
 
 Every control is a circle with a word in it. They should become icons -- a round shield for
 block, a sword for attack, and so on. Text first, while the layout is still moving; icons once

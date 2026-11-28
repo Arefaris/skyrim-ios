@@ -1,0 +1,20 @@
+# Walk up to nobody: the save already has an NPC under the crosshair in Riverwood. Activate
+# him, sit in the dialogue, back out, and dump .data at each of the three states so the
+# dialogue flag can be diffed out of them.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+1900 dump
+1910 memdump 1
+1950 pad 4096 down
+1956 pad 4096 up
+2100 dump
+2110 memdump 2
+2150 memdump 3
+2300 pad 8192 down
+2306 pad 8192 up
+2450 dump
+2460 memdump 4
+2520 quit

@@ -24,6 +24,11 @@ typedef enum {
     FNVControlDPad,           // one disc, four directions, slide between them
 } FNVControlKind;
 
+// A conversation gets a set of its own, and it is two buttons: the one that picks a reply and
+// the one that ends it. Everything else -- jump, sneak, the weapon, the journal -- does nothing
+// while an NPC is talking, and a row of dead buttons over somebody's face is worse than no
+// buttons. The game agrees: its own prompt in that screen is "Exit" and nothing more.
+//
 // The overlay thins out when the weapon is away, which is most of the time spent exploring;
 // that is driven by the Weapon button, which the overlay owns. Menu mode is driven by the
 // game itself: fnv_menu_depth() reads Skyrim's own count of menus holding input, so the
@@ -34,6 +39,7 @@ enum {
     FNVModeMenu     = 4,   // a menu is open over a loaded game
     FNVModeFrontend = 8,   // intro videos, main menu, the load that follows: no world yet
     FNVModeJournal  = 16,  // that menu is the journal, the only one with LT/RT tabs
+    FNVModeDialogue = 32,  // talking to somebody: no menu is open, but nothing else works
     FNVModePlay     = FNVModeSheathed | FNVModeDrawn,   // any time a menu is not up
     FNVModeInGame   = FNVModePlay | FNVModeMenu,        // a world is loaded, menu or not
     FNVModeAlways   = FNVModeInGame | FNVModeFrontend,
@@ -65,7 +71,7 @@ static const FNVControl kFNVControls[] = {
     // selection and this takes it, and during the intro videos it skips them. Journal and the
     // tab arrows have nothing to act on before a world is loaded, so those two are the only
     // things hidden there.
-    { "primary", "Interact", FNVControlPrimary,      0,      58, 190, 150, 1, FNVModeAlways },
+    { "primary", "Interact", FNVControlPrimary,      0,      58, 190, 150, 1, FNVModeAlways | FNVModeDialogue },
 
     // --- left hand, always out ------------------------------------------------------------------
     // LT is not "block": it is whatever is in the left hand. A shield or a two-hander blocks,
@@ -106,6 +112,6 @@ static const FNVControl kFNVControls[] = {
     // a menu, and the way back out of the main menu's own sub-screens -- Load, Credits, the
     // quit confirmation -- so it has to be there in the frontend too, reading "Back".
     { "journal", "Journal",  FNVControlButton, 0x0010,       30, 180, 650, 0, FNVModeInGame },
-    { "stats",   "Menu",     FNVControlButton, 0x2000,       30, 268, 650, 0, FNVModeAlways },
+    { "stats",   "Menu",     FNVControlButton, 0x2000,       30, 268, 650, 0, FNVModeAlways | FNVModeDialogue },
 };
 #define kFNVControlCount (sizeof(kFNVControls) / sizeof(kFNVControls[0]))

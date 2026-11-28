@@ -34,3 +34,6 @@ int fnv_weapon_drawn(void);
 int fnv_journal_open(void);
 // 1 once a save is loaded, 0 on the main menu, -1 if unknown.
 int fnv_world_loaded(void);
+// 1 while a conversation is on screen, -1 if unknown. Also 1 on the main menu, so ask it only
+// with a world loaded and no menu holding input.
+int fnv_dialogue_open(void);

@@ -147,7 +147,8 @@ static const CGFloat kLookDeadZone = 7.0;
         if (c->kind == FNVControlPrimary)
             v.caption.text = _gameMode ? @"Accept" : (_weaponDrawn ? @"Attack" : @"Interact");
         else if (c->mask == 0x2000 && c->kind == FNVControlButton)
-            v.caption.text = _gameMode ? @"Back" : @"Menu";
+            v.caption.text = (_gameMode & FNVModeDialogue) ? @"Exit"
+                           : _gameMode ? @"Back" : @"Menu";
         else if (c->mask == 0x4000 && c->kind == FNVControlButton)
             v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";
         else if (c->kind == FNVControlTriggerLeft && c->fx == 0)
@@ -400,6 +401,9 @@ static const CGFloat kLookDeadZone = 7.0;
         // The journal is a menu and also itself: controls that belong to any menu match
         // FNVModeMenu, the tab arrows match only FNVModeJournal.
         if (mode == FNVModeMenu && fnv_journal_open() == 1) mode |= FNVModeJournal;
+        // A conversation holds no menu, so the count above reads it as play. It is its own
+        // state: Accept picks a reply, Back ends it, and nothing else does anything.
+        if (mode == 0 && fnv_dialogue_open() == 1) mode = FNVModeDialogue;
 
         // The overlay reads these from the UI thread while the game writes them from its own,
         // so it samples at a different point in the frame than the game finishes at. The
@@ -414,6 +418,7 @@ static const CGFloat kLookDeadZone = 7.0;
             _gameMode = mode;
             fprintf(stderr, "[overlay] %s (menu depth %d, world %d)\n",
                     mode == FNVModeFrontend ? "frontend layout"
+                    : (mode & FNVModeDialogue) ? "dialogue layout"
                     : (mode & FNVModeJournal) ? "journal layout"
                     : mode ? "menu layout" : "gameplay layout", depth, world);
             // A menu takes the stick for navigation, so drop any camera deflection and let go
@@ -481,7 +486,9 @@ static int FNVDikForChar(unichar c, int *shift) {
     if (!_moveTouch && self.movementChanged) self.movementChanged(x, y);
 }
 - (void)setKeyLookX:(float)x y:(float)y { _keyLook = CGVectorMake(x, y); }
-- (BOOL)isMenuOpen { return _gameMode != 0; }
+// A conversation is not a menu to the one thing that asks: the Settings button rides on this,
+// and the point of the dialogue set is that those two buttons are the only ones on screen.
+- (BOOL)isMenuOpen { return _gameMode != 0 && !(_gameMode & FNVModeDialogue); }
 
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)hasText { return YES; }

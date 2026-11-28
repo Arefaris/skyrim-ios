@@ -1,0 +1,28 @@
+# Every state the overlay cares about, in one run, so a candidate flag can be told apart from
+# "some menu is open". The conversation comes FIRST: Alvor has a schedule and walks out of the
+# crosshair within a few hundred frames of the load, so anything that needs him has to happen
+# while he is still standing there.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+1900 dump
+1950 pad 4096 down
+1956 pad 4096 up
+2100 dump
+2250 pad 8192 down
+2256 pad 8192 up
+2400 dump
+2500 pad 16384 down
+2508 pad 16384 up
+2700 dump
+2800 pad 16384 down
+2808 pad 16384 up
+2950 pad 16 down
+2958 pad 16 up
+3150 dump
+3250 pad 16 down
+3258 pad 16 up
+3400 dump
+3450 quit

@@ -41,6 +41,8 @@ static void guest_data_dump(int tag) {
 
 extern void fnv_pad_button(uint16_t mask, int down);
 extern void fnv_pad_trigger(int right, int down);
+extern void fnv_pad_look(float x, float y);
+extern void fnv_move(float right, float forward);
 
 static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t keys[256];
@@ -175,7 +177,12 @@ int input_pop_event(int dev, uint32_t *ofs, uint32_t *data, int peek_index) {
 //   <frame> key <dik> down|up          e.g. 300 key 28 down   (28 = Enter)
 //   <frame> tap <dik>                  press now, release 3 frames later
 //   <frame> hold <dik> <frames>        press now, release after <frames>
-//   <frame> mouse <dx> <dy>            relative motion
+//   <frame> mouse <dx> <dy>            relative motion -- NOT the camera: Skyrim ignores the
+//                                      mouse entirely while bGamepadEnable is set, which it is
+//                                      here. Use look.
+//   <frame> look <x> <y>               right stick, as a percentage of full deflection
+//                                      (-100..100); it stays deflected until set back to 0 0
+//   <frame> move <right> <forward>     left stick, same units
 //   <frame> button <n> down|up
 //   <frame> click <n>
 //   <frame> quit
@@ -305,6 +312,34 @@ int fnv_weapon_drawn(void) {
     return v <= 1u ? (int)(v == 0) : -1;
 }
 
+// A conversation is not a menu. The dialogue screen leaves the menu counter at 0 -- the game
+// keeps running behind it, the player can still turn -- so the overlay saw plain gameplay and
+// showed the full set of buttons, none of which do anything while an NPC is talking.
+//
+// This byte sits 16 bytes past the menu counter and is 1 for the length of a conversation.
+// Found by dumping .data in gameplay, twice during a conversation and again after backing out
+// of it, and keeping the bytes that were equal in the two conversation dumps, equal in the two
+// gameplay dumps, and different between them: 188 bytes survived that, and this is the one
+// next to the menu state the rest of this file already reads. Confirmed live against every
+// state the overlay has: 0 in play, 0 with the journal open, 1 for the whole conversation and
+// back to 0 on the frame it ends.
+//
+// It is also 1 on the main menu, so it means something broader than "talking" -- the overlay
+// only consults it once a world is loaded and no menu is holding input, where the two cases
+// cannot be confused.
+#define FNV_DIALOGUE_FLAG_DEFAULT 0x01b3e438u
+
+int fnv_dialogue_open(void) {
+    static uint32_t addr = 0;
+    if (!addr) {
+        const char *e = getenv("FNV_DIALOGUE_FLAG");
+        addr = e && *e ? (uint32_t)strtoul(e, NULL, 0) : FNV_DIALOGUE_FLAG_DEFAULT;
+    }
+    if (!MEM || !addr) return -1;
+    uint8_t v = MEM[host_image_base + (addr - 0x400000u)];
+    return v <= 1u ? (int)v : -1;
+}
+
 int fnv_world_loaded(void) {
     static uint32_t addr = 0;
     if (!addr) {
@@ -362,8 +397,16 @@ static void menu_probe_tick(uint64_t frame) {
     }
 }
 
+// A touch look is re-sent every frame by the view that owns the finger, so the pad drops a
+// deflection that has gone quiet for 150 ms rather than leaving the camera spinning after a
+// lost touch. A script sets a stick and then does nothing for a hundred frames, so the script
+// does that re-sending itself: a look stays until the script sets it back to 0 0.
+static int script_look_x, script_look_y;
+
 void input_script_tick(uint64_t frame) {
     load_script();
+    if (script_look_x || script_look_y)
+        fnv_pad_look((float)script_look_x / 100.0f, (float)script_look_y / 100.0f);
     menu_probe_tick(frame);
     // FNV_QUIT_AFTER=<seconds>: clean exit (atexit handlers run, so a recording is finalized)
     static double quit_after = -1; static struct timespec t0;
@@ -414,6 +457,10 @@ void input_script_tick(uint64_t frame) {
         // had no way to press LT or RT at all -- which left the two most-used controls in the
         // game untestable. "trig 0 down" is the left one, "trig 1 down" the right.
         else if (!strcmp(s->cmd, "trig")) fnv_pad_trigger(s->a, s->b);
+        // The sticks. Without these a script could press every button in the game and still
+        // not turn around, which is most of what reaching anything requires.
+        else if (!strcmp(s->cmd, "look")) { script_look_x = s->a; script_look_y = s->b; }
+        else if (!strcmp(s->cmd, "move")) fnv_move((float)s->a / 100.0f, (float)s->b / 100.0f);
         else if (!strcmp(s->cmd, "quit")) { fprintf(stderr, "[input] script quit at frame %llu\n", (unsigned long long)frame); exit(0); }
     }
 }

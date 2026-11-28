@@ -43,6 +43,13 @@
 // back on the glyph; until they do, it tracks the picture rather than the safe area, so it
 // stays on the icon through a resize or a change of render scale.
 //
+// Underneath the player's changes there may be a DEVICE PROFILE: a layout arranged by hand
+// for this model of iPad and compiled in (FNVLayoutProfiles.h). It is a default, not a stored
+// change -- the player's own entry wins field by field, Reset lands on the profile rather than
+// on the table, and what gets written here is the difference from the profile, so dragging a
+// button back onto the profile's mark stops overriding it. On a device with no profile nothing
+// about this changes: the table is the default, as before.
+//
 // Controls that appear in the frontend ("essential") cannot be hidden: Accept and Back are
 // the only way through the intro videos and out of the main menu's sub-screens, and a player
 // who hides them has no way to get them back without a controller.
@@ -115,4 +122,12 @@ FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSp
 // changes the position sixty times a second does not serialise a dictionary sixty times a
 // second. -flush writes now; the editor calls it on Done and the app calls it when it resigns.
 - (void)flush;
+
+// The name of the built-in layout this device matched, or nil. Shown in Settings so the
+// player knows whether what they are looking at was arranged for their iPad or is the table.
+@property (nonatomic, readonly) NSString *profileName;
+
+// The visible layout -- profile and player merged -- in the shape FNVLayoutProfiles.m wants,
+// so an arrangement can be sent in and become the default for that model.
+- (NSDictionary *)exportedLayout;
 @end

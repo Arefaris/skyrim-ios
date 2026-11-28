@@ -4,6 +4,7 @@
 // speaks CGRect/UIKit types, but it opens no window.
 #import <UIKit/UIKit.h>
 #import "FNVLayoutStore.h"
+#import "FNVLayoutProfiles.h"
 #import "FNVSettings.h"
 #include "FNVDisplay.h"
 #include <math.h>
@@ -210,6 +211,16 @@ static void TestSetMembership(void) {
     CHECK(FNVControlInSet(Find("shout"), FNVLayoutSetPlay), "shout is a gameplay control");
     CHECK(FNVControlInSet(Find("tabl"), FNVLayoutSetMenu) && !FNVControlInSet(Find("tabl"), FNVLayoutSetPlay), "tabl");
     CHECK(FNVControlInSet(Find("primary"), FNVLayoutSetPlay) && FNVControlInSet(Find("primary"), FNVLayoutSetMenu), "primary");
+
+    // A conversation is two buttons: pick a reply, end it. Every other control has to be out
+    // of that set, which is the whole point of giving it one.
+    CHECK(FNVLayoutSetForMode(FNVModeDialogue) == FNVLayoutSetMenu, "dialogue is placed from the menu layout");
+    for (NSUInteger i = 0; i < kFNVControlCount; i++) {
+        const FNVControl *c = &kFNVControls[i];
+        BOOL want = !strcmp(c->id, "primary") || !strcmp(c->id, "stats");
+        CHECK(((c->modes & FNVModeDialogue) != 0) == want, "%s in a conversation", c->id);
+        if (want) CHECK(FNVControlInSet(c, FNVLayoutSetMenu), "%s not in the menu layout", c->id);
+    }
 }
 
 static void TestResetAndPersistence(void) {
@@ -286,6 +297,80 @@ static void TestMigrationFromV1(void) {
     CHECK([[ud objectForKey:kV2][@"stats"][@"menu"][@"x"] doubleValue] == 0.4, "v2 not written");
     [ud removeObjectForKey:kV2];
     [st resetAll];
+}
+
+// A device profile is a layout compiled in for one model of iPad: the default underneath the
+// player's own changes, not a set of changes itself. What has to hold is that it is a floor
+// the player can always get out from under, in both directions -- including showing a button
+// the profile hides, which needs a stored "no" rather than an absent key.
+static void TestDeviceProfile(void) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    [ud removeObjectForKey:kV2];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ios_layout_test_profile.json"];
+    NSDictionary *profile = @{
+        @"models": @[@"iPadTest1,1"], @"name": @"test iPad",
+        @"layout": @{ @"jump":    @{ @"play": @{ @"x": @0.15, @"y": @0.35, @"size": @1.4 } },
+                      @"journal": @{ @"play": @{ @"hide": @YES } },
+                      @"stats":   @{ @"menu": @{ @"x": @0.2,  @"y": @0.9 } } } };
+    [[NSJSONSerialization dataWithJSONObject:profile options:0 error:NULL] writeToFile:path atomically:YES];
+    setenv("FNV_LAYOUT_PROFILE", path.UTF8String, 1);
+
+    const FNVControl *jump = Find("jump"), *journal = Find("journal"), *stats = Find("stats");
+    FNVLayoutStore *st = [FNVLayoutStore new];
+    CHECK([st.profileName isEqualToString:@"test iPad"], "profile name: %s", st.profileName.UTF8String);
+
+    // Untouched controls follow it, in the layout it names and no other.
+    FNVControlOverride o = [st overrideForControl:jump inSet:FNVLayoutSetPlay];
+    CHECK(o.hasPosition && NEAR(o.fx, 0.15) && NEAR(o.fy, 0.35) && NEAR(o.size, 1.4), "profile not applied");
+    CHECK(![st isModifiedControl:jump inSet:FNVLayoutSetPlay], "profile counted as a player change");
+    CHECK([st overrideForControl:stats inSet:FNVLayoutSetMenu].hasPosition &&
+          ![st overrideForControl:stats inSet:FNVLayoutSetPlay].hasPosition, "profile leaked across layouts");
+    CHECK([st overrideForControl:journal inSet:FNVLayoutSetPlay].hidden, "profile hide not applied");
+
+    // The player wins, field by field: a size change leaves the profile's position in place.
+    o.size = 0.8;
+    [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay];
+    FNVControlOverride r = [st overrideForControl:jump inSet:FNVLayoutSetPlay];
+    CHECK(NEAR(r.size, 0.8) && NEAR(r.fx, 0.15), "player size lost the profile position");
+    CHECK([st isModifiedControl:jump inSet:FNVLayoutSetPlay], "player change not recorded");
+
+    // Reset is back to the profile, not back to the table.
+    [st resetControl:jump inSet:FNVLayoutSetPlay];
+    r = [st overrideForControl:jump inSet:FNVLayoutSetPlay];
+    CHECK(NEAR(r.size, 1.4) && NEAR(r.fx, 0.15), "reset went past the profile");
+
+    // Putting a control back exactly where the profile has it stops overriding it.
+    o = [st overrideForControl:jump inSet:FNVLayoutSetPlay];
+    o.fx = 0.6; [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay];
+    CHECK([st isModifiedControl:jump inSet:FNVLayoutSetPlay], "move not recorded");
+    o.fx = 0.15; [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay];
+    CHECK(![st isModifiedControl:jump inSet:FNVLayoutSetPlay], "a move onto the profile stayed an override");
+
+    // Showing what the profile hides: an absent flag would mean "no opinion" and lose.
+    FNVControlOverride j = [st overrideForControl:journal inSet:FNVLayoutSetPlay];
+    j.hidden = NO;
+    [st setOverride:j forControl:journal inSet:FNVLayoutSetPlay];
+    CHECK(![st overrideForControl:journal inSet:FNVLayoutSetPlay].hidden, "profile overruled the player");
+    CHECK([st isModifiedControl:journal inSet:FNVLayoutSetPlay], "showing it was not recorded");
+    [st resetControl:journal inSet:FNVLayoutSetPlay];
+    CHECK([st overrideForControl:journal inSet:FNVLayoutSetPlay].hidden, "reset lost the profile hide");
+
+    // The export is what the player sees, profile and changes together, in the profile's shape.
+    o.size = 0.9; [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay];
+    NSDictionary *out = [st exportedLayout][@"layout"];
+    CHECK(NEAR([out[@"jump"][@"play"][@"x"] doubleValue], 0.15) &&
+          NEAR([out[@"jump"][@"play"][@"size"] doubleValue], 0.9), "export is not the merged layout");
+    CHECK([out[@"journal"][@"play"][@"hide"] boolValue], "export lost a profile hide");
+    CHECK(out[@"stats"][@"play"] == nil && out[@"stats"][@"menu"] != nil, "export invented a layout");
+
+    // Without the profile the same defaults are the table's again.
+    unsetenv("FNV_LAYOUT_PROFILE");
+    [ud removeObjectForKey:kV2];
+    FNVLayoutStore *plain = [FNVLayoutStore new];
+    CHECK(plain.profileName == nil && ![plain overrideForControl:jump inSet:FNVLayoutSetPlay].hasPosition,
+          "profile outlived the environment");
+    [NSFileManager.defaultManager removeItemAtPath:path error:NULL];
+    [FNVLayoutStore.shared resetAll];
 }
 
 static void TestRenderSizeMatchesDisplay(void) {
@@ -402,6 +487,7 @@ int main(void) {
         TestHiddenPerSet();
         TestResetAndPersistence();
         TestMigrationFromV1();
+        TestDeviceProfile();
         TestRenderSizeMatchesDisplay();
         TestSettingsAndIni();
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:domain];
