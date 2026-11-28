@@ -102,7 +102,24 @@ before it ships.
 The iPad (A16) profile ships, read off the device it was arranged on (`iPad15,7`, and
 `iPad15,8` for the cellular half of the same machine).
 
-## 5. What is in the left hand
+## 5. Layout editor: two more from the phone
+
+Reported from the iPhone, where the screen is small enough that both actually bite. Next after
+the performance work.
+
+**The movement stick cannot be moved.** Every button is editable and the stick is not, because
+it is a zone rather than a control: it has no entry in the table, and the editor has no handle
+to grab. On a phone held in two hands the zone wants to sit lower and further in than it does.
+It needs an entry of its own -- position, size, and the same per-layout storage as the rest --
+and a visible handle while the editor is open.
+
+**The editor's own bar hides the buttons under it.** Gameplay / Menus, Reset to Defaults and
+Done sit across the top, and on a phone they cover the controls arranged up there: a button
+beneath the bar cannot be grabbed to be dragged out from under it. The bar has to get out of
+the way on a small screen -- float it over a corner, let it be dragged, or hide it while a drag
+is in progress; whichever, no control may be unreachable because of it.
+
+## 6. What is in the left hand
 
 The LT button should say what it will do, because LT is not "block" -- it is the left hand.
 
@@ -118,7 +135,7 @@ This is the deepest of the three: it needs the equipped form in the left hand an
 a flag. Equipping different things from a script is awkward, so the console (`player.equipitem`)
 is likely the way to drive the capture.
 
-## 6. Icons instead of text
+## 7. Icons instead of text
 
 Every control is a circle with a word in it. They should become icons -- a round shield for
 block, a sword for attack, and so on. Text first, while the layout is still moving; icons once

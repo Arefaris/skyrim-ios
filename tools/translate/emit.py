@@ -36,6 +36,58 @@ def top_delta(mnemonic):
     return 0
 
 
+# Imports the translator can emit as a native atomic instead of a call into the host.
+# name -> (rt.h op, argument count); the count is the stdcall cleanup the callee would have done.
+IL_IMPORTS = {"InterlockedIncrement": ("RT_IL_INC", 1), "InterlockedDecrement": ("RT_IL_DEC", 1),
+              "InterlockedExchange": ("RT_IL_XCHG", 2), "InterlockedExchangeAdd": ("RT_IL_XADD", 2),
+              "InterlockedCompareExchange": ("RT_IL_CMPXCHG", 3)}
+
+
+def pe_imports(path):
+    """IAT slot virtual address -> (dll, name), read from the PE import directory.
+
+    The host reads the same directory at load time (host.c bind_imports) to point each slot at its
+    thunk; the two readings must agree, and the host checks that they do for every slot we inline.
+    """
+    import struct
+    d = open(path, "rb").read()
+    pe = struct.unpack_from("<I", d, 0x3c)[0]
+    if d[pe:pe + 4] != b"PE\0\0":
+        raise SystemExit(f"{path}: not a PE image")
+    nsec, = struct.unpack_from("<H", d, pe + 6)
+    opt_size, = struct.unpack_from("<H", d, pe + 20)
+    base, = struct.unpack_from("<I", d, pe + 24 + 28)
+    imp_rva, _ = struct.unpack_from("<II", d, pe + 24 + 96 + 8)
+    secs = []
+    for i in range(nsec):
+        o = pe + 24 + opt_size + 40 * i
+        vsize, vaddr, rsize, raddr = struct.unpack_from("<IIII", d, o + 8)
+        secs.append((vaddr, max(vsize, rsize), raddr))
+    def off(rva):
+        for vaddr, size, raddr in secs:
+            if vaddr <= rva < vaddr + size:
+                return raddr + (rva - vaddr)
+        raise SystemExit(f"{path}: RVA {rva:#x} is in no section")
+    def cstr(o):
+        return d[o:d.index(b"\0", o)].decode("latin-1")
+    out, desc = {}, off(imp_rva)
+    while True:
+        ilt_rva, _, _, name_rva, iat_rva = struct.unpack_from("<IIIII", d, desc)
+        if name_rva == 0:
+            break
+        dll = cstr(off(name_rva))
+        ilt = off(ilt_rva or iat_rva)
+        k = 0
+        while True:
+            e, = struct.unpack_from("<I", d, ilt + 4 * k)
+            if e == 0:
+                break
+            out[base + iat_rva + 4 * k] = (dll, f"#{e & 0xFFFF}" if e & 0x80000000 else cstr(off(e) + 2))
+            k += 1
+        desc += 20
+    return out
+
+
 class Unsupported(Exception):
     pass
 
@@ -78,6 +130,8 @@ class FnEmitter:
     extras = {}         # function entry -> [secondary entry addresses] (FixEntries.java)
     jump_targets = set()  # addresses entered by a jump from another function (pass 1)
     userops = []        # CALLOTHER index -> name (from <in>.userops.json)
+    il_slots = {}       # IAT slot -> (op, nargs, import name): calls emitted as a native atomic
+    il_used, il_calls = {}, 0   # the slots actually inlined, and how many call sites
 
     def __init__(self, fn):
         self.fn = fn
@@ -90,6 +144,7 @@ class FnEmitter:
         ins0 = sorted(fn["insns"], key=lambda i: i["a"])[:3]
         self.frame_ebp = len(ins0) >= 2 and ins0[0]["m"] == "PUSH EBP" and ins0[1]["m"] == "MOV EBP,ESP"
         self.stack_u = set()
+        self.il = None                           # inlined interlocked call at the current instruction
         # MMX (8-byte views of the x87 registers) would alias the double representation
         self.no_st = any(v and v[0] == "register" and 4352 <= v[1] < 4480 and v[2] != 10
                          for i in fn["insns"] for o in i["ops"] for v in ([o[1]] if o[1] else []) + o[2])
@@ -284,6 +339,8 @@ class FnEmitter:
             return f"FP({e},{n})" if n > 8 else f"FPV({e},{n})"
 
         if opc == "COPY":
+            if self.il and out and tuple(out) == self.il[3]:
+                return ""     # the call target: read only on emit_il's cold path, if at all
             return self.wr(out, self.rdU(ins[0]) if n > 8 else self.rd(ins[0]))
         if opc == "LOAD":
             addr = self.rd(ins[1]) if ins[1][2] <= 8 else self.rdU(ins[1])
@@ -399,6 +456,8 @@ class FnEmitter:
             return (f"X87CHK(0x{hx(a)}u,2);{{X87_PRE;{self.flag_store(self.consumers.get(t, 0))}{self.save()}{self.call_raw(t)}{self.load_stmt()}X87_POST;}}"
                     f"{self.flag_load(self.reload.get((self.fn['entry'], a), 0))}")
         if opc == "CALLIND":
+            if self.il:
+                return self.emit_il(a)
             return (f"{{uint32_t _t=(uint32_t){self.rd(ins[0])};X87_PRE;{self.save()}rt_call(c,_t);{self.load_stmt()}X87_POST;"
                     f"{self.flag_load(self.reload.get((self.fn['entry'], a), 0))}}}")
         if opc == "CALLOTHER":
@@ -511,6 +570,50 @@ class FnEmitter:
             raise Unsupported(f"callother {name}")
         return self.wr(out, e)
 
+    # ---- interlocked imports -------------------------------------------------------------------
+    def detect_il(self, insn):
+        """`CALL dword ptr [IAT slot]` for one of IL_IMPORTS: (slot, op, nargs, target varnode).
+
+        `CALL dword ptr [addr]` is one instruction whose P-code reads the slot out of the `ram`
+        space and calls the result, so the slot is known here without any dataflow analysis. The
+        other form the game uses -- a register loaded with the slot once and called repeatedly in
+        a loop -- is not matched and keeps going through the host.
+        """
+        ops = insn["ops"]
+        if not self.il_slots or not ops or ops[-1][0] != "CALLIND":
+            return None
+        tgt = tuple(ops[-1][2][0])
+        for opc, out, ins in ops:
+            if not out or tuple(out) != tgt or out[2] != 4:
+                continue
+            # how Ghidra models `CALL dword ptr [addr]`: a COPY out of the `ram` space
+            site = self.il_slots.get(ins[0][1]) if opc == "COPY" and ins[0][0] == "ram" else None
+            slot = ins[0][1] if site else None
+            return (slot, site[0], site[1], tgt) if site else None
+        return None
+
+    def emit_il(self, a):
+        """The atomic, in place of the call: args off the guest stack, EAX set, stdcall cleanup.
+
+        No SAVE_REGS/LOAD_REGS: nothing here can observe the register file, which is the whole
+        point. Flags are left alone for the same reason -- the import clobbers them on Windows,
+        so code that read them afterwards would already be broken, and ours keeps them intact.
+        """
+        slot, op, nargs, _ = self.il
+        esp, eax = ("register", 16, 4), ("register", 0, 4)
+        def arg(k):
+            return f"((uint32_t)LDV(GM((V)({self.rd(esp)}+{4 * (k + 1)})),4))"
+        p, v, cmp = arg(0), arg(1) if nargs > 1 else "0u", arg(2) if nargs > 2 else "0u"
+        fast = (f"uint32_t _p={p};if(__builtin_expect(!(_p&3),1)){{"
+                + self.wr(eax, f"rt_il({op},_p,{v},{cmp})")
+                + self.wr(esp, f"{self.rd(esp)}+{4 + 4 * nargs}") + "}")
+        slow = ("else{X87_PRE;" + self.save() + f"rt_call(c,(uint32_t)LDM(0x{hx(slot)}u,4));"
+                + self.load_stmt() + "X87_POST;"
+                + self.flag_load(self.reload.get((self.fn["entry"], a), 0)) + "}")
+        FnEmitter.il_used[slot] = op
+        FnEmitter.il_calls += 1
+        return "{" + fast + slow + "}"
+
     def plabel(self, a, k, nops):
         self.ptargets.add(k)
         return f"P_{hx(a)}_{k}"
@@ -531,6 +634,7 @@ class FnEmitter:
         for k, insn in enumerate(insns):
             a = insn["a"]
             self.ptargets = set()
+            self.il = self.detect_il(insn)
             mn = insn["m"].split()[0].upper()
             if mn == "CPUID":
                 self.gw.update(["eax", "ebx", "ecx", "edx"]); self.gr.add("eax")
@@ -704,10 +808,18 @@ def main():
     ap.add_argument("outdir")
     ap.add_argument("--per-tu", type=int, default=400)
     ap.add_argument("--extra", help="extra_entries.json from FixEntries.java")
+    ap.add_argument("--exe", help="the translated PE: lets the interlocked imports be emitted as "
+                                  "native atomics instead of host calls")
     ap.add_argument("--x87-abi", action="store_true", help="carry only ST0/ST1 across calls (experimental, slower)")
     args = ap.parse_args()
     global X87_ABI
     X87_ABI = args.x87_abi
+    if args.exe:
+        # only KERNEL32's: another DLL exporting one of these names would be another function
+        FnEmitter.il_slots = {va: (IL_IMPORTS[name][0], IL_IMPORTS[name][1], name)
+                              for va, (dll, name) in pe_imports(args.exe).items()
+                              if name in IL_IMPORTS and dll.lower().startswith("kernel32")}
+        print(f"interlocked imports: {len(FnEmitter.il_slots)} IAT slot(s) to inline", file=sys.stderr)
     os.makedirs(args.outdir, exist_ok=True)
 
     up = args.inp + ".userops.json"
@@ -812,11 +924,19 @@ def main():
                      '#include "rt.h"\n' + "".join(f"void {name}(CPU *);\n" for _, name in ok)
                      + "const uint32_t rt_fn_addr[] = {" + ",".join(f"0x{hx(e)}u" for e, _ in ok) + "};\n"
                      + "const GuestFn rt_fn_ptr[] = {" + ",".join(n for _, n in ok) + "};\n"
-                     + f"const int rt_fn_count = {len(ok)};\n")
+                     + f"const int rt_fn_count = {len(ok)};\n"
+                     + "const RtILSite rt_il_sites[] = {"
+                     + ",".join(f'{{0x{hx(slot)}u,{op},"{FnEmitter.il_slots[slot][2]}"}}'
+                                for slot, op in sorted(FnEmitter.il_used.items())) + "};\n"
+                     + f"const int rt_il_site_count = {len(FnEmitter.il_used)};\n")
     with open(os.path.join(args.outdir, "emit_report.json"), "w") as f:
         json.dump({"emitted": len(ok), "skipped": len(skipped), "reasons": why.most_common(),
+                   "inlined_atomics": FnEmitter.il_calls,
+                   "inlined_atomic_slots": {hx(k): FnEmitter.il_slots[k][2] for k in sorted(FnEmitter.il_used)},
                    "skipped_fns": skipped}, f, indent=1)
     print(f"emitted {len(ok)}, skipped {len(skipped)}: {why.most_common(8)}", file=sys.stderr)
+    print(f"inlined {FnEmitter.il_calls} interlocked call site(s) over "
+          f"{len(FnEmitter.il_used)} import(s)", file=sys.stderr)
 
 
 if __name__ == "__main__":

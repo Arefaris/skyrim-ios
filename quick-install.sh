@@ -768,7 +768,7 @@ else
 
 		run_task "Emitting C translation units" \
 			python3 "$SCRIPT_DIR/tools/translate/emit.py" "$JSONL" "$GEN_DIR" \
-			--extra "$SYM_DIR/extra_entries.json"
+			--extra "$SYM_DIR/extra_entries.json" --exe "$EXE_PATH"
 	else
 		if [ -z "${GHIDRA_HEADLESS_MAXMEM:-}" ]; then
 			MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
@@ -828,7 +828,7 @@ PY
 
 		run_task "Emitting C translation units" \
 			python3 "$SCRIPT_DIR/tools/translate/emit.py" "$JSONL" "$GEN_DIR" \
-			--extra "$PASS_OUT/merged-extra-entries.json"
+			--extra "$PASS_OUT/merged-extra-entries.json" --exe "$EXE_PATH"
 	fi
 
 	if [ "$KEEP_GHIDRA" = no ]; then

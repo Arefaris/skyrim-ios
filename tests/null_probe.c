@@ -6,6 +6,15 @@
 
 static int clears;
 
+// The input-script driver in input.c presses the touch overlay's virtual pad and reads the game's
+// own state out of the loaded image. This fixture is the input and display layer on its own, with
+// no overlay and no game, so those are stubbed here instead of linking the app and the host in.
+uint32_t host_image_base;
+void fnv_move(float right, float forward) { (void)right; (void)forward; }
+void fnv_pad_button(uint16_t mask, int down) { (void)mask; (void)down; }
+void fnv_pad_trigger(int right, int down) { (void)right; (void)down; }
+void fnv_pad_look(float x, float y) { (void)x; (void)y; }
+
 void d3d_backend_clear(D3DState *s, uint32_t n, uint32_t rects, uint32_t flags, uint32_t color, float z, uint32_t stencil) {
     (void)n; (void)rects; (void)z; (void)stencil;
     assert(s->width == 960 && s->height == 540 && flags == 1);

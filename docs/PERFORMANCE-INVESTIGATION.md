@@ -37,3 +37,53 @@ all bounded state probes, trap reporting, graphics and user settings. Only the
 per-function `RT_ENTER` ring writes are omitted. The IPA records the selected
 mode in `FNVGuestCallTraceEnabled`. This is a candidate until a matched phone
 comparison measures its effect; the thermal state must be considered separately.
+
+## What the hitches are made of (28 November 2026)
+
+Measured on the Catalyst build, A18 Pro, render scale 65%, the same scripted run each time
+(`probe2.script`: boot, load a save, walk, open menus), `FNV_SLOW_FRAME_MS=50`. Seven runs,
+before and after the change interleaved so a thermal trend cannot be mistaken for an effect.
+
+### Native atomics instead of import calls
+
+The translator now emits the ARM64 atomic for the five interlocked imports where the game calls
+them through the IAT directly (`rt.h` `rt_il`, `emit.py` `emit_il`, 11,011 call sites).
+
+| | host import calls in slow frames | hitch total | worst frame | main cpu |
+|---|---|---|---|---|
+| before | 18.7 / 23.8 / 25.8 M | 3.0-4.6 s | 626-1887 ms | 9.7-10.4 ms |
+| after | 10.9 / 11.0 / 12.4 / 14.5 M | 2.7-3.9 s | 545-665 ms | 9.6-11.1 ms |
+
+Host boundaries roughly halved; frame time unchanged within a spread the harness cannot resolve.
+The reasoning that predicted otherwise was wrong in one specific way: the per-import counter is
+summed across threads, so a frame reporting 7.25 million interlocked calls in 75 ms of wall time
+is not a critical path -- it is several worker threads spinning on a lock at around 10 ns a call.
+The remaining half comes from the other call form, `mov ebx,[slot]` once and `call ebx` in a loop
+(about 1,500 sites), which needs dataflow across blocks to recognise and was left alone.
+
+### Shader prewarm is not the cause, and is worth keeping
+
+The largest hitch in the first runs (1.76 s) landed in a window with `compile_ms_total=1030`, so
+the background prewarm looked like the culprit: four threads translating and compiling shaders at
+`QOS_CLASS_UTILITY` while the game loads a cell. `FNV_NO_PREWARM=1` falsified it. With prewarm
+off there were **more** hitches, not fewer (57 and 31 slow frames against 25 and 25), because the
+compiles move into the frames that need the pipelines. The 1.76 s frame was a cold Metal shader
+cache after a fresh build: by the third run compile time in that window was 55 ms and the frame
+was 665 ms. A new build, or a new install on the device, pays this once.
+
+### What is left: pages, not calls
+
+Every warm hitch is memory being touched for the first time.
+
+| frame | duration | imports | page faults | footprint |
+|---|---|---|---|---|
+| 1 (boot) | 300-370 ms | 3-8 M | +66,000 (895 MiB of new pages) | 1143 MiB |
+| 1476 (save loads) | 490-630 ms | 1,200 | +4,300-25,000 | 1830 MiB (+198) |
+| 1659 | 416 ms | 106,000 | +75,219 (1150 MiB of new pages) | 2418 MiB (+568) |
+| 1667 | 494 ms | 537,000 | +7,748 | 2295 MiB (+136) |
+
+75,219 faults in one 416 ms frame, at a few microseconds each for the zero-fill and the VM work,
+is a large part of that frame on its own, and the footprint climbs to ~2.5 GB over the run. The
+next thing to try is therefore the guest allocator rather than the import boundary: fault the
+pages in ahead of the guest's first touch, in larger chunks, off the frame's thread -- and find
+out why 2.5 GB is needed for a 1830x1144 picture of Skyrim LE at all.

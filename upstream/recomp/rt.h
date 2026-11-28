@@ -239,6 +239,35 @@ static inline void STM(uint32_t a, V v, int n) {
 }
 #endif
 #endif
+// ---- interlocked imports, inlined by the translator -------------------------------------------
+// InterlockedIncrement and its four relatives are a single instruction on x86. Reached through the
+// import thunk they are a host call instead, and the game makes millions of them: 7.25 million in
+// one measured frame. emit.py recognises `CALL dword ptr [IAT slot]` for these five imports and
+// emits the atomic itself plus the stack cleanup the stdcall callee would have done, so no host
+// boundary is crossed at all -- 11,011 call sites in TESV.exe, about half the calls actually made.
+// ARM64 has no unaligned atomic, so a misaligned guest address takes the import call instead --
+// the host shim has always handled that case under a mutex.
+//
+// What this did NOT do is shorten a frame, and the reason is worth keeping. The per-import counter
+// is global across threads, so "7.25 million calls in a 75 ms frame" is not 7.25 million calls on
+// the frame's critical path -- it is the game's worker threads spinning on a lock, concurrently,
+// at some 10 ns a call. Halving them halves CPU burned off to the side. Seven interleaved runs
+// before and after put the hitch totals on top of each other (docs/PERFORMANCE-INVESTIGATION.md).
+enum { RT_IL_INC = 1, RT_IL_DEC, RT_IL_XCHG, RT_IL_XADD, RT_IL_CMPXCHG };
+// One row per inlined slot, written into table.c: the host checks at startup that its own reading
+// of the import table agrees with the translator's (host.c, verify_il_sites).
+typedef struct { uint32_t slot; int op; const char *name; } RtILSite;
+static inline uint32_t rt_il(int op, uint32_t a, uint32_t v, uint32_t cmp) {
+    uint32_t *p = (uint32_t *)(void *)(MEM + a);
+    switch (op) {
+    case RT_IL_INC:  return __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST);
+    case RT_IL_DEC:  return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST);
+    case RT_IL_XCHG: return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST);
+    case RT_IL_XADD: return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+    default: __atomic_compare_exchange_n(p, &cmp, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return cmp;
+    }
+}
+
 static inline U LDMW(uint32_t a, int n) { U v = 0; memcpy(&v, MEM + a, n); __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; }
 static inline void STMW(uint32_t a, U v, int n) { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy(MEM + a, &v, n); }
 void rt_lock(void);

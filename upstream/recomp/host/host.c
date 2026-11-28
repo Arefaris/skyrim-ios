@@ -86,6 +86,28 @@ static void bind_imports(uint32_t base) {
     }
 }
 
+// The translator emitted a native atomic in place of the call at each of these IAT slots
+// (rt.h rt_il, emit.py emit_il). It read the import directory itself to decide that; this is the
+// one check that its reading agrees with bind_imports' above. A disagreement would mean inlined
+// code performing the wrong atomic -- silently, and only on some machines' timing -- so it ends
+// the run rather than warning.
+extern const RtILSite rt_il_sites[] __attribute__((weak));
+extern const int rt_il_site_count __attribute__((weak));
+static void verify_il_sites(void) {
+    if (!rt_il_sites) return;             // a build whose generated code predates the table
+    for (int k = 0; k < rt_il_site_count; k++) {
+        uint32_t thunk = rd32(rt_il_sites[k].slot);
+        int i = (int)((thunk - IMPORT_THUNK_BASE) / 4);
+        const char *found = thunk >= IMPORT_THUNK_BASE && i < host_import_count ? host_imports[i].name : "nothing";
+        if (strcmp(found, rt_il_sites[k].name)) {
+            fprintf(stderr, "[host] IAT %#x holds %s, but the translator inlined %s there\n",
+                    rt_il_sites[k].slot, found, rt_il_sites[k].name);
+            exit(1);
+        }
+    }
+    fprintf(stderr, "[host] %d interlocked import(s) inlined as native atomics\n", rt_il_site_count);
+}
+
 // called by rt_call for addresses in the thunk range
 // Deltas are taken once per frame rather than per call, so the cost on the call itself is a
 // single increment.
@@ -245,6 +267,7 @@ int fnv_run_game(int argc, char **argv) {
     host_init_args(argc - 1, argv + 1);
     uint32_t entry = load_pe(argv[1]);
     bind_imports(host_image_base);
+    verify_il_sites();
     fprintf(stderr, "[host] image @%#x, entry %#x, %d imports (%d shimmed)\n", host_image_base, entry,
             host_import_count, host_shimmed_count());
 
