@@ -162,6 +162,19 @@ static void pipeline_cache_open(void) {
             bin_archive ? bin_url.path.UTF8String : (e.localizedDescription.UTF8String ?: "?"));
 }
 
+// Writing is not reliable, and this is as far as it has been chased. In a session the first
+// three serialisations succeed and every one after that fails -- on macOS with "cannot create
+// temporary file", on iOS with "expecting 'fragment' stage in pipeline no. N" -- both from
+// inside the GPU archiver as it writes its own temporary metallib. Each failure loses the 25
+// pipelines that batch was for, so they are compiled again next launch.
+//
+// Tested and rejected: that the descriptor handed to addRenderPipelineFunctions still points
+// at this archive (pd.binaryArchives is set before the pipeline is created and never cleared),
+// making the archive refer to itself. Clearing it changed nothing -- three writes, three
+// failures, same as before -- and addRenderPipelineFunctions never fails, so what breaks is
+// serializeToURL itself. Worth measuring before chasing further: compiling everything from
+// cold costs 68 ms across a 55-second session, 0.13% of it, so the whole cache is a
+// hitch-smoother rather than a throughput win.
 void d3d_save_pipeline_cache(void) {
     if (!bin_archive || !bin_url || !bin_pending) return;
     NSError *e = nil;
