@@ -9,10 +9,17 @@
 enum { TRAP_IMPORT = 8 };
 
 typedef void (*ShimFn)(CPU *c);
-typedef struct { char dll[64]; char name[96]; ShimFn fn; } HostImport;
+typedef struct { char dll[64]; char name[96]; ShimFn fn; uint64_t calls, frame_calls; } HostImport;
 extern HostImport host_imports[MAX_IMPORTS];
 extern int host_import_count;
 extern uint32_t host_image_base;
+
+// Per-frame import accounting, for the slow-frame report. A hitch that is the guest calling
+// one host function two hundred thousand times is our cost, not the game's, and the two look
+// identical from outside. host_import_tick() closes a frame's accounting; the report describes
+// the frame that tick just closed, so a hitch is described by what happened during it.
+void host_import_tick(void);
+int host_import_frame_report(char *out, size_t cap);   // "GetTickCount 120340, Sleep 3" etc.
 
 ShimFn host_find_shim(const char *dll, const char *name);
 int host_shimmed_count(void);

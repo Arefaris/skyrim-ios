@@ -540,7 +540,9 @@ static void perf_report_slow_frame(uint64_t interval) {
     uint64_t faults = 0, pageins = 0;
     perf_faults(&faults, &pageins);
     long long dfaults = (long long)(faults - last_frame.faults), dpage = (long long)(pageins - last_frame.pageins);
-    fprintf(stderr, "[slow]   faults %+lld (%+lld from disk, ~%.0f MiB of new pages)",
+    char imports[160] = "";
+    host_import_frame_report(imports, sizeof imports);
+    fprintf(stderr, "[slow]   imports %s | faults %+lld (%+lld from disk, ~%.0f MiB of new pages)", imports,
             dfaults, dpage, (double)(dfaults - dpage) * vm_page_size / 1048576.0);
     last_frame.faults = faults; last_frame.pageins = pageins;
 #ifdef RT_CALLTRACE
@@ -2281,6 +2283,7 @@ static void d3d_backend_present_impl(D3DState *s) {
         last_frame.drawable = frame_perf.drawable_ns - frame_drawable0;
         last_frame.inflight = frame_perf.inflight_ns - frame_inflight0;
         last_frame.compile = stall_ns - frame_stall0;
+        host_import_tick();
         last_frame.upload = ring_off;
         // Draws accumulate before Present is entered, so this frame's count is the difference
         // from where the previous frame left off, not from the top of this function.

@@ -60,11 +60,17 @@ static BOOL active;
 
 static void setActive(BOOL value) {
     pthread_mutex_lock(&activeLock);
-    active = value;
+    __atomic_store_n(&active, value, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&activeChanged);
     pthread_mutex_unlock(&activeLock);
 }
+// Called from PeekMessage, which the game's message pump runs in a spin loop: four hundred
+// thousand times in a single frame while it waits for a worker. Taking a mutex to read one
+// flag four hundred thousand times is pure overhead in the case that is always true, so the
+// flag is read atomically and the lock is only reached when the app really is in the
+// background -- which is exactly when blocking is what we want.
 void fnv_wait_active(void) {
+    if (__atomic_load_n(&active, __ATOMIC_ACQUIRE)) return;
     pthread_mutex_lock(&activeLock);
     while (!active) pthread_cond_wait(&activeChanged, &activeLock);
     pthread_mutex_unlock(&activeLock);

@@ -87,10 +87,51 @@ static void bind_imports(uint32_t base) {
 }
 
 // called by rt_call for addresses in the thunk range
+// Deltas are taken once per frame rather than per call, so the cost on the call itself is a
+// single increment.
+void host_import_tick(void) {
+    static uint64_t previous[MAX_IMPORTS];
+    for (int i = 0; i < host_import_count; i++) {
+        uint64_t now = host_imports[i].calls;
+        host_imports[i].frame_calls = now - previous[i];
+        previous[i] = now;
+    }
+}
+
+int host_import_frame_report(char *out, size_t cap) {
+    int top[3] = {-1, -1, -1};
+    uint64_t total = 0;
+    for (int i = 0; i < host_import_count; i++) {
+        uint64_t n = host_imports[i].frame_calls;
+        total += n;
+        for (int k = 0; k < 3; k++)
+            if (top[k] < 0 || n > host_imports[top[k]].frame_calls) {
+                for (int j = 2; j > k; j--) top[j] = top[j - 1];
+                top[k] = i; break;
+            }
+    }
+    size_t at = 0;
+    at += (size_t)snprintf(out + at, at < cap ? cap - at : 0, "%llu", (unsigned long long)total);
+    for (int k = 0; k < 3 && at < cap; k++) {
+        if (top[k] < 0 || !host_imports[top[k]].frame_calls) break;
+        at += (size_t)snprintf(out + at, cap - at, " %s=%llu", host_imports[top[k]].name,
+                               (unsigned long long)host_imports[top[k]].frame_calls);
+    }
+    return (int)at;
+}
+
 void rt_import_call(CPU *c, uint32_t addr) {
     int i = (int)((addr - IMPORT_THUNK_BASE) / 4);
     if (i < 0 || i >= host_import_count) rt_trap(c, TRAP_NOFN, addr);
     HostImport *hi = &host_imports[i];
+    // Tried and rejected: a fast path here for the Interlocked imports -- by far the most
+    // called, nearly five million in one frame during a load -- skipping host_sync_boundary,
+    // which a thread spinning on an atomic has nothing to tell anyway. Two runs with it were
+    // 23.1 and 22.6 ms a frame against 19.5 and 18.4 without, so it was dropped. The useful
+    // lesson is about the measurement, not the patch: run-to-run spread here is about 10% and
+    // an hour of building and capturing drifts the machine's thermals further than that, so
+    // this harness cannot resolve a few per cent, and A/A/B/B cannot tell an effect from a
+    // trend. Interleave, and repeat more, before believing a small number.
     host_sync_boundary(c);
     if (!hi->fn) {
         fprintf(stderr, "[host] unimplemented import %s!%s\n", hi->dll, hi->name);
@@ -100,6 +141,7 @@ void rt_import_call(CPU *c, uint32_t addr) {
     if (trace < 0) trace = getenv("FNV_TRACE") != NULL;
     if (trace) fprintf(stderr, "[imp] %s!%s(%#x, %#x, %#x, %#x)\n", hi->dll, hi->name,
                        G32(REG(c, R_ESP) + 4), G32(REG(c, R_ESP) + 8), G32(REG(c, R_ESP) + 12), G32(REG(c, R_ESP) + 16));
+    hi->calls++;                       // diagnostics only: a lost increment costs nothing
     CPU *previous_import=import_cpu;import_cpu=c;
     hi->fn(c);
     import_cpu=previous_import;
