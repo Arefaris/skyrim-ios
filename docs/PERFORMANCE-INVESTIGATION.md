@@ -87,3 +87,27 @@ is a large part of that frame on its own, and the footprint climbs to ~2.5 GB ov
 next thing to try is therefore the guest allocator rather than the import boundary: fault the
 pages in ahead of the guest's first touch, in larger chunks, off the frame's thread -- and find
 out why 2.5 GB is needed for a 1830x1144 picture of Skyrim LE at all.
+
+### Not zeroing memory that is already zero
+
+The guest heap took 1089 MB off its bump pointer over a run, 949 MB of it through `VirtualAlloc`,
+and zeroed every byte of it on the way out. The guest space is one anonymous mapping, so those
+pages were already zero and, more to the point, not yet resident: the `memset` wrote zeros over
+zeros and made the whole allocation resident, including the part the game never touches. The
+fixed-address reservation path had always relied on fresh pages reading as zero -- a commit inside
+a reservation is handed over untouched -- so this only makes the rest agree with it. A block
+coming back off a free list is dirty and is still zeroed; `VirtualFree` keeps the reservation and
+never returns pages to the bump pointer, so nothing `gpages` hands out can be dirty.
+
+Five interleaved runs, against the build immediately before:
+
+| | peak footprint | page faults in slow frames | new pages | hitch total |
+|---|---|---|---|---|
+| before | 2422 / 2509 MiB | 165,000 / 225,000 | 2322 / 3245 MiB | 3.3 s |
+| after | 1818 / 1865 / 1821 MiB | 108,000 / 126,000 / 180,000 | 1432 / 1691 / 2387 MiB | 3.0 / 3.4 s |
+
+**About 600 MB less resident memory**, a third fewer page faults, and a gigabyte of zeroing per run
+that no longer happens. The run reports it directly: `skipped 1043 MB that was already zero`.
+Frame time again did not move -- the faults are spread across the frames that allocate rather than
+concentrated -- but on a 6 GB phone that was sitting at 2.56 GB, headroom is the scarcer resource,
+and it is what decides whether iOS keeps the app alive.

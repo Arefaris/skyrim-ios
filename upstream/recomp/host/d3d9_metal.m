@@ -496,6 +496,7 @@ static struct {
     uint32_t calls;          // rt_ct_pos at the end of the frame
     uint64_t thread;         // whose ring that was: Present is not always the same thread
     uint64_t faults, pageins;
+    uint64_t heap_bumped, heap_zeroed;   // guest-heap totals at the end of the frame
 } last_frame;
 
 // Faults are the cheapest explanation to rule in or out. The guest owns a 4 GB mapping that is
@@ -542,8 +543,17 @@ static void perf_report_slow_frame(uint64_t interval) {
     long long dfaults = (long long)(faults - last_frame.faults), dpage = (long long)(pageins - last_frame.pageins);
     char imports[160] = "";
     host_import_frame_report(imports, sizeof imports);
-    fprintf(stderr, "[slow]   imports %s | faults %+lld (%+lld from disk, ~%.0f MiB of new pages)", imports,
-            dfaults, dpage, (double)(dfaults - dpage) * vm_page_size / 1048576.0);
+    // How much of a frame's new pages the guest heap asked for: a hitch that is the game taking
+    // another 500 MB off the bump pointer is a different problem from one that is not.
+    extern void gheap_counters(uint64_t *, uint64_t *, uint64_t *) __attribute__((weak));
+    uint64_t bumped = 0, zeroed = 0;
+    if (gheap_counters) gheap_counters(&bumped, &zeroed, NULL);
+    fprintf(stderr, "[slow]   imports %s | faults %+lld (%+lld from disk, ~%.0f MiB of new pages)"
+                    ", heap +%.0f MiB (zeroed %.0f)", imports,
+            dfaults, dpage, (double)(dfaults - dpage) * vm_page_size / 1048576.0,
+            (double)(bumped - last_frame.heap_bumped) / 1048576.0,
+            (double)(zeroed - last_frame.heap_zeroed) / 1048576.0);
+    last_frame.heap_bumped = bumped; last_frame.heap_zeroed = zeroed;
     last_frame.faults = faults; last_frame.pageins = pageins;
 #ifdef RT_CALLTRACE
     // Present runs on the guest's own thread, and the ring is per thread: when the frame ended

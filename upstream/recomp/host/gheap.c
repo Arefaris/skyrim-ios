@@ -32,6 +32,14 @@ int gheap_reserve_fixed(uint32_t lo,uint32_t hi){
 }
 // accounting (bytes taken from the bump pointer, by kind; live bytes handed out by gmalloc)
 static uint64_t st_bump_class, st_bump_huge, st_bump_pages, st_huge_freed, st_live;
+// Zeroing, split by whether it had to happen. The guest space is one anonymous mapping, so a page
+// that has never been written reads as zero and is not resident yet: zeroing memory straight from
+// the bump pointer writes zeros over zeros AND makes every page of it resident, including the part
+// the game never touches. VirtualAlloc'd pages are never recycled (VirtualFree keeps the
+// reservation), so everything gpages hands out is fresh and none of it needs zeroing; gmalloc
+// needs it only for a block coming back off a free list. The fixed-address reservation path has
+// always relied on this -- a commit inside such a reservation is handed over untouched.
+static uint64_t st_zero_needed, st_zero_skipped;
 static uint32_t freelist[NCLASS];
 static uint32_t hugelist;            // freed huge blocks: [size:4][-1:4][next:4][capacity:4]
 
@@ -129,11 +137,12 @@ static uint32_t gmalloc_u(uint32_t size) {
         return allocation_record(p+HDR,size,need-HDR,0xFFFFFFFFu);
     }
     int c = cls(size + HDR);
-    uint32_t p = freelist[c];
+    uint32_t p = freelist[c], recycled = 1;
     if (p) { free_block_check(p,(uint32_t)c);freelist[c] = G32(p + 8); }
-    else { p = bump(csize(c)); st_bump_class += csize(c); }
+    else { p = bump(csize(c)); st_bump_class += csize(c); recycled = 0; }
     st_live += csize(c);
-    memset(MEM + p + HDR, 0, size);
+    if (recycled) { memset(MEM + p + HDR, 0, size); st_zero_needed += size; }
+    else st_zero_skipped += size;
     P32(p, size); P32(p + 4, (uint32_t)c);
     return allocation_record(p+HDR,size,csize(c)-HDR,(uint32_t)c);
 }
@@ -170,7 +179,7 @@ static uint32_t gpages_u(uint32_t size) {
     brk_ = (brk_ + 0xFFFFu) & ~0xFFFFu;
     uint32_t p = bump((size + 0xFFF) & ~0xFFFu);
     st_bump_pages += (size + 0xFFF) & ~0xFFFu;
-    memset(MEM + p, 0, size);
+    st_zero_skipped += size;              // fresh from the bump pointer: already zero, not resident
     return p;
 }
 
@@ -179,11 +188,22 @@ void gfree(uint32_t q) { L; gfree_u(q); UL; }
 uint32_t grealloc(uint32_t q, uint32_t size) { L; uint32_t r = grealloc_u(q, size); UL; return r; }
 uint32_t gpages(uint32_t size) { L; uint32_t r = gpages_u(size); UL; return r; }
 
+// For the slow-frame report: bytes taken from the bump pointer, and bytes zeroed / not zeroed.
+void gheap_counters(uint64_t *bumped, uint64_t *zeroed, uint64_t *skipped) {
+    L;
+    if (bumped) *bumped = st_bump_class + st_bump_huge + st_bump_pages;
+    if (zeroed) *zeroed = st_zero_needed;
+    if (skipped) *skipped = st_zero_skipped;
+    UL;
+}
+
 void gheap_report(void) {
     L;
     fprintf(stderr, "[gheap] used %u MB of %u: class %llu MB, huge %llu MB (freed-not-reused %llu MB), pages %llu MB, live %llu MB\n",
             (brk_ - HEAP_LO) >> 20, (HEAP_HI - HEAP_LO) >> 20, (unsigned long long)(st_bump_class >> 20),
             (unsigned long long)(st_bump_huge >> 20), (unsigned long long)(st_huge_freed >> 20),
             (unsigned long long)(st_bump_pages >> 20), (unsigned long long)(st_live >> 20));
+    fprintf(stderr, "[gheap] zeroed %llu MB on handing out, skipped %llu MB that was already zero\n",
+            (unsigned long long)(st_zero_needed >> 20), (unsigned long long)(st_zero_skipped >> 20));
     UL;
 }
