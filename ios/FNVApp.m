@@ -16,6 +16,39 @@
 
 @interface MetalView : UIView
 @end
+// Documents/fnv.env: one KEY=VALUE per line, applied before the game starts.
+//
+// Every diagnostic in this project is an environment variable, which on a Mac is a word in
+// front of the command and on an iPad is nothing at all -- there is no shell, and reaching one
+// meant rebuilding, re-signing and reinstalling the app for a measurement. The file sits in
+// the app's own Documents, which is reachable over USB, so a switch can be flipped from a
+// cable and the next launch picks it up. That is how the numbers for the device get taken on
+// the device rather than guessed from a Mac.
+//
+// Only FNV_ and SKYRIM_ names are honoured. The file is inside this app's container, but the
+// environment also holds things the loader reads (DYLD_*), and a diagnostics switch has no
+// business being able to set those.
+static void FNVApplyEnvFile(NSURL *docs) {
+    NSURL *url = [docs URLByAppendingPathComponent:@"fnv.env"];
+    NSString *text = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:NULL];
+    if (!text.length) return;
+    NSCharacterSet *space = NSCharacterSet.whitespaceCharacterSet;
+    for (NSString *raw in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:space];
+        if (!line.length || [line hasPrefix:@"#"]) continue;
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *key = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:space];
+        NSString *value = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:space];
+        if (![key hasPrefix:@"FNV_"] && ![key hasPrefix:@"SKYRIM_"]) {
+            fprintf(stderr, "[env] ignoring %s\n", key.UTF8String);
+            continue;
+        }
+        setenv(key.UTF8String, value.UTF8String, 1);
+        fprintf(stderr, "[env] %s=%s\n", key.UTF8String, value.UTF8String);
+    }
+}
+
 @implementation MetalView
 + (Class)layerClass { return CAMetalLayer.class; }
 @end
@@ -199,6 +232,7 @@ static uint16_t fnv_key_button(long code) {
     NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL *log = [docs URLByAppendingPathComponent:@"fnv.log"];
     freopen(log.fileSystemRepresentation, "w", stderr); setvbuf(stderr, NULL, _IONBF, 0);
+    FNVApplyEnvFile(docs);
     NSString *revision=[NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVBuildSourceCommit"]?:@"unknown";
     NSString *buildVersion=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"unknown";
     fprintf(stderr,"[build] source=%s version=%s\n",revision.UTF8String,buildVersion.UTF8String);

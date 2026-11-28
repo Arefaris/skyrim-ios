@@ -478,11 +478,91 @@ static uint64_t perf_thread_cpu_ns(void) {
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) return 0;
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
+// The translated code records every function entry into a small per-thread ring (RT_ENTER in
+// rt.h). Two things come out of it for free: how many guest functions ran during a frame, which
+// separates "doing a great deal of small work" from "stuck inside one call", and the last few
+// addresses, which say which call it was stuck in. symbols/skyrim/functions.tsv turns those
+// into names.
+#ifdef RT_CALLTRACE
+extern _Thread_local uint32_t rt_ct_ring[256];
+extern _Thread_local uint32_t rt_ct_pos;
+#endif
+
+// What the frame that just ended spent inside Present, kept for the slow-frame report below.
+// Everything else in the interval happened in the guest: its own update, its file reads, its
+// allocations -- the part this file cannot see from the inside.
+static struct {
+    uint64_t number, present, drawable, inflight, compile, upload, draws, footprint;
+    uint32_t calls;          // rt_ct_pos at the end of the frame
+    uint64_t thread;         // whose ring that was: Present is not always the same thread
+    uint64_t faults, pageins;
+} last_frame;
+
+// Faults are the cheapest explanation to rule in or out. The guest owns a 4 GB mapping that is
+// only backed as it is touched, so a cell load that writes into a few hundred megabytes of
+// fresh address space pays a zero-fill fault per page -- at 16 KiB a page, 440 MiB is 28,000 of
+// them, and that is the right order of magnitude for the hitches being chased.
+static void perf_faults(uint64_t *faults, uint64_t *pageins) {
+    task_events_info_data_t ev; mach_msg_type_number_t n = TASK_EVENTS_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_EVENTS_INFO, (task_info_t)&ev, &n) == KERN_SUCCESS) {
+        // faults counts every one; pageins are the ones that had to read from disk, so the
+        // difference is the zero-fill kind -- new pages of the guest's own address space.
+        *faults = (uint64_t)ev.faults; *pageins = (uint64_t)ev.pageins;
+    } else { *faults = 0; *pageins = 0; }
+}
+
+// FNV_SLOW_FRAME_MS=<ms>: report every frame longer than this, and say where it went. A window
+// average hides a hitch by definition, and max_interval_ms says one happened without saying
+// what it was. The split that matters is whether the time was spent inside Present -- waiting
+// for the drawable, waiting for the GPU, compiling -- or outside it, which is the guest.
+static uint64_t slow_frame_ns(void) {
+    static uint64_t ns = UINT64_MAX;
+    if (ns == UINT64_MAX) {
+        const char *e = getenv("FNV_SLOW_FRAME_MS");
+        ns = e ? (uint64_t)(atof(e) * 1e6) : 0;
+    }
+    return ns;
+}
+
+static void perf_report_slow_frame(uint64_t interval) {
+    uint64_t inside = last_frame.present;
+    task_vm_info_data_t memory = {0}; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    double footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&memory, &n) == KERN_SUCCESS
+                           ? memory.phys_footprint / 1048576.0 : -1;
+    fprintf(stderr, "[slow] frame %llu %.0f ms = present %.1f (drawable %.1f, gpu wait %.1f, compile %.1f) "
+                    "+ guest %.1f | draws %llu upload %llu KiB footprint %.0f MiB (%+.0f)\n",
+            (unsigned long long)last_frame.number, interval / 1e6, inside / 1e6,
+            last_frame.drawable / 1e6, last_frame.inflight / 1e6, last_frame.compile / 1e6,
+            interval > inside ? (interval - inside) / 1e6 : 0.0,
+            (unsigned long long)last_frame.draws, (unsigned long long)(last_frame.upload / 1024),
+            footprint, last_frame.footprint ? footprint - (double)last_frame.footprint : 0.0);
+    last_frame.footprint = (uint64_t)footprint;
+    uint64_t faults = 0, pageins = 0;
+    perf_faults(&faults, &pageins);
+    long long dfaults = (long long)(faults - last_frame.faults), dpage = (long long)(pageins - last_frame.pageins);
+    fprintf(stderr, "[slow]   faults %+lld (%+lld from disk, ~%.0f MiB of new pages)",
+            dfaults, dpage, (double)(dfaults - dpage) * vm_page_size / 1048576.0);
+    last_frame.faults = faults; last_frame.pageins = pageins;
+#ifdef RT_CALLTRACE
+    // Present runs on the guest's own thread, and the ring is per thread: when the frame ended
+    // on a different thread than this one starts on, the difference is meaningless rather than
+    // enormous, so say so instead of printing four billion.
+    uint64_t self = 0; pthread_threadid_np(NULL, &self);
+    if (self == last_frame.thread) fprintf(stderr, ", guest calls %u", rt_ct_pos - last_frame.calls);
+    else fprintf(stderr, ", guest calls ? (frame ended on another thread)");
+    fprintf(stderr, ", last:");
+    for (uint32_t i = rt_ct_pos > 6 ? rt_ct_pos - 6 : 0; i < rt_ct_pos; i++)
+        fprintf(stderr, " %#x", rt_ct_ring[i & 255]);
+#endif
+    fprintf(stderr, "\n");
+}
+
 static void perf_add_interval(FramePerf *p, uint64_t wall, uint64_t cpu, uint64_t thread) {
     if (p->last_wall && wall >= p->last_wall) {
         uint64_t interval = wall - p->last_wall;
         p->wall_ns += interval; p->intervals++;
         if (interval > p->max_interval_ns) p->max_interval_ns = interval;
+        if (slow_frame_ns() && interval >= slow_frame_ns()) perf_report_slow_frame(interval);
         if (p->last_cpu && cpu && thread && thread == p->last_thread && cpu >= p->last_cpu && cpu - p->last_cpu <= interval + 100000) {
             p->cpu_ns += cpu - p->last_cpu; p->cpu_intervals++;
         } else p->cpu_rejected++;
@@ -2146,6 +2226,8 @@ static void d3d_backend_present_impl(D3DState *s) {
         uint64_t present_start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         uint64_t present_thread = 0; pthread_threadid_np(NULL, &present_thread);
         perf_add_interval(&frame_perf, present_start, perf_thread_cpu_ns(), present_thread);
+        uint64_t frame_drawable0 = frame_perf.drawable_ns, frame_inflight0 = frame_perf.inflight_ns;
+        uint64_t frame_stall0 = stall_ns;
         end_pass(); ensure_cmd();
         uint64_t drawable_start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         id<CAMetalDrawable> drawable = layer ? [layer nextDrawable] : nil;
@@ -2190,9 +2272,23 @@ static void d3d_backend_present_impl(D3DState *s) {
         uint64_t inflight_start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
         frame_perf.inflight_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - inflight_start;
-        frame_perf.present_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - present_start;
+        uint64_t present_end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        frame_perf.present_ns += present_end - present_start;
         frame_perf.presents++;
         if (ring_off > frame_perf.upload_peak) frame_perf.upload_peak = ring_off;
+        last_frame.number = s->frames + 1;
+        last_frame.present = present_end - present_start;
+        last_frame.drawable = frame_perf.drawable_ns - frame_drawable0;
+        last_frame.inflight = frame_perf.inflight_ns - frame_inflight0;
+        last_frame.compile = stall_ns - frame_stall0;
+        last_frame.upload = ring_off;
+        // Draws accumulate before Present is entered, so this frame's count is the difference
+        // from where the previous frame left off, not from the top of this function.
+        { static uint64_t prev; last_frame.draws = s->draws - prev; prev = s->draws; }
+#ifdef RT_CALLTRACE
+        last_frame.calls = rt_ct_pos;
+        last_frame.thread = present_thread;
+#endif
         ring_idx = (ring_idx + 1) % 3; ring_off = 0;
         // stats
         static uint64_t t0, f0, d0;
