@@ -2,6 +2,7 @@
 #import "FNVLayoutProfiles.h"
 #include "FNVDisplay.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 NSNotificationName const FNVLayoutDidChangeNotification = @"FNVLayoutDidChange";
@@ -162,6 +163,17 @@ static FNVControlOverride DefaultOverride(void) {
         if (clean.count) prof[k] = clean;
     }];
     _profile = prof;
+    // Said out loud once at startup, because the one link in this that cannot be tested from
+    // here is whether a device reports the model identifier a profile is keyed to. On the
+    // device that is a line in the log; without it, a profile that never matched looks exactly
+    // like a profile that matched and was overridden.
+    NSString *model = FNVDeviceModelIdentifier();
+    if (_profile.count)
+        fprintf(stderr, "[layout] %s: built-in layout \"%s\", %u control(s)\n",
+                model.UTF8String, FNVLayoutProfileNameForThisDevice().UTF8String,
+                (unsigned)_profile.count);
+    else
+        fprintf(stderr, "[layout] %s: no built-in layout, using the table\n", model.UTF8String);
 
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(flush)
         name:UIApplicationWillResignActiveNotification object:nil];
@@ -303,28 +315,6 @@ static FNVControlOverride DefaultOverride(void) {
 
 - (NSString *)profileName {
     return _profile.count ? FNVLayoutProfileNameForThisDevice() : nil;
-}
-
-// The whole visible layout -- profile and player together -- in the shape FNVLayoutProfiles
-// wants, so an arrangement someone is happy with can become the built-in default for that
-// model by pasting it in. Only what differs from the table is listed, and only for the layouts
-// a control actually appears in.
-- (NSDictionary *)exportedLayout {
-    NSMutableDictionary *layout = [NSMutableDictionary dictionary];
-    for (NSUInteger i = 0; i < kFNVControlCount; i++) {
-        const FNVControl *c = &kFNVControls[i];
-        NSMutableDictionary *sets = [NSMutableDictionary dictionary];
-        for (FNVLayoutSet set = FNVLayoutSetPlay; set <= FNVLayoutSetMenu; set++) {
-            if (!FNVControlInSet(c, set)) continue;
-            NSDictionary *e = [self entryForControl:c inSet:set];
-            if (e.count) sets[SetKey(set)] = e;
-        }
-        if (sets.count) layout[@(c->id)] = sets;
-    }
-    NSString *model = FNVDeviceModelIdentifier();
-    return @{ @"models": model.length ? @[model] : @[],
-              @"name": FNVLayoutProfileNameForThisDevice() ?: (model.length ? model : @"unknown device"),
-              @"layout": layout };
 }
 
 - (void)changed {

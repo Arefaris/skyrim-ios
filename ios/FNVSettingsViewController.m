@@ -1,7 +1,6 @@
 #import "FNVSettingsViewController.h"
 #import "FNVSettings.h"
 #import "FNVLayoutStore.h"
-#import "FNVLayoutProfiles.h"
 #include "FNVDisplay.h"
 #include "FNVPad.h"
 
@@ -253,28 +252,15 @@ static CGSize OutputSize(void) { return CGSizeMake(fnv_output_width(), fnv_outpu
     __weak typeof(self) weak = self;
     edit.action = ^{ if (weak.onEditLayout) weak.onEditLayout(); };
 
-    FNVRow *share = [FNVRow new];
-    share.kind = FNVRowAction; share.title = @"Copy Layout for Sharing";
-    share.action = ^{ [weak copyLayout]; };
-    share.note = ^NSString *{
-        NSString *model = FNVDeviceModelIdentifier();
-        NSString *profile = FNVLayoutStore.shared.profileName;
-        return profile.length
-            ? [NSString stringWithFormat:@"This %@ starts from the built-in layout for the %@.",
-                                         model.length ? model : @"device", profile]
-            : [NSString stringWithFormat:@"No built-in layout for %@ yet, so this one starts from the standard positions.",
-                                         model.length ? model : @"this device"];
-    };
-
     FNVRow *reset = [FNVRow new];
     reset.kind = FNVRowAction; reset.title = @"Reset Settings to Defaults"; reset.destructive = YES;
     reset.action = ^{ [weak confirmReset]; };
 
     _titles = @[@"Graphics", @"On-screen controls", @"Layout", @""];
-    _sections = @[@[scale, up, aa], @[vis, size, opacity, look, radius], @[edit, share], @[reset]];
+    _sections = @[@[scale, up, aa], @[vis, size, opacity, look, radius], @[edit], @[reset]];
     _footers = @[@"",
                  @"",
-                 @"Move, resize or hide individual buttons, separately for play and for menus.\n\nCopying puts the whole arrangement on the clipboard as text. Send it in and it can ship as the starting layout for everyone with the same device.",
+                 @"Move, resize or hide individual buttons, separately for play and for menus.",
                  @"Resets the settings on this screen. It does not touch your control layout; reset that from the layout editor.\n\nThis screen opens from the Settings button in the top right of the main menu and of every in-game menu (press Menu in play to get to one). It is never on screen during play, so it cannot be hit in a fight."];
 }
 
@@ -325,33 +311,6 @@ static CGSize OutputSize(void) { return CGSizeMake(fnv_output_width(), fnv_outpu
         if (![before ?: @"" isEqualToString:c.noteLabel.text ?: @""]) grew = YES;
     }
     if (grew) [_table performBatchUpdates:nil completion:nil];
-}
-
-// The clipboard, not a file: the point is to paste it into a message, and a file in a
-// container the player cannot easily reach would need a share sheet to get to the same place.
-- (void)copyLayout {
-    NSDictionary *layout = [FNVLayoutStore.shared exportedLayout];
-    NSError *e = nil;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:layout
-                                                   options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
-                                                     error:&e];
-    NSString *text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
-    if (!text) {
-        [self alert:@"Could not copy the layout" message:e.localizedDescription ?: @"The layout could not be written out."];
-        return;
-    }
-    UIPasteboard.generalPasteboard.string = text;
-    NSUInteger n = ((NSDictionary *)layout[@"layout"]).count;
-    [self alert:@"Layout copied"
-        message:[NSString stringWithFormat:@"%lu button%@ with changes, as text on the clipboard. Paste it anywhere.",
-                                           (unsigned long)n, n == 1 ? @"" : @"s"]];
-}
-
-- (void)alert:(NSString *)title message:(NSString *)message {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:message
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)confirmReset {

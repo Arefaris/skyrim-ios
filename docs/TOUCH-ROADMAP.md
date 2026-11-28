@@ -92,12 +92,15 @@ It is a default, not stored changes: the player's own entry wins field by field,
 the profile, and what gets written is the difference from it. So a profile that improves later
 reaches everybody who never touched that button, and nobody's arrangement is overwritten.
 
-Settings has Copy Layout for Sharing, which puts the visible layout on the clipboard in the
-shape the profile table wants. `FNV_LAYOUT_PROFILE=<file.json>` loads one without a rebuild,
-which is how a profile gets tried before it ships.
+`tools/device_layout.py` reads the layout off a connected device over USB -- it lives in the
+app's own preferences inside the container -- and prints an entry to paste into the table. The
+app has no button for this: the person playing should not have to do anything, and what is
+worth shipping is the arrangement they arrived at by playing, which is already there.
+`FNV_LAYOUT_PROFILE=<file.json>` loads a profile without a rebuild, which is how one gets tried
+before it ships.
 
-No profiles ship yet. The first will be the 11-inch iPad (A16) this was built on, once its
-layout has been exported from the device.
+The iPad (A16) profile ships, read off the device it was arranged on (`iPad15,7`, and
+`iPad15,8` for the cellular half of the same machine).
 
 ## 5. What is in the left hand
 

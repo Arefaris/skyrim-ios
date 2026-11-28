@@ -123,11 +123,7 @@ FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSp
 // second. -flush writes now; the editor calls it on Done and the app calls it when it resigns.
 - (void)flush;
 
-// The name of the built-in layout this device matched, or nil. Shown in Settings so the
-// player knows whether what they are looking at was arranged for their iPad or is the table.
+// The name of the built-in layout this device matched, or nil. The layout editor says it when
+// it offers to reset, since on a device with a profile that is what "default" means.
 @property (nonatomic, readonly) NSString *profileName;
-
-// The visible layout -- profile and player merged -- in the shape FNVLayoutProfiles.m wants,
-// so an arrangement can be sent in and become the default for that model.
-- (NSDictionary *)exportedLayout;
 @end

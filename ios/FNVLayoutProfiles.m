@@ -5,15 +5,40 @@
 // the same shape the store writes -- control id, then "play" or "menu", then any of
 // x, y (centre as a fraction of the safe area), size (multiplier), hide.
 //
-// To add one: arrange the controls on the device, then Settings -> Copy Layout for Sharing,
-// and paste what lands on the clipboard here as a new entry. The export is the merged, visible
-// layout, so what you copy is what the next person gets.
+// To add one: arrange the controls on the device, plug it in, and run
+// `python3 tools/device_layout.py`, which reads the layout out of the app's own preferences
+// over USB and prints an entry to paste here. Nothing is needed from the person holding the
+// iPad and there is no button in the app for it; a layout worth shipping is one somebody
+// arrived at by playing, and that is already sitting in their container.
 static NSArray<NSDictionary *> *AllProfiles(void) {
     static NSArray *profiles;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         profiles = @[
-            // No profiles yet. The first will be the 11-inch iPad (A16) this was built on.
+            // Taken off the iPad this was built on, from the arrangement its owner had
+            // actually settled into after playing with it -- not from anybody's idea of where
+            // buttons ought to go. iPad15,7 and iPad15,8 are the Wi-Fi and cellular halves of
+            // the same machine: same screen, same safe area, same thumbs.
+            //
+            // Everything moves left and down from the table's positions, towards the hand
+            // rather than the corner, and the two journal tabs come off the game's own glyphs
+            // and down to where they can be reached -- which is what the editor was changed
+            // for. The menu entries are independent of the play ones, so Back sits where it
+            // is convenient to read a menu and the Menu button where it is convenient to
+            // fight; that was the other thing the editor was changed for, and this profile is
+            // the first thing that uses both.
+            @{ @"models": @[@"iPad15,7", @"iPad15,8"],
+               @"name": @"iPad (A16)",
+               @"layout": @{
+                    @"primary": @{ @"play": @{ @"x": @0.8331, @"y": @0.7539 } },
+                    @"weapon":  @{ @"play": @{ @"x": @0.797,  @"y": @0.9355 } },
+                    @"jump":    @{ @"play": @{ @"x": @0.7784, @"y": @0.6055 } },
+                    @"sneak":   @{ @"play": @{ @"x": @0.7169, @"y": @0.6986 } },
+                    @"tabl":    @{ @"menu": @{ @"x": @0.1467, @"y": @0.144  } },
+                    @"tabr":    @{ @"menu": @{ @"x": @0.8545, @"y": @0.1433 } },
+                    @"journal": @{ @"menu": @{ @"x": @0.9271, @"y": @0.224  } },
+                    @"stats":   @{ @"menu": @{ @"x": @0.9208, @"y": @0.7044 } },
+               } },
         ];
     });
     return profiles;
@@ -40,24 +65,29 @@ NSString *FNVDeviceModelIdentifier(void) {
     return model;
 }
 
+static NSDictionary *ProfileForModel(NSString *model) {
+    if (!model.length) return nil;
+    for (NSDictionary *p in AllProfiles())
+        for (NSString *m in (NSArray *)p[@"models"])
+            if ([m isEqualToString:model]) return p;
+    return nil;
+}
+
+NSDictionary *FNVLayoutProfileForModel(NSString *model) { return ProfileForModel(model)[@"layout"]; }
+NSString *FNVLayoutProfileNameForModel(NSString *model) { return ProfileForModel(model)[@"name"]; }
+
 static NSDictionary *MatchedProfile(void) {
     static NSDictionary *found;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSString *me = FNVDeviceModelIdentifier();
-        if (!me.length) return;
-        for (NSDictionary *p in AllProfiles())
-            for (NSString *m in (NSArray *)p[@"models"])
-                if ([m isEqualToString:me]) { found = p; return; }
-    });
+    dispatch_once(&once, ^{ found = ProfileForModel(FNVDeviceModelIdentifier()); });
     return found;
 }
 
 // FNV_LAYOUT_PROFILE=<path to a .json file>: use that profile instead of whatever this model
 // matches. A profile is only worth shipping once somebody has played with it, and rebuilding
 // the app to try one -- on a Mac that is not even the device it is for -- is the kind of loop
-// that stops a profile from ever being tried. The file is the object Copy Layout produces;
-// `models` in it is ignored, since naming the file is already the choice.
+// that stops a profile from ever being tried. The file is what `tools/device_layout.py --json`
+// prints; `models` in it is ignored, since naming the file is already the choice.
 //
 // Not cached: it is read once per store, and a test that wants a different profile should not
 // have to be the first thing in the process to ask.

@@ -75,9 +75,9 @@ were.
   player's overrides, the player's field wins, Reset lands on the profile, and what is written
   to defaults is the difference from it -- so dragging a button back onto the profile's mark
   stops overriding it, and showing a button the profile hides stores an explicit `hide: false`
-  rather than being overruled by an absent key. Settings -> Copy Layout for Sharing exports
-  the visible layout in the profile's own shape; `FNV_LAYOUT_PROFILE=<file.json>` loads one
-  without a rebuild.
+  rather than being overruled by an absent key. `tools/device_layout.py` reads a layout off a
+  connected device and prints an entry for the table; `FNV_LAYOUT_PROFILE=<file.json>` loads
+  one without a rebuild.
 * **Two layouts, nothing shared.** Gameplay and Menus are different sets, and a control in
   both (Interact/Accept, Menu/Back, Journal) keeps its own position, size and visibility in
   each. Back is pressed while reading a menu and Menu while fighting, so one shared position

@@ -355,14 +355,6 @@ static void TestDeviceProfile(void) {
     [st resetControl:journal inSet:FNVLayoutSetPlay];
     CHECK([st overrideForControl:journal inSet:FNVLayoutSetPlay].hidden, "reset lost the profile hide");
 
-    // The export is what the player sees, profile and changes together, in the profile's shape.
-    o.size = 0.9; [st setOverride:o forControl:jump inSet:FNVLayoutSetPlay];
-    NSDictionary *out = [st exportedLayout][@"layout"];
-    CHECK(NEAR([out[@"jump"][@"play"][@"x"] doubleValue], 0.15) &&
-          NEAR([out[@"jump"][@"play"][@"size"] doubleValue], 0.9), "export is not the merged layout");
-    CHECK([out[@"journal"][@"play"][@"hide"] boolValue], "export lost a profile hide");
-    CHECK(out[@"stats"][@"play"] == nil && out[@"stats"][@"menu"] != nil, "export invented a layout");
-
     // Without the profile the same defaults are the table's again.
     unsetenv("FNV_LAYOUT_PROFILE");
     [ud removeObjectForKey:kV2];
@@ -371,6 +363,58 @@ static void TestDeviceProfile(void) {
           "profile outlived the environment");
     [NSFileManager.defaultManager removeItemAtPath:path error:NULL];
     [FNVLayoutStore.shared resetAll];
+}
+
+// The profiles that ship are hand-written data in a source file, which is where a typo in a
+// control id or a position outside 0..1 comes from. Nothing else checks them: a profile for a
+// device nobody here owns is never seen until somebody with that device runs it.
+static void TestShippedProfilesAreWellFormed(void) {
+    unsetenv("FNV_LAYOUT_PROFILE");
+    NSArray *models = @[@"iPad15,7", @"iPad15,8", @"Mac17,5", @"iPhone17,1", @""];
+    for (NSString *model in models) {
+        // Reached through the same lookup the app uses, so a profile keyed to a model that is
+        // spelled wrong simply never appears here, which is the point of the loop.
+        NSDictionary *layout = FNVLayoutProfileForModel(model);
+        if (!layout) continue;
+        CHECK(FNVLayoutProfileNameForModel(model).length, "%s: profile with no name", model.UTF8String);
+        [layout enumerateKeysAndObjectsUsingBlock:^(NSString *cid, NSDictionary *sets, BOOL *stop) {
+            const FNVControl *c = Find(cid.UTF8String);
+            CHECK(c != NULL, "%s: no control called %s", model.UTF8String, cid.UTF8String);
+            if (!c) return;
+            [sets enumerateKeysAndObjectsUsingBlock:^(NSString *sk, NSDictionary *f, BOOL *s2) {
+                BOOL play = [sk isEqualToString:@"play"];
+                CHECK(play || [sk isEqualToString:@"menu"], "%s: %s has no layout called %s",
+                      model.UTF8String, cid.UTF8String, sk.UTF8String);
+                FNVLayoutSet set = play ? FNVLayoutSetPlay : FNVLayoutSetMenu;
+                CHECK(FNVControlInSet(c, set), "%s: %s is not in the %s layout",
+                      model.UTF8String, cid.UTF8String, sk.UTF8String);
+                if (f[@"x"] || f[@"y"]) {
+                    CHECK(f[@"x"] && f[@"y"], "%s: %s has half a position", model.UTF8String, cid.UTF8String);
+                    for (NSString *k in @[@"x", @"y"]) {
+                        double v = [f[k] doubleValue];
+                        CHECK(v >= 0 && v <= 1, "%s: %s %s is %.3f", model.UTF8String, cid.UTF8String, k.UTF8String, v);
+                    }
+                }
+                if (f[@"size"]) {
+                    CGFloat lo, hi; FNVControlSizeRange(c, &lo, &hi);
+                    double v = [f[@"size"] doubleValue];
+                    CHECK(v >= lo && v <= hi, "%s: %s size is %.2f", model.UTF8String, cid.UTF8String, v);
+                }
+                if (f[@"hide"])
+                    CHECK(!FNVControlIsEssential(c), "%s: %s cannot be hidden", model.UTF8String, cid.UTF8String);
+                // The parentheses are load-bearing: the commas inside an array literal would
+                // otherwise be read as more arguments to the macro.
+                for (NSString *k in f)
+                    CHECK(([@[@"x", @"y", @"size", @"hide"] containsObject:k]),
+                          "%s: %s has an unknown field %s", model.UTF8String, cid.UTF8String, k.UTF8String);
+            }];
+        }];
+    }
+    // The one that ships today, reached the way a device reaches it.
+    NSDictionary *a16 = FNVLayoutProfileForModel(@"iPad15,7");
+    CHECK(a16 != nil, "the iPad (A16) profile is not reachable");
+    CHECK(a16[@"tabl"][@"menu"][@"x"] != nil, "the A16 profile lost the moved journal tabs");
+    CHECK(FNVLayoutProfileForModel(@"iPad99,9") == nil, "an unknown model matched a profile");
 }
 
 static void TestRenderSizeMatchesDisplay(void) {
@@ -488,6 +532,7 @@ int main(void) {
         TestResetAndPersistence();
         TestMigrationFromV1();
         TestDeviceProfile();
+        TestShippedProfilesAreWellFormed();
         TestRenderSizeMatchesDisplay();
         TestSettingsAndIni();
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:domain];

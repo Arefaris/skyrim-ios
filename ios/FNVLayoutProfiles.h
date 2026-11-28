@@ -32,3 +32,10 @@ NSDictionary *FNVLayoutProfileForThisDevice(void);
 
 // What to call it on screen ("iPad (A16)"), or nil when nothing matched.
 NSString *FNVLayoutProfileNameForThisDevice(void);
+
+// The same two, for a model named outright rather than asked of the system. The built-in
+// table only, without the FNV_LAYOUT_PROFILE override: this is how the tests reach a profile
+// for a device nobody here is holding, which is otherwise never exercised until somebody with
+// that iPad runs the app.
+NSDictionary *FNVLayoutProfileForModel(NSString *model);
+NSString *FNVLayoutProfileNameForModel(NSString *model);
