@@ -67,16 +67,23 @@ def main():
     host_sdk = 'macosx' if args.catalyst else 'iphoneos'
     sdk = subprocess.check_output(['xcrun','--sdk',host_sdk,'--show-sdk-path'],text=True).strip()
     cc = subprocess.check_output(['xcrun','--sdk',host_sdk,'--find','clang'],text=True).strip()
-    signature=hashlib.sha256(subprocess.check_output([cc,'--version'])+sdk.encode())
-    for header in sorted({p for directory in [R,I] for p in directory.rglob('*.h')}):
-        signature.update(str(header.relative_to(ROOT)).encode()+header.read_bytes())
-    config=signature.digest();old_manifest={}
+    # The cache key used to include every header under upstream/recomp and ios/, so editing any
+    # one of them rebuilt all 435 translation units -- a one-line change to a touch control cost
+    # seventeen minutes. What a unit actually depends on is what clang writes to a .d file, so
+    # that is what is recorded instead; see cache_lookup below.
+    config=hashlib.sha256(subprocess.check_output([cc,'--version'])+sdk.encode()).digest()
     if args.cache:
         args.cache.mkdir(parents=True,exist_ok=True)
-        if (args.cache/'manifest.json').exists():old_manifest=json.loads((args.cache/'manifest.json').read_text())
+        # The old scheme's objects are keyed differently and can never be hit again; its
+        # manifest is how we recognise one and clear it out rather than leaving gigabytes of
+        # unreachable .o files behind.
+        if (args.cache/'manifest.json').exists():
+            for stale in args.cache.glob('*.o'):stale.unlink(missing_ok=True)
+            (args.cache/'manifest.json').unlink(missing_ok=True)
+            print('object cache: cleared, the key has changed',flush=True)
     name = 'FNVShimProbe' if probe else 'FNVGame'
     sources = [I/'FNVApp.m',I/'FNVGameplayTouchView.m',I/'FNVPad.c',I/'FNVDisplay.c',H/'d3d9_metal.m']
-    sources += [I/f for f in ('FNVSettings.m','FNVSettingsCoordinator.m','FNVSettingsViewController.m','FNVLayoutStore.m','FNVLayoutEditorController.m')]
+    sources += [I/f for f in ('FNVSettings.m','FNVSettingsCoordinator.m','FNVSettingsViewController.m','FNVLayoutStore.m','FNVLayoutEditorController.m','FNVLayoutProfiles.m')]
     if probe:
         sources += [I/'FNVProbe.c', I/'ProbeRuntime.c']
         sources += [H/(s+'.c') for s in ['d3d9','dinput','com','gheap','input','sm2msl']]
@@ -105,6 +112,54 @@ def main():
             app=tmp/'Payload'/(name+'.app'); bindir=app; plist=app/'Info.plist'
             app.mkdir(parents=True)
             base=[cc,'-target','arm64-apple-ios18.0','-isysroot',sdk]
+        # Everything the build itself owns. Headers outside these -- the SDK, the toolchain --
+        # are pinned by the compiler version and SDK path in `config`, exactly as they were
+        # before, and are left out so a unit is not re-hashed against thousands of them.
+        dep_roots=[d.resolve() for d in [ROOT,args.generated,codec,ffmpeg] if d]
+        hashes={}
+        def filehash(path):
+            if path not in hashes:
+                try:hashes[path]=digest(Path(path))
+                except OSError:hashes[path]=''      # gone: never matches, so never a false hit
+            return hashes[path]
+        def read_deps(depfile):
+            # A make rule: "out.o: a.c b.h \<newline> c.h", spaces in paths escaped.
+            text=depfile.read_text().replace('\\\n',' ')
+            _,_,rest=text.partition(':')
+            found=set()
+            for token in rest.replace('\\ ','\0').split():
+                path=Path(token.replace('\0',' ')).resolve()
+                if any(root==path or root in path.parents for root in dep_roots):found.add(str(path))
+            return sorted(found)
+        def cache_lookup(key):
+            record=args.cache/(key+'.json')
+            if not record.exists():return None
+            try:entries=json.loads(record.read_text())['entries']
+            except Exception:return None
+            for entry in entries:
+                if all(filehash(path)==want for path,want in entry['deps'].items()):
+                    obj=args.cache/entry['object']
+                    # The object is verified, not just assumed present: a cache that lies is
+                    # worse than one that misses, and a truncated .o fails at link time with
+                    # nothing pointing back to here.
+                    if obj.exists() and digest(obj)==entry['osha']:return str(obj)
+            return None
+        def cache_store(key,depfile,built):
+            deps={path:filehash(path) for path in read_deps(depfile)}
+            stamp=hashlib.sha256((key+''.join(f'{p}:{h}' for p,h in sorted(deps.items()))).encode()).hexdigest()
+            obj=args.cache/(stamp+'.o')
+            os.replace(built,obj)
+            entry={'deps':deps,'object':obj.name,'osha':digest(obj)}
+            record=args.cache/(key+'.json')
+            entries=[]
+            if record.exists():
+                try:entries=[e for e in json.loads(record.read_text())['entries'] if e['object']!=obj.name]
+                except Exception:entries=[]
+            # A handful of header states per unit, so flipping between two branches stays warm
+            # without the cache growing without bound.
+            record.write_text(json.dumps({'entries':[entry]+entries[:5]}))
+            return str(obj)
+
         def compile_one(item):
             idx,source=item
             out=tmp/f'{idx}.o'
@@ -124,10 +179,13 @@ def main():
             if probe: flags.append('-DFNV_PROBE')
             elif not host_check: flags.append('-DRT_CALLTRACE')
             key=hashlib.sha256(config+json.dumps(base+flags).encode()+source.name.encode()+content).hexdigest()
-            stored=args.cache/(key+'.o') if args.cache else None
-            if stored and stored.exists() and digest(stored)==old_manifest.get(stored.name):return str(stored),True
-            run(base + flags + ['-c',str(compiled_source),'-o',str(out)])
-            if stored:os.replace(out,stored);out=stored
+            if args.cache:
+                hit=cache_lookup(key)
+                if hit:return hit,True
+            depfile=tmp/f'{idx}.d'
+            run(base + flags + (['-MD','-MF',str(depfile)] if args.cache else []) +
+                ['-c',str(compiled_source),'-o',str(out)])
+            if args.cache:return cache_store(key,depfile,out),False
             return str(out),False
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             compiled=list(pool.map(compile_one, enumerate(sources)))
@@ -135,8 +193,6 @@ def main():
         if probes and set(probes)!=matched_probes:raise ValueError('Requested diagnostic entries absent from generated source')
         if set(hybrid)!=matched_hybrid:raise ValueError('Requested hybrid camera sites absent from generated source')
         print(f'iOS objects: {sum(reused for _,reused in compiled)} reused, {sum(not reused for _,reused in compiled)} compiled',flush=True)
-        if args.cache:
-            (args.cache/'manifest.json').write_text(json.dumps({Path(path).name:digest(Path(path)) for path in objects},indent=2))
         if host_check:
             print(f'PASS: compiled {len(objects)} public game-host sources; no game inputs or package')
             return
