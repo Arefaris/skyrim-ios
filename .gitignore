@@ -28,3 +28,6 @@ Data/
 GameData/
 
 .DS_Store
+
+# Agent worktrees live inside the repository; never commit one.
+/.claude/
