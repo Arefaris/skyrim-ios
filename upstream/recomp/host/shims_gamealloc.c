@@ -16,6 +16,13 @@
 // block's bounds). Their RET immediates give the shape: RET 0xc, so three stack arguments, and
 // RET 0x8, so two.
 //
+// Measured, and it does not pay: six interleaved runs put the frame median at 38.8 ms with the
+// game's own allocator against 39.8 with ours, hitches at 4323 ms against 5100, and the footprint
+// 245 MiB higher, because this heap's power-of-two size classes round a request up further than
+// the engine's pools do. The mods' version of this fix addresses a Windows problem we do not have:
+// allocation here was never slow (a bump pointer, and nothing is zeroed), so there was nothing to
+// win. Kept, off, because the mechanism is sound and a better heap could change the answer.
+//
 // FNV_GAME_ALLOC=1 takes over; unset, every call is handed straight back to the translation, so
 // the default build behaves exactly as before. FNV_TRACE_GAMEALLOC=1 prints the first arguments
 // seen, which is how the signature gets confirmed by observation instead of by assumption.

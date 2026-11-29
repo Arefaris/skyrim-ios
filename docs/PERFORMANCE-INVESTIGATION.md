@@ -243,3 +243,39 @@ to someone who knows the Fallout tool of the same family. The Skyrim one is a `d
 limiter for the 64 Hz physics bug, which is irrelevant at the 28-40 fps this runs at. The
 critical-section and frame-pacing work belongs to the Fallout/New Vegas version, and whether any of
 it transfers to Skyrim is unverified. Our own measurements are the better guide.
+
+### Two fixes taken from the community, both measured, both rejected
+
+**Replacing the game's allocator with ours** -- the port's version of Crash Fixes'
+`UseOSAllocators=1`. It works: the game runs to the end of a scripted session with
+`MemoryManager::Allocate` and `::Deallocate` routed to this heap, and the heap report shows the
+traffic arrive (79 MB in size classes where there had been 3). It just does not pay:
+
+| | the game's own | ours |
+|---|---|---|
+| frame median | 38.8 ms | 39.8 ms |
+| hitch total | 4323 ms | 5100 ms |
+| peak footprint | 1845 MiB | 2090 MiB |
+
+The mods fix a Windows problem this port does not have. There, overflowing the first block means
+the engine asking the OS for more memory on the frame's thread; here `VirtualAlloc` is a bump
+pointer and nothing is zeroed, so the allocation was never the cost. The extra 245 MiB is this
+heap's power-of-two size classes rounding requests up further than the engine's own pools. The
+shim stays in the tree, off, because the mechanism (`emit.py --native`) is what a native zlib will
+need too.
+
+**Faulting pages in ahead of the guest**, to move 40,000 zero-fill faults off the thread the frame
+waits on. Two attempts, both unsafe, and the second one subtly so. Preparing the region just
+handed out means writing zeros behind a guest that has already started using it: the memory
+manager's block headers were erased and the game killed itself (`TerminateProcess 0xc0000417`,
+with 0xa4e9a3 and 0xa4ec70 on the stack -- its own allocator). Preparing the space *above* the bump
+pointer instead looks safe and is not: the allocator hands that space out while the helper thread
+is still writing in it, and it crashed two runs in three. Doing it properly needs a watermark the
+allocator honours before handing out memory, and the single surviving run gave 3532 ms of hitches
+against 3761 without it -- inside the noise, for 364 MiB more resident memory. Removed; the lesson
+is in `gheap.c` where the next person will look.
+
+So of the levers tried against the hitches -- native atomics, no redundant zeroing, no memory
+barriers, no shader prewarm, -O2, the game's allocator, prefaulting -- only `-O2` moved the frame
+and only the zeroing moved the memory. The hitches themselves are what the profile said they are:
+real, serial work, with zlib the largest single piece of it.

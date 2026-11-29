@@ -86,6 +86,9 @@ static WaitStat *wait_mine(void) {
     }
     return my_wait;
 }
+// Only calls that can actually block are timed. The game spins with Sleep(0) and zero-timeout
+// waits tens of thousands of times a frame, and two clock reads on each of those cost more than
+// everything being measured -- a first version of this accounting took about 40% of the frame.
 // Bracket a call that can block: host_wait_in() before it, host_wait_out() after.
 static uint64_t host_wait_in(int kind, uint32_t object) {
     WaitStat *w = wait_mine();
@@ -101,6 +104,7 @@ static void host_wait_out(int kind, uint32_t object, uint64_t t0) {
 }
 
 void host_wait_sleep(uint32_t ms, unsigned us) {   // Sleep() lives in shims_kernel32.c
+    if (!ms) { usleep(us); return; }               // Sleep(0) is a yield, and the common case
     uint64_t t0 = host_wait_in(WK_SLEEP, ms);
     usleep(us);
     host_wait_out(WK_SLEEP, ms, t0);
@@ -378,11 +382,12 @@ SHIM(SleepEx) {
 }
 SHIM(WaitForSingleObject) {
     uint32_t h=ARG(c,0),ms=ARG(c,1);
-    if(ms)diagnostic_state(c,"wait-one",h);
+    if(!ms) { RET(c,wait_one(h,0),2); return; }      // a zero timeout cannot block: not timed
+    diagnostic_state(c,"wait-one",h);
     uint64_t t0 = host_wait_in(WK_WAIT1, h);
     uint32_t result=wait_one(h,ms);
     host_wait_out(WK_WAIT1, h, t0);
-    if(ms)diagnostic_state(c,"wait-returned",h);
+    diagnostic_state(c,"wait-returned",h);
     RET(c,result,2);
 }
 SHIM(WaitForMultipleObjects) {
@@ -399,7 +404,7 @@ SHIM(WaitForMultipleObjects) {
         unsigned swap=order[j];order[j]=order[j-1];order[j-1]=swap;
     }
     if(ms)diagnostic_state(c,all?"wait-all":"wait-any",arr);
-    uint64_t wait_t0 = host_wait_in(WK_WAITN, arr);
+    uint64_t wait_t0 = ms ? host_wait_in(WK_WAITN, arr) : 0;
     struct timespec start; clock_gettime(CLOCK_MONOTONIC, &start);
     for (;;) {      // simple polling implementation: correct, not fast; revisit if it shows up in profiles
         if (all) {
@@ -408,13 +413,13 @@ SHIM(WaitForMultipleObjects) {
             for(unsigned i=0;i<n;i++)if(!can_acquire(types[i],objects[i]))ok=0;
             if(ok)for(unsigned i=0;i<n;i++)try_acquire(types[i],objects[i]);
             for(unsigned i=n;i>0;i--)pthread_mutex_unlock(&objects[order[i-1]]->m);
-            if (ok) { host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-returned",arr); RET(c, 0, 4); return; }
+            if (ok) { if(ms)host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-returned",arr); RET(c, 0, 4); return; }
         } else {
-            for (uint32_t i = 0; i < n; i++) if (wait_one(G32(arr + 4 * i), 0) == 0) { host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-returned",arr); RET(c, i, 4); return; }
+            for (uint32_t i = 0; i < n; i++) if (wait_one(G32(arr + 4 * i), 0) == 0) { if(ms)host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-returned",arr); RET(c, i, 4); return; }
         }
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
         int64_t ns=(int64_t)(now.tv_sec-start.tv_sec)*1000000000ll+now.tv_nsec-start.tv_nsec;
-        if (ms != 0xFFFFFFFFu && ns/1000000 >= ms) { host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-timeout",arr); RET(c, 0x102, 4); return; }
+        if (ms != 0xFFFFFFFFu && ns/1000000 >= ms) { if(ms)host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-timeout",arr); RET(c, 0x102, 4); return; }
         usleep(200);
     }
 }
