@@ -87,33 +87,52 @@ between Medium and High, and a shadow-blur value higher than even VeryHigh asks 
 the game or in our settings tells the player any of this, which is the point of this item. When
 the settings screen lands it should show which preset is active, and "Custom" when none is.
 
-## 4. The first use of an effect still costs a hitch, on every launch
+## 4. The first use of an effect costs a hitch — and it is not the shader
 
 Reported: the first fire spell hitches every time — after reinstalling, after quitting and
-reopening, and even after loading a save; after that first time it is free.
+reopening, and even after loading a save; after that first time it is free. The reasonable guess
+was that shaders are compiled again on every launch.
 
-Judge this again after item 0, because the switches on the device were restoring exactly the
-behaviour this describes. If it survives that, there are two known reasons it would:
-
-**The pipeline cache never gets written.** The log shows the write failing three times with
+**Measured, and that guess is wrong.** The log of that session says:
 
 ```
-[metal] pipeline cache write failed: Failed to generate machO: error: cannot pack ...
-expecting 'fragment' stage in pipeline no. '28'
+[env] FNV_PIPELINE_SYNC=1              <- the old behaviour, from the A/B switches
+compiles=346+0, 347 on the frame's thread, 61 ms in total
+compiles over 20 ms: 0
+pipelines.metallib: 5,421,888 bytes on disk, written 6 times this session
 ```
 
-Something is being added to the `MTLBinaryArchive` without a fragment stage, and one bad entry
-makes the whole archive unserialisable, so `pipelines.metallib` never lands and every launch
-starts from nothing.
+So shaders *are* being kept. Three hundred and forty-seven compiles cost 61 ms between them —
+about a fifth of a millisecond each, which is what a cache hit costs, not a compile. And the
+twelve slow frames of that whole session each spent between 0.0 and 13.4 ms compiling; all the
+rest of their time was the game's own work and the frame's thread blocking:
 
-**And even a working archive would not be enough.** It holds the back-end pipeline build, not the
-compile of the shader's MSL source, which is the expensive half. That half is served by Metal's
-own on-disk cache, which is per installation and outside our control. If the first-use cost is to
-go away across launches, we have to keep the compiled libraries ourselves — serialise them to a
-`.metallib` we own and load it at startup — rather than hope the system cache survives.
+```
+[slow] frame 1398 1115 ms = ... compile 13.4 ... + guest 1115.2 (this thread ran 216.6)
+[slow] frame 4215  573 ms = ... compile  0.6 ... + guest  572.8 (this thread ran  45.4)
+[slow] frame 1397  698 ms = ... compile  3.7 ... + guest  697.9 (this thread ran   0.0)
+```
 
-Pair that with a preparation step at launch that drains the prewarm queue before the player gets
-control, so what is left is paid once, in a place where waiting is acceptable.
+The hitch on first use is therefore **the one-time asset load for that effect** — its meshes,
+textures and sounds — not its pipeline. That matches the weapon-draw measurement taken on the
+Mac, where the 121 ms frame held 48 MB of heap growth, 5,569 page faults, 2 MB of upload and
+72 ms of waiting, and no compiling at all. It recurs after quitting because the game's asset
+cache starts empty in a new process, and after loading a save because the load flushes it.
+
+Which puts the fix in a different place than expected: those assets come out of the BSA archives
+through the game's own zlib, which the profile already sizes at about a fifth of the CPU in a
+loading burst. **Native zlib at guest `0x91d870`, and the BSA question, are the work that bears
+on this** — not the shader cache.
+
+Two smaller things stay true and are still worth doing:
+
+- Five of the eleven cache writes in that session failed with `expecting 'fragment' stage in
+  pipeline no. 27 / 28 / 44 / 55`. Something reaches the `MTLBinaryArchive` without a fragment
+  stage. Six writes did succeed, so the archive is not lost — but half the writes are being
+  thrown away.
+- The asynchronous pipeline change has still never been measured on the device the way it was
+  meant to be: that session ran with it switched off, and the device's Metal cache is warm, so a
+  fresh install is the only state where it can show. Judge it there, not in day-to-day play.
 
 ## 5. The crash on loading a save — watch, do not chase
 
