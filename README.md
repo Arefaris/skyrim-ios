@@ -149,6 +149,12 @@ than mocks. Nothing in the suite needs the game's files.
 ## Bring your own game
 
 No asset, executable or byte of Skyrim is in this repository, and `.gitignore` is written to keep
-it that way. The symbol tables under `symbols/skyrim/` are addresses and function boundaries
-derived from the retail executable, which is why this repository stays private. You need your own
-legally obtained copy of the game, and the port is useless without it.
+it that way. You need your own legally obtained copy of the game, and the port is useless without
+it.
+
+The same rule covers what is derived from the executable. `symbols/skyrim/functions.tsv` -- the
+78,497 function boundaries Ghidra found in `TESV.exe` -- is **not** in this repository and is
+ignored by git. `quick-install.sh` uses it when it is present beside the other symbol files, which
+turns hours of auto-analysis into a couple of minutes; with no such file it runs the full analysis
+on your own executable and reaches the same place unaided. Nothing in the build requires it to be
+published.
