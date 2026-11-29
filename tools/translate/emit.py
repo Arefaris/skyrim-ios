@@ -132,6 +132,7 @@ class FnEmitter:
     userops = []        # CALLOTHER index -> name (from <in>.userops.json)
     il_slots = {}       # IAT slot -> (op, nargs, import name): calls emitted as a native atomic
     il_used, il_calls = {}, 0   # the slots actually inlined, and how many call sites
+    native = set()      # entries the host replaces: translated as g_orig_<addr>, g_<addr> is the host's
 
     def __init__(self, fn):
         self.fn = fn
@@ -737,7 +738,9 @@ class FnEmitter:
                   f"#define X87_PRE {pre}\n#define X87_POST {post}\n#define X87_RET {ret}\n")
         undef = "#undef SAVE_REGS\n#undef LOAD_REGS\n#undef SAVE_ALL\n#undef LOAD_ENTRY\n#undef X87_PRE\n#undef X87_POST\n#undef X87_RET\n"
         e0 = fn["entry"]
-        name = f"g_{hx(e0)}"
+        # A function the host replaces keeps its translation under g_orig_<addr>, so the host's
+        # g_<addr> can hand work back to it for anything it does not mean to take over.
+        name = f"g_orig_{hx(e0)}" if e0 in self.native else f"g_{hx(e0)}"
         extra = [x for x in self.extras.get(e0, []) if x in self.addrs and x != e0]
         self.extra_emitted = extra
         if not extra:
@@ -810,10 +813,15 @@ def main():
     ap.add_argument("--extra", help="extra_entries.json from FixEntries.java")
     ap.add_argument("--exe", help="the translated PE: lets the interlocked imports be emitted as "
                                   "native atomics instead of host calls")
+    ap.add_argument("--native", default="", help="comma-separated guest entries the host implements; "
+                    "each is translated as g_orig_<addr> and the host defines g_<addr>")
     ap.add_argument("--x87-abi", action="store_true", help="carry only ST0/ST1 across calls (experimental, slower)")
     args = ap.parse_args()
     global X87_ABI
     X87_ABI = args.x87_abi
+    if args.native:
+        FnEmitter.native = {int(x, 16) for x in args.native.replace("0x", "").split(",") if x.strip()}
+        print(f"host-implemented entries: {', '.join(hx(a) for a in sorted(FnEmitter.native))}", file=sys.stderr)
     if args.exe:
         # only KERNEL32's: another DLL exporting one of these names would be another function
         FnEmitter.il_slots = {va: (IL_IMPORTS[name][0], IL_IMPORTS[name][1], name)
@@ -904,7 +912,8 @@ def main():
         if chunk and key != chunk_key:
             flush()
         chunk_key = key
-        ok.append((fn["entry"], name))
+        # the table must dispatch to the host's symbol, not to the translation it kept
+        ok.append((fn["entry"], f"g_{hx(fn['entry'])}" if fn["entry"] in FnEmitter.native else name))
         ok.extend((x, f"g_{hx(x)}") for x in em.extra_emitted)
         refs |= em.refs
         chunk.append(code)

@@ -161,6 +161,14 @@ static void gfree_u(uint32_t q) {
     freelist[c] = p;
 }
 
+// Does this heap know the pointer? Asked before taking a free that may belong to the game's own
+// allocator instead of ours; unlike gsize it answers no rather than aborting.
+int gheap_owns(uint32_t q) {
+    if (!q) return 0;
+    L; Allocation *a = allocation_find(q, 0); int owned = a && a->live; UL;
+    return owned;
+}
+
 static uint32_t gsize_u(uint32_t q){return q?allocation_check(q)->size:0;}
 uint32_t gsize(uint32_t q) { L;uint32_t n=gsize_u(q);UL;return n; }
 
@@ -175,11 +183,67 @@ static uint32_t grealloc_u(uint32_t q, uint32_t size) {
     return n;
 }
 
+// ---- faulting new pages ahead of the guest ----------------------------------------------------
+// A frame that hands the game 273 MB takes 40,000 zero-fill faults with it, on whichever thread
+// asked -- which during a cell load is the thread everything else is waiting for. The pages have
+// to become resident sooner or later; what matters is which thread pays and when. So a helper
+// thread writes one zero per page just after the region is handed out, ahead of the guest's own
+// first touch, and the frame thread meets memory that is already there.
+//
+// Bounded on purpose. Touching all of a 256 MB block would undo the footprint this heap just
+// stopped spending (a page nobody writes costs nothing), so only the first stretch of a region is
+// prepared -- enough to cover the burst that follows an allocation, not the whole reservation.
+// FNV_PREFAULT_MB=0 turns it off; the default is deliberately modest.
+#include <pthread.h>
+#include <pthread/qos.h>
+static struct { uint32_t addr, len; } prefault_q[64];
+static unsigned prefault_head, prefault_tail;
+static pthread_mutex_t prefault_lk = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t prefault_cv = PTHREAD_COND_INITIALIZER;
+static uint64_t st_prefault;
+
+static uint32_t prefault_limit(void) {
+    static long mb = -1;
+    // Off until it is shown to pay: FNV_PREFAULT_MB=64 turns it on for a measured run.
+    if (mb < 0) { const char *e = getenv("FNV_PREFAULT_MB"); mb = e ? atol(e) : 0; if (mb < 0) mb = 0; }
+    return (uint32_t)mb << 20;
+}
+static void *prefault_thread(void *unused) {
+    (void)unused;
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    for (;;) {
+        pthread_mutex_lock(&prefault_lk);
+        while (prefault_head == prefault_tail) pthread_cond_wait(&prefault_cv, &prefault_lk);
+        uint32_t addr = prefault_q[prefault_head & 63].addr, len = prefault_q[prefault_head & 63].len;
+        prefault_head++;
+        pthread_mutex_unlock(&prefault_lk);
+        // One zero per page. A read would map the shared zero page and leave the guest's first
+        // write to fault anyway, so it has to be a write -- and zero is what the page already reads.
+        for (uint32_t off = 0; off < len; off += 4096) MEM[addr + off] = 0;
+        __atomic_fetch_add(&st_prefault, len, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+static void prefault(uint32_t addr, uint32_t size) {
+    uint32_t limit = prefault_limit();
+    if (!limit) return;
+    if (size > limit) size = limit;
+    pthread_mutex_lock(&prefault_lk);
+    static int started;
+    if (!started) { pthread_t t; if (!pthread_create(&t, NULL, prefault_thread, NULL)) { pthread_detach(t); started = 1; } }
+    if (started && (unsigned)(prefault_tail - prefault_head) < 64) {
+        prefault_q[prefault_tail & 63].addr = addr; prefault_q[prefault_tail & 63].len = size;
+        prefault_tail++; pthread_cond_signal(&prefault_cv);
+    }
+    pthread_mutex_unlock(&prefault_lk);
+}
+
 static uint32_t gpages_u(uint32_t size) {
     brk_ = (brk_ + 0xFFFFu) & ~0xFFFFu;
     uint32_t p = bump((size + 0xFFF) & ~0xFFFu);
     st_bump_pages += (size + 0xFFF) & ~0xFFFu;
     st_zero_skipped += size;              // fresh from the bump pointer: already zero, not resident
+    prefault(p, size);                    // and made resident off this thread, a bounded stretch of it
     return p;
 }
 
@@ -203,7 +267,9 @@ void gheap_report(void) {
             (brk_ - HEAP_LO) >> 20, (HEAP_HI - HEAP_LO) >> 20, (unsigned long long)(st_bump_class >> 20),
             (unsigned long long)(st_bump_huge >> 20), (unsigned long long)(st_huge_freed >> 20),
             (unsigned long long)(st_bump_pages >> 20), (unsigned long long)(st_live >> 20));
-    fprintf(stderr, "[gheap] zeroed %llu MB on handing out, skipped %llu MB that was already zero\n",
-            (unsigned long long)(st_zero_needed >> 20), (unsigned long long)(st_zero_skipped >> 20));
+    fprintf(stderr, "[gheap] zeroed %llu MB on handing out, skipped %llu MB that was already zero, "
+            "%llu MB faulted in ahead of the guest\n",
+            (unsigned long long)(st_zero_needed >> 20), (unsigned long long)(st_zero_skipped >> 20),
+            (unsigned long long)(__atomic_load_n(&st_prefault, __ATOMIC_RELAXED) >> 20));
     UL;
 }

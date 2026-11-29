@@ -48,6 +48,10 @@ def main():
     # flag, so a variant build and the ordinary one keep their own objects side by side.
     p.add_argument('--define',action='append',default=[],metavar='NAME[=VALUE]',
                    help='extra -D passed to every unit; for measurement builds, not for release')
+    # The translated units were built at -O1 for years because nobody had measured the
+    # alternative. Six interleaved runs put the frame median at 30.6 ms against 28.1 for -O2, so
+    # -O2 is the default now; the flag is in the cache key like any other, so variants coexist.
+    p.add_argument('--opt',default='-O2',help='optimisation level for every unit (default -O2)')
     args = p.parse_args()
     probes=normalize(args.state_probes)
     hybrid=hybrid_input.normalize(args.hybrid_input,args.exe)
@@ -177,7 +181,7 @@ def main():
             compiled_source=source
             if matched:
                 compiled_source=tmp/('probe-'+source.name);compiled_source.write_bytes(content)
-            flags=['-O1','-I',str(H),'-I',str(R),'-I',str(I)]
+            flags=[args.opt,'-I',str(H),'-I',str(R),'-I',str(I)]
             if codec:flags+=['-DFNV_HAVE_VORBIS','-I',str(codec/'include')]
             if ffmpeg and source.name=='xaudio2.c':flags+=['-DSKYRIM_HAVE_FFMPEG','-I',str(ffmpeg/'include')]
             if source.suffix=='.m': flags.append('-fobjc-arc')

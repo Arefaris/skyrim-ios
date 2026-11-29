@@ -196,3 +196,50 @@ What follows from it:
 - Beyond that, no single function stands out: the remaining busy samples spread across dozens
   (mesh parsing, physics, the interface) at 1-5% each. That part is the broad cost of translated
   code being several times slower than native, and it has no shortcut.
+
+### -O2, which nobody had tried
+
+The translated units were compiled at `-O1` from the beginning, and the level had never been
+measured -- the build script had no way to pass another one. Six interleaved runs:
+
+| | `-O1` | `-O2` |
+|---|---|---|
+| frame median | 30.6 ms | **28.1 ms** |
+| hitch total | 4465 ms | 3663 ms |
+| the save-load frame | 1314 ms | 1125 ms |
+
+About 9% of frame time for a build flag, and nothing outside the noise on the hitches, which fits
+everything else measured here: the hitches are not instruction throughput. `-O2` is the default
+now. Compile time roughly doubles, which the per-unit object cache absorbs after the first build.
+
+### What the community already knew, and what of it applies
+
+Skyrim LE's stutter has been worked on for fourteen years, and one of its documented causes is
+exactly what the frame reports show from the inside. Sheson's memory patch (in SKSE 1.7+, and SSME
+before it) exists because the engine allocates two 256 MB blocks at startup and, when the first
+fills, allocates more -- which produces freezes, infinite loading screens and crashes. A 377 ms
+frame here grew the guest heap by 273 MB and took 40,000 page faults doing it.
+
+Two things follow, and the second is the stronger:
+
+- **Enlarging the first block**, which is what the patch does, cannot be applied the way the mods
+  apply it: SKSE injects a DLL and SSME edits the running process, while here the constant is
+  already compiled into the translated C, so patching the PE image would change nothing.
+- **Replacing the allocator outright**, which is what Crash Fixes' `UseOSAllocators=1` does ("it
+  completely disables Skyrim's memory allocator and uses regular C malloc, so memory blocks will
+  not exist anymore"), fits this port better than it fits Windows: `HeapAlloc` is already our own
+  heap, so routing the engine's manager to the same place leaves one allocator and no blocks to
+  overflow. `emit.py --native` leaves a chosen guest function to the host while keeping its
+  translation as `g_orig_<addr>`, so the shim can hand back anything it does not mean to take over.
+
+`MemoryManager::Allocate` and `::Deallocate` were identified from our own translation rather than
+from a published address: all six of the game's `VirtualAlloc` calls are in one module
+(0xa4c534-0xa4f870), `0xa48d60` is its most-called function (5,598 call sites; it reads the TLS
+array and indexes per-thread bins) and `0xa487b0` its second (4,900 sites; it takes a pointer and
+compares it against a block's bounds). `RET 0xc` and `RET 0x8` give the argument counts.
+
+A correction worth recording: the "Skyrim Stutter Remover" on Nexus is not what its name suggests
+to someone who knows the Fallout tool of the same family. The Skyrim one is a `d3d9.dll` frame
+limiter for the 64 Hz physics bug, which is irrelevant at the 28-40 fps this runs at. The
+critical-section and frame-pacing work belongs to the Fallout/New Vegas version, and whether any of
+it transfers to Skyrim is unverified. Our own measurements are the better guide.

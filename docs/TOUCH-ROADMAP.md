@@ -135,7 +135,36 @@ This is the deepest of the three: it needs the equipped form in the left hand an
 a flag. Equipping different things from a script is awkward, so the console (`player.equipitem`)
 is likely the way to drive the capture.
 
-## 7. Icons instead of text
+## 7. Mods: a manager and a browser
+
+Planned, and worth writing down now because it already constrains decisions being made for
+performance.
+
+**What can work.** Plugins and assets: `.esp`/`.esm`, loose files under `Data/`, replacement
+textures and meshes, `.bsa` archives. Those are read by the game itself, so the port does not have
+to understand them -- it has to put them in the right place and write a load order the engine
+reads (`plugins.txt`, and the archive list in the INI).
+
+**What cannot.** Anything that needs SKSE. SKSE is a DLL injected into a Windows process; there is
+no DLL loading here and nothing to inject into -- the game is compiled into the app. A mod browser
+has to say so plainly rather than offer a download that will not run. The useful consequence is
+that the fixes SKSE plugins exist to apply (the memory patch, Crash Fixes, Stutter Remover) are
+ours to apply directly in the host, where they are cheaper and always on.
+
+**Why it changes today's work.** A heavy mod list is exactly what overflows Skyrim's 256 MB memory
+block, which is the documented cause of its freezes and the thing `UseOSAllocators` in Crash Fixes
+replaces with plain `malloc`. Routing the game's allocator to ours is therefore not only today's
+hitch fix: it is what makes a modded install survive at all. Any work on the allocator should be
+sized for a modded game, not for vanilla.
+
+**What the manager needs from the app.** The container's `Documents/Skyrim/Data` is already visible
+in Finder and over USB, so installation can start as "drop a folder in". A manager on top of that
+needs: a list of what is installed, enable/disable without deleting, the load order, and conflict
+reporting by file path. A browser needs network access and a source's terms respected; Nexus has an
+API and rules about automated downloads, so that is a decision to take deliberately, not a feature
+to bolt on.
+
+## 8. Icons instead of text
 
 Every control is a circle with a word in it. They should become icons -- a round shield for
 block, a sword for attack, and so on. Text first, while the layout is still moving; icons once
