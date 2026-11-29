@@ -7,7 +7,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="${1:?usage: capture.sh <script-name> [probe-addresses]}"
 SCRIPT="$ROOT/scripts/capture/$NAME.script"
-[ -f "$SCRIPT" ] || { echo "нет сценария: $SCRIPT" >&2; exit 1; }
+[ -f "$SCRIPT" ] || { echo "no such script: $SCRIPT" >&2; exit 1; }
 export FNV_INPUT_SCRIPT="$SCRIPT"
 export FNV_DUMP_DIR="$ROOT/build/capture/$NAME"
 export FNV_NOVSYNC=1
@@ -18,12 +18,12 @@ export FNV_NOVSYNC=1
 if [ -d "$FNV_DUMP_DIR" ] && [ -n "$(ls -A "$FNV_DUMP_DIR" 2>/dev/null)" ]; then
     rm -rf "$FNV_DUMP_DIR.prev"
     mv "$FNV_DUMP_DIR" "$FNV_DUMP_DIR.prev"
-    echo "предыдущий прогон сохранён в $(basename "$FNV_DUMP_DIR").prev"
+    echo "previous run kept in $(basename "$FNV_DUMP_DIR").prev"
 fi
 mkdir -p "$FNV_DUMP_DIR"
-echo "старт $(date '+%H:%M:%S')"
+echo "start $(date '+%H:%M:%S')"
 timeout "${TIMEOUT:-420}" "$ROOT/scripts/run-mac.sh" >/dev/null 2>&1
-echo "exit=$? $(date '+%H:%M:%S')  снимков: $(ls "$FNV_DUMP_DIR"/mem_*.bin 2>/dev/null | wc -l | tr -d ' ')"
+echo "exit=$? $(date '+%H:%M:%S')  snapshots: $(ls "$FNV_DUMP_DIR"/mem_*.bin 2>/dev/null | wc -l | tr -d ' ')"
 # downscaled copies, so a frame can be looked at without opening a 9 MB png
 for f in "$FNV_DUMP_DIR"/frame_*.png; do
     case "$f" in *_s.png) continue;; esac

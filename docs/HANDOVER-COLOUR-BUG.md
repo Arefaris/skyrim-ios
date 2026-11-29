@@ -1,69 +1,67 @@
-# Решено: интерфейс терял порядок каналов
+# Solved: the interface lost its channel order
 
-Причина — заглушка `D3DXLoadSurfaceFromMemory` в `upstream/recomp/host/d3dx9.c`. Настоящая
-функция преобразует данные из `SrcFormat` в формат поверхности-приёмника. Наша принимала
-указатель и шаг строки, а пятый аргумент — формат источника — не читала вовсе и копировала
-байты как есть.
+The cause was the stub for `D3DXLoadSurfaceFromMemory` in `upstream/recomp/host/d3dx9.c`. The real
+function converts the data from `SrcFormat` into the destination surface's format. Ours took the
+pointer and the row pitch and never read the fifth argument -- the source format -- at all, copying
+the bytes through as they were.
 
-Scaleform строит градиенты интерфейса в `D3DFMT_A8B8G8R8` (порядок байт R, G, B, A) и грузит
-их в поверхности `D3DFMT_A8R8G8B8` (порядок B, G, R, A). Без преобразования в текстуре,
-объявленной как BGRA, оказывался RGBA.
+Scaleform builds the interface's gradients in `D3DFMT_A8B8G8R8` (byte order R, G, B, A) and loads
+them into `D3DFMT_A8R8G8B8` surfaces (order B, G, R, A). With no conversion, a texture declared as
+BGRA ended up holding RGBA.
 
-Проверка, которая это показала: в градиенте шкалы здоровья байты `b7 1d 1d ff`. Как BGRA они
-читаются `(29, 29, 183)`, как RGBA — `(183, 29, 29)`. Измеренный на экране цвет шкалы был
-`(29, 29, 192)`. После правки — `(162, 34, 35)`, мана `(46, 55, 109)`.
+The check that showed it: the health bar's gradient holds the bytes `b7 1d 1d ff`. Read as BGRA
+that is `(29, 29, 183)`; read as RGBA, `(183, 29, 29)`. The colour measured on screen was
+`(29, 29, 192)`. After the fix the bar reads `(162, 34, 35)` and magicka `(46, 55, 109)`.
 
-Трёхмерная графика не затрагивалась: её текстуры грузятся из DDS другим путём, а не через
-эту функцию. Поэтому баг выглядел как «только интерфейс».
+Three-dimensional graphics were never affected: their textures come from DDS by another path, not
+through this function. That is why the bug looked like "the interface only".
 
-Исправление в `d3d9_surface_load_fmt` (`upstream/recomp/host/d3d9.c`): переставляет красный и
-синий, когда одна сторона 32-битная RGBA, а другая 32-битная BGRA. Реализована только эта
-пара — единственная, которую игра запрашивает. Всё прочее копируется как раньше и один раз
-пишет в лог оба формата, чтобы следующий недостающий случай проявился сообщением, а не
-молча неверными цветами.
+The fix is in `d3d9_surface_load_fmt` (`upstream/recomp/host/d3d9.c`): it swaps red and blue when
+one side is 32-bit RGBA and the other 32-bit BGRA. Only that pair is implemented, because it is the
+only one the game asks for. Everything else is copied as before and logs both formats once, so the
+next missing case announces itself with a message instead of silently wrong colours.
 
-## Чего стоил поиск
+## What the hunt cost
 
-Сначала искал в рендерере — он выглядел графическим. Шесть версий подряд были проверены и
-отброшены: вывод кадра, транслятор шейдеров, декодер DXT, таблица форматов текстур, оба
-прочтения вершинного цвета, промежуточная поверхность.
+I looked in the renderer first, because the symptom looked graphical. Six consecutive theories were
+tested and dropped: frame output, the shader translator, the DXT decoder, the texture format table,
+both readings of the vertex colour, and the intermediate surface.
 
-Главная потеря времени — собственные сломанные измерения, а не сложность бага:
+The real loss of time was my own broken measurements, not the difficulty of the bug:
 
-- вырез кадра по старому имени файла читал прошлый буфер и дважды показал одинаковые цвета;
-- константы печатались у отрисовок, которые шейдером не пользуются;
-- массив `float psc[224][4]` индексировался как плоский, и печать выдавала мусор, похожий на
-  осмысленные нули; на нём выросли три версии подряд;
-- фильтры вида «первый подходящий» семь раз ловили серую рамку шкалы вместо её цветной
-  заливки, а на сером перестановка каналов невидима.
+- a frame crop keyed by an old filename read the previous buffer and showed the same colours twice;
+- constants were printed for draws that do not use the shader at all;
+- the `float psc[224][4]` array was indexed as if it were flat, and the dump produced garbage that
+  looked like meaningful zeros; three theories in a row were built on it;
+- "first match" filters caught the bar's grey frame seven times instead of its coloured fill, and a
+  channel swap is invisible on grey.
 
-Вывод на будущее: различать отрисовки интерфейса надо по месту на экране и по содержимому,
-а не по тому, что они связывают. Для этого в рендерере остались `FNV_FIND_DRAW`,
-`FNV_DUMP_PALETTE`, `FNV_SHADER_DUMP`, `FNV_DECL_DIAG` и `FNV_GPU_CAPTURE`.
+The lesson for next time: tell interface draws apart by where they land on screen and what they
+contain, not by what they bind. `FNV_FIND_DRAW`, `FNV_DUMP_PALETTE`, `FNV_SHADER_DUMP`,
+`FNV_DECL_DIAG` and `FNV_GPU_CAPTURE` were left in the renderer for exactly that.
 
-## Про сам файл захвата
+## About the capture file itself
 
-Он весит около 864 МБ и открывается не мгновенно. Если файл окажется порядка 40 КБ — он
-пустой, брать из него нечего; три первые попытки были именно такими, и Xcode о них честно
-сообщал «GPU Capture is empty».
+It is around 864 MB and does not open instantly. A file of about 40 KB is an empty one with nothing
+in it to read; the first three attempts were exactly that, and Xcode said so plainly with "GPU
+Capture is empty".
 
-Пересъёмка, если понадобится другой момент:
+To capture again at a different moment, from the repository root:
 
-    cd /Users/vladyslavfishman/Documents/code/sky-ios/skyrim-ios
     METAL_CAPTURE_ENABLED=1 FNV_GPU_CAPTURE="$PWD/build/frame2.gputrace" \
       FNV_GPU_CAPTURE_FRAME=3900 ./scripts/capture.sh bars
 
-Кадр задаётся переменной `FNV_GPU_CAPTURE_FRAME`; по умолчанию 3900, к этому моменту обе
-шкалы уже на экране. Сценарий `scripts/capture/bars.script` грузит сейв, наносит игроку урон
-через консоль (появляется шкала здоровья) и колдует заклинание левой рукой (появляется шкала
-маны). Предыдущий прогон не стирается — он переезжает в папку с суффиксом `.prev`.
+The frame is chosen with `FNV_GPU_CAPTURE_FRAME`; the default of 3900 is late enough that both bars
+are on screen. `scripts/capture/bars.script` loads a save, damages the player through the console
+(which brings up the health bar) and casts a spell from the left hand (which brings up magicka).
+The previous run is not deleted -- it moves to a directory with a `.prev` suffix.
 
-Пересборка после смены кадра не нужна: момент читается из переменной окружения.
+No rebuild is needed to change the moment: it is read from the environment.
 
-## Чего делать не надо
+## What not to do
 
-- Не менять код и не собирать — сборка требует Xcode SDK и занимает минуты, а задача здесь
-  в том, чтобы **прочитать факты**.
-- Не перепроверять пункты из списка «уже проверено».
-- Не делать выводов по серым и белым элементам интерфейса: на них перестановка каналов
-  не видна, и именно это сбивало поиск семь раз подряд.
+- Do not change code and do not build: a build needs the Xcode SDK and takes minutes, and the task
+  here is to **read the facts**.
+- Do not re-check the theories listed above as already tested.
+- Do not draw conclusions from grey or white interface elements: a channel swap does not show on
+  them, and that is what derailed the hunt seven times over.

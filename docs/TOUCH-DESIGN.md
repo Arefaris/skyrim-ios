@@ -1,172 +1,181 @@
-# Тач-управление Skyrim на iPad — проект
+# Touch controls for Skyrim on iPad — the design
 
-## Главная проблема: камера против кнопок
+## The central problem: the camera against the buttons
 
-В Diablo Immortal камера изометрическая и не вращается, поэтому правую половину экрана
-можно целиком отдать кнопкам. В Skyrim камера вращается постоянно — и это меняет всё.
+In Diablo Immortal the camera is isometric and does not rotate, so the whole right half of the
+screen can be given to buttons. In Skyrim the camera rotates constantly, and that changes
+everything.
 
-[Руководство Microsoft по тач-раскладкам](https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/game-streaming/building-touch-layouts/game-streaming-tak-designers-guide?view=gdk-2604)
-формулирует ровно эту ловушку: кнопку атаки нельзя ставить у края экрана, потому что
-игроку **не хватит места для свайпа** — палец упрётся в кнопку и камера не довернётся.
-Их рекомендация: сдвигать боевые кнопки к центру, а край оставлять свободным.
+[Microsoft's guide to touch layouts](https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/game-streaming/building-touch-layouts/game-streaming-tak-designers-guide?view=gdk-2604)
+names exactly this trap: the attack button must not sit at the edge of the screen, because the
+player is then **left with no room to swipe** -- the thumb runs into the button and the camera
+stops turning. Their recommendation is to move combat buttons towards the centre and leave the
+edge free.
 
-Оттуда же второе: **приоритетный способ управления камерой — гироскоп**, потому что он
-полностью освобождает правый палец. Свайп или правый стик — запасной вариант.
+From the same guide: **the preferred way to drive the camera is the gyroscope**, because it frees
+the right thumb entirely. A swipe, or a right stick, is the fallback.
 
-И третье, важное для моей текущей реализации: камеру нельзя строить на дельтах
-перетаскивания. Палец остановился — дельты кончились — камера встала, хотя игрок всё ещё
-держит палец и ждёт поворота. Правильная модель — **непрерывная**: отклонение держится,
-пока палец удерживается в стороне от точки касания. Сейчас у меня именно дельты с
-удержанием 60 мс, и это надо переделать.
+And a third point, which matters for the implementation as it stands: the camera must not be built
+on drag deltas. The finger stops, the deltas stop, the camera stops -- while the player is still
+holding the finger out and waiting for the turn. The correct model is **continuous**: the deflection
+holds for as long as the finger is held away from where it touched down. What exists today is
+deltas with a 60 ms hold, and that has to be rebuilt.
 
-## Предлагаемая раскладка
+## The proposed layout
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ [компас, здоровье — интерфейс игры]                          │
+│ [compass, health — the game's own interface]                 │
 │                                                              │
-│              ЗОНА КАМЕРЫ (свайп где угодно,                  │
-│              кроме активных элементов)                       │
+│              CAMERA AREA (swipe anywhere except              │
+│              on an active element)                           │
 │                                                              │
-│                                        [крик]  [магия]       │
-│                                   [блок]    ⬤ АТАКА          │
-│   ◎ движение                        [прыжок] [избранное]     │
-│   (плавающий)                 [красться] [активация]         │
+│                                       [shout]  [magic]       │
+│                                  [block]    ⬤ ATTACK         │
+│   ◎ movement                       [jump]  [favourites]      │
+│   (floating)                 [sneak]  [activate]             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-**Левый палец — движение.** Плавающий стик: появляется там, где палец коснулся левой
-половины. Так делает Diablo Immortal, и для движения это объективно удобнее фиксированного.
+**The left thumb moves.** A floating stick: it appears wherever the thumb touches the left half.
+Diablo Immortal does this, and for movement it is plainly better than a fixed one.
 
-**Правый палец — двойная роль.** Большая кнопка атаки (⬤, диаметром около 90 pt) стоит
-не в углу, а отступив от правого края примерно на 110 pt — ровно по рекомендации Microsoft,
-чтобы оставался ход для свайпа камерой. Вокруг неё дугой — малые кнопки по 56 pt.
+**The right thumb has two jobs.** The large attack button (⬤, about 90 pt across) does not sit in
+the corner but about 110 pt in from the right edge -- exactly as Microsoft recommends, so that room
+is left for a camera swipe. Smaller 56 pt buttons arc around it.
 
-**Свободная площадь сверху и справа от дуги — зона камеры.** Свайп в любом месте, где нет
-активного элемента, вращает камеру. Кнопки работают как острова: касание по кнопке не
-начинает поворот камеры, касание мимо — начинает.
+**The free area above and to the right of the arc is the camera.** A swipe anywhere without an
+active element rotates it. The buttons act as islands: a touch on a button does not begin a camera
+turn, a touch beside one does.
 
-**Drag-from-attack.** Удержание атаки с протяжкой доворачивает камеру, не отпуская удара.
-Этот приём уже есть в исходном FNV-слое и в Skyrim он важен: иначе нельзя бить и
-поворачиваться одновременно.
+**Drag-from-attack.** Holding attack and dragging turns the camera without releasing the blow. The
+gesture already exists in the original FNV layer and matters in Skyrim: without it you cannot
+strike and turn at the same time.
 
-## Контекстная главная кнопка
+## A contextual main button
 
-Большая кнопка меняется по состоянию игры, как вы и просили:
+The large button changes with the state of the game:
 
-| Состояние | Кнопка |
+| State | Button |
 |---|---|
-| Обычное | Атака правой рукой |
-| Есть цель для взаимодействия | Активация (поговорить, открыть, подобрать) |
-| Открыто меню/диалог | Подтвердить |
-| Идёт ролик | Пропустить |
+| ordinary | attack with the right hand |
+| something is there to interact with | activate (talk, open, pick up) |
+| a menu or dialogue is open | confirm |
+| a video is playing | skip |
 
-Технически это читается из состояния игры: Skyrim показывает подсказку активации, когда
-прицел наведён на объект. Нужно найти, где это состояние доступно host-слою.
+Technically this comes from the game's own state: Skyrim shows its activation prompt when the
+crosshair is on an object. What has to be found is where that state is visible to the host layer.
 
-## Гироскоп
+## The gyroscope
 
-Стоит сделать как опцию: по рекомендации Microsoft это лучший способ управления камерой
-на тач-устройстве. В FNV-слое гироскоп упоминался в документации, но в коде его нет —
-надо писать с нуля через CoreMotion. Режимы: выключен, только при блоке/прицеливании,
-всегда.
+Worth having as an option: by Microsoft's recommendation it is the best way to drive a camera on a
+touch device. The FNV layer mentions a gyroscope in its documentation but has none in its code, so
+this is written from scratch through CoreMotion. Modes: off, only while blocking or aiming, always.
 
-## Настройки
+## Settings
 
-Экран настроек поверх игры, вызывается жестом (удержание четырьмя пальцами уже
-зарезервировано в исходном проекте под восстановление редактора).
+A settings screen over the game, opened by a gesture (a four-finger hold is already reserved by the
+original project for recovering the editor).
 
-**Управление:** размер кнопок, прозрачность, положение (перетаскиванием), радиус и зона
-стика, чувствительность камеры отдельно по осям, инверсия, мёртвая зона, режим гироскопа,
-показать/скрыть отдельные кнопки.
+**Controls:** button size, opacity, position (by dragging), the stick's radius and zone, camera
+sensitivity per axis, inversion, dead zone, gyroscope mode, show or hide individual buttons.
 
-**Графика:** render scale (сейчас 65%), апскейлер MetalFX/билинейный, сглаживание,
-качество теней, дальность прорисовки, `iTexMipMapSkip` — то, чем я сейчас правлю память
-вручную через INI.
+**Graphics:** render scale (65% today), the upscaler (MetalFX or bilinear), anti-aliasing, shadow
+quality, draw distance, `iTexMipMapSkip` -- the things currently edited by hand in the INI.
 
-Все значения сохраняются в `NSUserDefaults` и применяются без перезапуска, кроме
-render scale.
+Everything is stored in `NSUserDefaults` and applied without a restart, except the render scale.
 
-## Что из этого следует делать в каком порядке
+## The order to do this in
 
-1. Непрерывная модель камеры вместо дельт — это исправление, а не улучшение.
-2. Раскладка: большая контекстная кнопка + дуга малых, с отступом от края.
-3. Настройки управления (размер, положение, прозрачность, чувствительность).
-4. Настройки графики.
-5. Гироскоп.
+1. The continuous camera model instead of deltas -- a fix, not an improvement.
+2. The layout: a large contextual button and an arc of small ones, held off the edge.
+3. Control settings (size, position, opacity, sensitivity).
+4. Graphics settings.
+5. The gyroscope.
 
 ---
 
-# Тач во всём интерфейсе: меню, инвентарь, навыки
+# Touch across the whole interface: menus, inventory, skills
 
-Цель: тыкать пальцем прямо в пункт списка, а не доходить до него стрелками.
+The goal: put a finger on the list entry itself instead of walking to it with arrows.
 
-## Почему это не просто «добавить обработчик»
+## Why this is not just "add a handler"
 
-Меню Skyrim ведут себя по-разному в зависимости от `bGamepadEnable`:
+Skyrim's menus behave differently depending on `bGamepadEnable`:
 
-| `bGamepadEnable` | Поведение меню | Ввод |
+| `bGamepadEnable` | Menu behaviour | Input |
 |---|---|---|
-| `1` (сейчас у нас) | Консольный стиль: подсвеченный пункт | D-pad + A/B |
-| `0` | Курсор мыши | Мышь + клавиатура |
+| `1` (what we run) | console style: a highlighted entry | D-pad and A/B |
+| `0` | a mouse cursor | mouse and keyboard |
 
-То есть **прямое попадание пальцем в пункт возможно только во втором режиме** — в первом движок вообще не знает понятия «координата указателя в меню», там есть лишь индекс выделения.
+So **touching an entry directly is only possible in the second mode** -- in the first the engine has
+no notion of a pointer coordinate inside a menu at all, only an index of what is highlighted.
 
-## Четыре пути, и только два реальных
+## Four routes, of which two are real
 
-**A. Перейти на режим мыши и клавиатуры целиком.** Ставим `bGamepadEnable=0`, курсор водим пальцем, тап — клик.
-*За:* меню становятся честно тач-управляемыми, включая инвентарь, навыки, карту и диалоги.
-*Против:* геймплей тоже переезжает на клавиатуру, и всё управление надо перекладывать с XInput на скан-коды.
-*Чего это стоит на самом деле — меньше, чем кажется:* в `fnv_move` уже есть ветка синтеза WASD для неаналогового режима, а таблицу клавиш можно достать тем же способом, что и геймпадную — из `interface/controls/pc/controlmap.txt` в том же BSA. Камеру придётся переводить с правого стика на относительные движения мыши.
+**A. Move to mouse and keyboard entirely.** Set `bGamepadEnable=0`, drive the cursor with a finger,
+tap as click.
+*For:* the menus become genuinely touch-driven, inventory, skills, map and dialogue included.
+*Against:* gameplay moves to the keyboard too, and all of the input has to be shifted from XInput to
+scan codes.
+*What it actually costs is less than it looks:* `fnv_move` already has a branch that synthesises
+WASD for the non-analogue mode, and the key table can be obtained the same way the gamepad one was
+-- from `interface/controls/pc/controlmap.txt` in the same BSA. The camera would have to move from
+the right stick to relative mouse motion.
 
-**B. Переключать режим на лету.** Геймпад в бою, мышь в меню.
-*Против:* движок читает настройку при инициализации, перечитывание на ходу не предусмотрено. Скорее всего неосуществимо без правки памяти.
+**B. Switch the mode on the fly.** Gamepad in combat, mouse in menus.
+*Against:* the engine reads the setting at initialisation and has no provision for re-reading it.
+Most likely impossible without patching memory.
 
-**C. Тап превращать в нажатия стрелок.** Посчитать, сколько раз нажать «вниз», чтобы дойти до нужного пункта.
-*Против:* нужно знать текущий индекс выделения, то есть читать состояние игры. Та самая заглушка `fnv_sample_game_context()`.
+**C. Turn a tap into arrow presses.** Work out how many times to press "down" to reach the entry.
+*Against:* it needs the current highlight index, which means reading the game's state -- the very
+thing `fnv_sample_game_context()` stubs out.
 
-**D. Абсолютное позиционирование курсора через «слам».** Загнать курсор в угол огромной дельтой, затем сдвинуть на точную величину.
-*Против:* работает только если курсор в меню вообще существует, то есть требует сначала A.
+**D. Absolute cursor positioning by "slamming".** Drive the cursor into a corner with an enormous
+delta, then move it by an exact amount.
+*Against:* only works if a menu cursor exists at all, which requires A first.
 
-## Предлагаемый порядок
+## The proposed order
 
-1. Достать `interface/controls/pc/controlmap.txt` из BSA — узнать точные клавиши, как уже сделали для геймпада.
-2. Прототип режима A на отдельной сборке: `bGamepadEnable=0`, курсор от пальца, тап как клик. Проверить, что меню действительно отзываются на курсор.
-3. Если отзываются — переложить боевое управление на скан-коды и камеру на дельты мыши.
-4. Жесты поверх: перетаскивание для прокрутки списков, двойной тап для «взять всё», свайп для переключения вкладок инвентаря.
+1. Pull `interface/controls/pc/controlmap.txt` out of the BSA -- learn the exact keys, as was
+   already done for the gamepad.
+2. Prototype mode A in a separate build: `bGamepadEnable=0`, cursor from the finger, tap as click.
+   Confirm the menus really do respond to a cursor.
+3. If they do, move combat input to scan codes and the camera to mouse deltas.
+4. Gestures on top: drag to scroll lists, double tap for "take all", swipe to change inventory tabs.
 
-Шаг 2 дешёвый и отвечает на главный вопрос. Пока он не сделан, остальное — предположения.
+Step 2 is cheap and answers the central question. Until it is done, the rest is supposition.
 
 ---
 
-# Физический геймпад и отключение тача
+# A physical gamepad, and turning touch off
 
-## Текущее состояние: геймпад не работает вовсе
+## Where this stands: the gamepad does not work at all
 
-Принимающая половина уже на месте — `fnv_pad_physical_state()` и `fnv_pad_connected()` я перенёс
-из macOS-слоя, и `fnv_pad_snapshot()` умеет смешивать физический ввод с тачем так, что стики
-перебивают палец только когда реально отклонены. Но **вызывать их некому**: фреймворк
-`GameController` в iOS-слое не подключён ни строчкой, так что подключённый геймпад сегодня не
-делает ничего.
+The receiving half is in place -- `fnv_pad_physical_state()` and `fnv_pad_connected()` were carried
+over from the macOS layer, and `fnv_pad_snapshot()` mixes physical input with touch so that the
+sticks override a finger only when they are actually deflected. But **nothing calls them**: the
+`GameController` framework is not wired into the iOS layer by a single line, so a connected gamepad
+does nothing today.
 
-В `macos/FNVApp.m` всё необходимое написано: перебор `GCController.controllers`,
-`startWirelessControllerDiscoveryWithCompletionHandler:`, уведомления
-`GCControllerDidConnectNotification` и `GCControllerDidDisconnectNotification`.
+Everything needed is written in `macos/FNVApp.m`: walking `GCController.controllers`,
+`startWirelessControllerDiscoveryWithCompletionHandler:`, and the
+`GCControllerDidConnectNotification` / `GCControllerDidDisconnectNotification` notifications.
 
-## Что сделать
+## What to do
 
-1. Перенести работу с `GameController` из macOS-слоя, добавить фреймворк в линковку.
-2. Опрашивать `GCExtendedGamepad` каждый кадр в том же тике `CADisplayLink`, который уже
-   пересылает отклонение камеры, и отдавать состояние в `fnv_pad_physical_state()`.
-3. Настройка **«Экранное управление»** с тремя значениями:
-   - *Всегда* — как сейчас;
-   - *Никогда* — оверлей скрыт, играем только геймпадом;
-   - *Автоматически* (по умолчанию) — оверлей исчезает при подключении геймпада и
-     возвращается при отключении.
+1. Carry the `GameController` work over from the macOS layer and add the framework to the link.
+2. Poll `GCExtendedGamepad` every frame in the same `CADisplayLink` tick that already forwards the
+   camera deflection, and hand the state to `fnv_pad_physical_state()`.
+3. An **"On-screen controls"** setting with three values:
+   - *Always* -- as it is now;
+   - *Never* -- the overlay is hidden, play with the gamepad only;
+   - *Automatically* (the default) -- the overlay disappears when a gamepad connects and comes back
+     when it disconnects.
 
-Третий режим стоит сделать основным: он не требует от игрока ничего помнить, а подключение и
-отключение геймпада уже приходит уведомлениями.
+The third should be the default: it asks the player to remember nothing, and connection and
+disconnection already arrive as notifications.
 
-Скрывать надо именно отрисовку и хит-тест, но не трогать движение и камеру: с геймпадом их
-заполнит `fnv_pad_physical_state()`, а `fnv_analog_enabled()` уже возвращает `analog || connected`,
-то есть аналоговый режим включится сам.
+What has to be hidden is the drawing and the hit testing, not movement and the camera: with a
+gamepad those are filled by `fnv_pad_physical_state()`, and `fnv_analog_enabled()` already returns
+`analog || connected`, so the analogue mode turns itself on.

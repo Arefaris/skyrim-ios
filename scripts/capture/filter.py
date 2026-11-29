@@ -24,17 +24,17 @@ for off in range(0,N,step):
     for i,(b,d) in enumerate(zip(cb,cd)):
         if d and not b: cand.append(off+i)
 dw=sorted({c&~3 for c in cand})
-print("кандидатов-байт:",len(cand)," dword-слотов:",len(dw))
+print("candidate bytes:",len(cand)," dword slots:",len(dw))
 rows=[]
 for o in dw:
     vm,vp=u32(MENU[0],o),u32(PLAY[0],o)
     if any(u32(x,o)!=vm for x in MENU) or any(u32(x,o)!=vp for x in PLAY): continue
     rows.append((o,vm,vp))
-print("прошли все 10 снимков:",len(rows))
+print("survived all 10 snapshots:",len(rows))
 small=[r for r in rows if r[1]<64 and r[2]<64]
-print("\n=== булевоподобные (%d) ==="%len(small))
+print("\n=== boolean-looking (%d) ==="%len(small))
 for o,vm,vp in small:
-    print("  %#010x   меню=%-4d геймплей=%-4d"%(BASE+o,vm,vp))
-print("\n=== остальные, первые 40 ===")
+    print("  %#010x   menu=%-4d gameplay=%-4d"%(BASE+o,vm,vp))
+print("\n=== the rest, first 40 ===")
 for o,vm,vp in [r for r in rows if r not in small][:40]:
-    print("  %#010x   меню=%#-12x геймплей=%#x"%(BASE+o,vm,vp))
+    print("  %#010x   menu=%#-12x gameplay=%#x"%(BASE+o,vm,vp))

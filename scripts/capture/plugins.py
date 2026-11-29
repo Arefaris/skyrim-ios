@@ -15,6 +15,6 @@ o += sw*sh*(4 if ver>=12 else 3)
 formver=b[o]; o+=1
 psize=struct.unpack_from('<I',b,o)[0]; o+=4
 cnt=b[o]; o+=1
-print("formVersion=%d  плагинов: %d"%(formver,cnt))
+print("formVersion=%d  plugins: %d"%(formver,cnt))
 for i in range(cnt):
     n,o=w(o); print("   ",n)

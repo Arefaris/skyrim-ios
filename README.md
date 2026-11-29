@@ -1,257 +1,154 @@
-# The Elder Scrolls V: Skyrim (32-bit LE) for macOS (Apple Silicon)
+# Skyrim on iPad and iPhone
 
-A native Apple Silicon (`arm64`) macOS port of **The Elder Scrolls V: Skyrim** (32-bit DirectX 9 "Oldrim", build `1.9.32.0.8`) using **x86-to-C/ARM64 static recompilation** and direct **Direct3D 9 → Apple Metal** translation, packaged as a standalone `Skyrim.app` bundle with no Wine, CrossOver, Rosetta 2, or virtual machines required.
+A native `arm64` iOS/iPadOS port of **The Elder Scrolls V: Skyrim** (32-bit DirectX 9 "Oldrim",
+build `1.9.32.0.8`), built by **static recompilation**: the game's x86 machine code is translated
+to C ahead of time and compiled into the app, so nothing is emulated or JIT-compiled at runtime.
+Direct3D 9 is translated straight to **Metal** — no Wine, no DXVK, no MoltenVK, one layer.
 
-> **Status:** Active porting effort adapted from the Fallout: New Vegas macOS static recompiler architecture.
+Bring your own game: this repository holds the port, never the game.
 
-## Quick Start
+---
 
-**What you need upfront:**
-1. An **Apple Silicon Mac** (M1 or newer) running **macOS 14 (Sonoma)** or later.
-2. **Your own Steam PC copy** of original 32-bit *Skyrim* (AppID `72850`, patch `1.9.32.0.8` — not Special/Anniversary Edition). No manual pre-download needed — if no local copy is found, `./quick-install.sh` offers to install `steamcmd` and download your game directly from Steam (or run `./quick-install.sh --download`).
+## What this is based on, and who wrote it
 
-**Build & install:**
+The port is an intersection of three projects. Almost none of the machinery here is mine; what is
+mine is joining them and what is listed under "What was added here".
+
+| Project | Author | What it provides |
+|---|---|---|
+| **[Fallout-NV-MacOS](https://github.com/thetheoryofR/Fallout-NV-MacOS)** | **thetheoryofR** | The static recompiler itself — a bring-your-own-game x86→C/ARM64 translator — plus the Win32/COM host, the first D3D9→Metal renderer and the Unicorn-based fallback interpreter. **MIT**, kept verbatim in [`upstream/LICENSE`](upstream/LICENSE). |
+| **[FNV-iOS-Shim](https://github.com/arjuk95-dot/FNV-iOS-Shim)** | **arjuk95-dot** | The iOS layer: the UIKit application, the touch overlay and its gesture model, the floating movement stick, the layout editor, `AVAudioEngine` mixing, the Ogg/Vorbis bridge, `AVFoundation` video and the DirectShow pull source. |
+| **[Skyrim-macOS-Port](https://github.com/pedroh77/Skyrim-macOS-Port)** | **pedroh77** | Everything Skyrim-specific: the renderer grown to Skyrim's scale, the XAudio2 implementation, the Steam shims, the Ghidra analysis scripts and the symbol tables for `TESV.exe` (78,497 functions). The base this repository was forked from. |
+| **[macIV](https://github.com/tanmayisdumb/macIV)** | **tanmayisdumb** | App bundle packaging and the shape of `quick-install.sh`. |
+
+Also relied on: **[Ghidra](https://ghidra-sre.org/)** for the disassembly and p-code the translator
+consumes, **[Steamless](https://github.com/atom0s/Steamless)** by **atom0s** for removing SteamStub
+from the player's own executable, **Unicorn**, **libogg/libvorbis** and **FFmpeg**.
+
+Neither FNV-iOS-Shim nor Skyrim-macOS-Port ships a license file, so their terms are unstated. This
+repository is private and personal; nothing here is redistributed, and anyone wanting to publish
+work derived from those two should ask their authors first.
+
+### What was added here
+
+- The iOS layer brought back onto the Skyrim base, which had replaced it with a macOS one.
+- Touch controls reworked for Skyrim: a contextual main button, per-layout placement for gameplay
+  and menus, a conversation state read out of the game, and control layouts shipped per device
+  model (`ios/FNVLayoutProfiles.m`).
+- A settings screen (render scale, upscaler, anti-aliasing, shadows, FOV, controls).
+- Interlocked imports translated into native ARM64 atomics instead of host calls — 11,011 call
+  sites (`tools/translate/emit.py`, `rt.h`).
+- A guest heap that stops zeroing memory the kernel already zeroed, which took about 700 MB off
+  the resident footprint on the device.
+- The frame diagnostics the performance work needed: per-frame page faults, heap growth, host
+  import counts, and whether the frame's thread was computing or waiting.
+
+---
+
+## Where it stands
+
+Verified on the author's own hardware, not promised for anyone else's.
+
+| | |
+|---|---|
+| iPad (`iPad15,7`, A16) | runs; 28-29 fps median at 100% render scale, 2360×1640 |
+| iPhone 15 (`iPhone15,4`, A16) | the app runs; game data not yet copied to it |
+| Mac (Apple Silicon) | runs as a Mac Catalyst build, which is the development loop |
+| What limits the frame | the GPU: median 31-38 ms against a 35 ms frame, 14 ms of it waiting for the drawable |
+| Resident memory | ~1.9 GB on the device |
+| Known problem | hitches of 200-850 ms, while loading and occasionally in play. Measured, not guessed: the frame's thread is not computing during them but waiting on the game's own worker threads. Shader compilation is **not** the cause — it costs 2.9 s on the first launch after an install and 62 ms on every launch after. See [`docs/PERFORMANCE-INVESTIGATION.md`](docs/PERFORMANCE-INVESTIGATION.md). |
+
+---
+
+## What you need
+
+- An **Apple Silicon Mac** with **Xcode** (the iOS SDK; a beta is fine) — the build happens here.
+- **Your own PC copy of Skyrim LE**, patch `1.9.32.0.8` (Steam AppID `72850`). Not Special or
+  Anniversary Edition: those are 64-bit DirectX 11 and nothing here applies to them.
+- An **iPhone or iPad on iOS/iPadOS 18 or later** with about 10 GB free.
+- A way to install an unsigned app on your own device — a free Apple ID with a sideloading tool, or
+  a container app. Signing and installing is yours to do; this repository produces an unsigned IPA.
+
+## Building
+
+The translation of `TESV.exe` is shared with the macOS build and is what `quick-install.sh`
+produces, so that runs once first:
 
 ```sh
 ./quick-install.sh
 ```
 
-`quick-install.sh` guides you through the rest interactively:
-- If **Apple Command Line Tools** are missing, it offers to launch `xcode-select --install` and wait until finished.
-- If **[Homebrew](https://brew.sh/)** is missing, it explains where Homebrew lives (`/opt/homebrew`) and that removing it later requires its official uninstall script, then asks for confirmation before installing it.
-- It automatically installs the temporary build/download tools it needs (`ghidra`, `unicorn`, `cmake`, `ffmpeg`, plus `steamcmd` and `mono` for SteamStub DRM when needed) — none are required to play once `Skyrim.app` is built (see [Notes on Cleanup](#notes-on-cleanup)).
-- If no local Skyrim folder is found, it lets you **download from Steam via `steamcmd`** (AppID `72850`) or **enter / drag-and-drop** a Skyrim folder, `TESV.exe`, or `Skyrim.app`.
+It walks through the Command Line Tools, Homebrew, the Ghidra analysis, SteamStub removal and the
+macOS app, and leaves the translated C in `~/Library/Caches/skyrim-macos/translate-<sha>/generated`.
+That directory is what the iOS build consumes. Details and flags: [`docs/MACOS-PORT.md`](docs/MACOS-PORT.md).
 
-The finished app is placed in `~/Applications/Skyrim.app`.
-
----
-
-## Requirements & Supported Executable
-
-* **Apple Silicon Mac (`arm64`)** running **macOS 14 (Sonoma)** or later.
-* **Xcode Command Line Tools** (`xcode-select --install`) and **Homebrew**.
-* **Your own PC copy of *The Elder Scrolls V: Skyrim* (32-bit LE, patch 1.9.32.0.8):**
-  * Steam ships `TESV.exe` with SteamStub v2.1 DRM (`.bind` section). Because the static recompiler translates unencrypted x86 machine code ahead of time, `quick-install.sh` checks `TESV.exe` and, when SteamStub DRM is detected, automatically installs `mono` (via Homebrew if missing), downloads and SHA-256-verifies the official [Steamless](https://github.com/atom0s/Steamless) CLI release (`v3.1.0.5`), backs up the original file to `TESV.exe.og`, and strips the DRM with no interactive prompt (no DRM-free retail Oldrim release exists).
-  * **Original Steam `TESV.exe` (SteamStub v2.1 DRM):**
-    * SHA-256: `69362f77bc56bf17570a33106d020b6c67fd8f32a294b82f8b687b9cf71efc72`
-  * **Supported unpacked `TESV.exe` hashes (both reuse `symbols/skyrim/` without re-running Ghidra auto-analysis):**
-    * **Steamless CLI (`v3.1.0.5` + Mono):** `d97eb0cc0ceef0923d2234d42b382c0d033853356528b271bc043542b1f5e605`
-    * **Steamless GUI:** `124306c7ea4aa8c655e8d9b7b093ea30afa579e40ac0c56dee579a978f87899f`
-
-> **Dev note — why Steamless CLI and Steamless GUI produce different unpacked SHA-256s (and why symbols do not need regenerating):**
-> Byte-for-byte comparison between the Steamless CLI unpacked executable (`d97eb0cc...`) and the Steamless GUI unpacked executable (`124306c7...`) shows **only 4 bytes differ** across the entire 17,462,064-byte file (`0x27d`, `0x2a4`, `0x2a5`, `0x2cd`), corresponding to trailing characters in the 8-byte PE section-header name strings (`.data`/`.tls`/`.rsrc` null-padded by CLI vs `.dataa`/`.tlsaa`/`.rsrca` left by the GUI unpacker). All 6 PE section payloads (`.text`, `.rdata`, `.data`, `.tls`, `.rsrc`, `.reloc`), section virtual addresses/sizes, and the entry point (`0xb568a1`) are bit-for-bit identical, and `ApplyMetadataAndDump.java` produces a byte-for-byte identical 78,497-function P-code dump (`d5998638c887e0576791d0fd8cc6b70d913248d01238e124c3b77661073b676b`). `quick-install.sh` therefore accepts both hashes directly for `symbols/skyrim/`.
-
----
-
-## Obtaining the Windows Game Files on macOS
-
-> **Automatic SteamCMD download:** when running interactively without local game files, `./quick-install.sh` offers to install `steamcmd` and download AppID `72850` for you (you can also jump straight to this step with `./quick-install.sh --download`). The manual commands below remain useful as a reference or for non-default setups.
-
-Because original 32-bit *Skyrim* ("Oldrim", AppID `72850`) is a Windows-only release on Steam (unlisted from Steam search, though still purchasable via direct link at `https://store.steampowered.com/app/72850/`), you can fetch the game files directly on your Mac using any of the methods below. All output paths shown here are auto-detected by `quick-install.sh`.
-
-> **Important:** Only the original 32-bit *Skyrim* (AppID `72850`, patch `1.9.32.0.8`) is supported — **not** *Skyrim Special Edition* or *Anniversary Edition*.
-
-### Method A — `steamcmd` (recommended)
+Then, for the device and for the window on the Mac:
 
 ```sh
-brew install --cask steamcmd
-steamcmd +@sSteamCmdForcePlatformType windows +login <YOUR_STEAM_USERNAME> +app_update 72850 validate +quit
+scripts/build-ios.sh      # unsigned build/FNVGame.ipa for the device
+scripts/build-mac.sh      # the same app as a Mac Catalyst build, in a window
+scripts/run-mac.sh        # run the Catalyst build
+python3 tools/verify_ipa.py build/FNVGame.ipa --target game
 ```
 
-*This single command downloads the game along with all DLCs/expansions owned by your Steam account (Dawnguard, Hearthfire, Dragonborn, and the High Resolution Texture Pack, if owned) directly into `~/Library/Application Support/Steam/steamapps/common/Skyrim` (or `~/Steam/steamapps/common/Skyrim`), both of which `quick-install.sh` auto-detects. Pass `+force_install_dir "$HOME/Downloads/Skyrim"` before `+login` if you prefer a separate folder.*
+Both scripts read the translated sources, your `TESV.exe` and the prebuilt codec prefixes from
+`deps/`; every path can be overridden from the environment (see the top of each script). Objects
+are cached per unit against the headers they actually include, so an ordinary edit rebuilds in
+seconds rather than minutes.
 
-### Method B — `DepotDownloader`
+## Getting the game onto the device
+
+Install the IPA, launch it once so the container exists, then put the game's files in the app's
+`Documents/Skyrim`:
+
+```
+Documents/Skyrim/
+  TESV.exe
+  Data/            (Skyrim.esm, Update.esm, the BSAs, any DLC)
+  *.ini
+```
+
+The app declares `UIFileSharingEnabled`, so the folder is visible in Finder under the device's
+Files tab and the data can be dragged straight in. Over USB, `afcclient --container <bundle-id>`
+from libimobiledevice does the same thing from a terminal. The container survives reinstalling the
+app, so the ~9 GB of data is copied once.
+
+## Touch controls
+
+Every control can be moved, resized and hidden, with separate arrangements for gameplay and for
+menus; a four-finger hold opens the editor. An arrangement read off one device can be compiled in
+as the default for that model, which is how the iPad layout in `ios/FNVLayoutProfiles.m` got there.
+See [`docs/TOUCH-CONTROLS.md`](docs/TOUCH-CONTROLS.md), [`docs/TOUCH-SETTINGS.md`](docs/TOUCH-SETTINGS.md),
+[`docs/TOUCH-DESIGN.md`](docs/TOUCH-DESIGN.md) and what is left in
+[`docs/TOUCH-ROADMAP.md`](docs/TOUCH-ROADMAP.md).
+
+## Tests
 
 ```sh
-brew tap steamre/tools
-brew install depotdownloader
-depotdownloader -app 72850 -os windows -username <YOUR_STEAM_USERNAME> \
-  -dir "$HOME/Downloads/Skyrim"
+bash tests/run.sh                          # host probe: guest map, D3D COM, input
+python3 tests/ios_layout_test.py           # touch layout, profiles, settings
+python3 tests/inline_atomics_test.py       # the translator's native atomics, end to end
+python3 tests/sync_shims_test.py           # wait/event behaviour against a recorded baseline
+python3 tests/virtual_alloc_test.py        # guest allocator
 ```
 
-*If you omit `-dir`, DepotDownloader places files under `./depots/72850/<manifest>/` (`~/depots/72850/` and `~/Downloads/depots/72850/` are also auto-detected).*
+`tests/` holds a driver per subsystem; each compiles the real source and checks behaviour rather
+than mocks. Nothing in the suite needs the game's files.
 
-### Method C — Steam Client Console
+## Documentation
 
-1. Open the hidden Console tab in the desktop Steam client:
-   ```sh
-   open "steam://open/console"
-   ```
-2. Download the base Windows depots (plus any DLC depots you own — check Depot IDs on SteamDB if needed):
-   ```text
-   download_depot 72850 72851
-   download_depot 72850 72852
-   download_depot 72850 72853
-   ```
-3. Steam saves each depot separately under:
-   `~/Library/Application Support/Steam/steamapps/content/app_72850/depot_*/`
-   Merge the contents of those `depot_*` folders into `~/Downloads/Skyrim/` so `TESV.exe` and `Data/` sit together in one folder.
+| | |
+|---|---|
+| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | build entry points and the working loop |
+| [`docs/INSTALL.md`](docs/INSTALL.md) | installing on a device |
+| [`docs/PERFORMANCE-INVESTIGATION.md`](docs/PERFORMANCE-INVESTIGATION.md) | what the frame time is made of, and every measurement that settled it |
+| [`docs/PORT-MAP.md`](docs/PORT-MAP.md) | which symbols came from where when the iOS layer was brought back |
+| [`docs/HANDOVER-COLOUR-BUG.md`](docs/HANDOVER-COLOUR-BUG.md) | a solved bug, kept for how it was found |
+| [`docs/MACOS-PORT.md`](docs/MACOS-PORT.md) | the macOS build this one is grown from |
 
----
+## Bring your own game
 
-## Quick Install
-
-```sh
-# Auto-detect game files (Steam, SteamCMD, DepotDownloader, Downloads, Games).
-# If no local copy is found, interactive mode offers to download via steamcmd
-# or enter/drag-and-drop a Skyrim folder or TESV.exe.
-./quick-install.sh
-
-# Download from Steam via steamcmd (AppID 72850) and build immediately
-./quick-install.sh --download
-
-# Or pass an explicit path
-./quick-install.sh "/path/to/Skyrim"
-
-# Show all flags
-./quick-install.sh --help
-```
-
-Optional flags:
-
-```sh
-# Also wrap the app in a drag-to-Applications .dmg
-./quick-install.sh --dmg
-
-# Build standalone offline without Steam launcher, Overlay hook, or libsteam_api.dylib
-./quick-install.sh --no-steam
-
-# Keep ~/Library/Caches/skyrim-macos after a successful build (for faster incremental rebuilds)
-./quick-install.sh --keep-cache
-```
-
-The finished app is installed at `~/Applications/Skyrim.app`.
-
-* The bundle uses a dedicated identifier (`dev.skyrimmac.<target>`) and the installer registers it with LaunchServices (`lsregister -f`). macOS Game Mode caches its notice icon by bundle identifier; see [docs/GAME-MODE-ICONS.md](docs/GAME-MODE-ICONS.md) for the observed behavior and the checklist for future ports (e.g. Oblivion).
-
-* User data (`Skyrim.ini`, `SkyrimPrefs.ini`, saves, and `LocalAppData/Skyrim/plugins.txt`) is stored in `~/Library/Application Support/Skyrim/UserDocuments`.
-* Logs are written to `~/Library/Logs/Skyrim/skyrim.log`.
-
-> **Note on disk usage & automatic cleanup:** to avoid duplicating roughly 9–12 GB of game data, `quick-install.sh` **moves** the playable game files into `~/Applications/Skyrim.app` (`Contents/Resources/GameData/`), **deletes leftover Windows-only files** from the source folder (Steam `steamapps/common/Skyrim` or DepotDownloader folders), removes Steam's `appmanifest_72850.acf` so Steam does not keep an uninstallable ghost entry in your Mac library (Steam achievements, Overlay, playtime, and "Playing" status do not depend on the `.acf` file), and **deletes the build/translation cache (`~/Library/Caches/skyrim-macos`) automatically** once the app is built and signed (pass `--keep-cache` or set `SKYRIM_KEEP_CACHE=1` to keep it for faster rebuilds). Existing `.app` bundles are never deleted when rebuilding from them.
-
----
-
-## Notes on Cleanup
-
-**None of the build tools are needed to play the game once `Skyrim.app` is built.** `libunicorn.a` is statically linked into the app binary, `.bik` cutscenes are already converted to `.mp4`, and Ghidra only runs during translation.
-
-`quick-install.sh` cleans up leftover source files and `~/Library/Caches/skyrim-macos` automatically upon success (unless `--keep-cache` is passed), and intentionally does **not** uninstall global software from your Mac. At the end of a run, it prints the exact list of any Homebrew packages it installed together with a ready-to-copy `brew uninstall` command (and if `quick-install.sh` installed Homebrew itself during that run, it also prints the official Homebrew uninstall script command).
-
-If you installed build tools only for this port and want to remove them later:
-
-1. **Homebrew packages used for building/downloading** (or run the exact `brew uninstall ...` command printed at the end of `quick-install.sh`; edit this list to omit anything you want to keep):
-   ```sh
-   for p in ghidra unicorn cmake ffmpeg mono depotdownloader steamcmd; do brew list "$p" &>/dev/null && brew uninstall "$p"; done && brew cleanup
-   ```
-   Optional: if you added the DepotDownloader tap:
-   ```sh
-   brew untap steamre/tools 2>/dev/null
-   ```
-
-2. **Build & translation cache** (already removed automatically unless you passed `--keep-cache` or an earlier run stopped mid-way):
-   ```sh
-   rm -rf ~/Library/Caches/skyrim-macos
-   ```
-
-3. **Homebrew & Apple Command Line Tools (optional — only if you installed them solely for this port):**
-   * Uninstall Homebrew using the [official Homebrew uninstall script](https://github.com/homebrew/install#uninstall-homebrew).
-   * Uninstall Apple Command Line Tools:
-     ```sh
-     sudo rm -rf /Library/Developer/CommandLineTools
-     ```
-
-**Keep these files to continue playing:**
-* `~/Applications/Skyrim.app` (the game itself).
-* `~/Library/Application Support/Skyrim/` (saves and `.ini` settings).
-
----
-
-## Steam integration, Overlay & achievements
-
-Skyrim is a Steam-only PC release, so the default build bundles the Steam
-bridge:
-
-* `quick-install.sh` downloads Valve's official **ARM64/universal
-  `libsteam_api.dylib`** from Steamworks.NET 20.1.0 (SHA-256 verified), caches
-  it under `~/Library/Caches/skyrim-macos/steamworks/20.1.0/`, and passes it to
-  `tools/build.py --steam-api-dylib ... --steam-appid 72850`.
-* The built bundle contains `Contents/Frameworks/libsteam_api.dylib`,
-  `Contents/MacOS/steam_appid.txt` (`72850`) and a `SkyrimLauncher` executable.
-  `SkyrimLauncher` is the bundle's `CFBundleExecutable`.
-* On launch, `SkyrimLauncher` starts the Mac Steam client silently (`-silent`)
-  if needed, waits for the Steam global user IPC/login, sets `SteamAppId`,
-  `SteamGameId` and `SteamOverlayGameId`, injects Valve's
-  `gameoverlayrenderer.dylib` for the Metal Steam Overlay (`Shift+Tab` and
-  achievement notifications), then `execv`s the `Skyrim` shim binary.
-* `upstream/recomp/host/shims_steam.c` bridges the `steam_api.dll` imports used
-  by `TESV.exe` (`SteamAPI_Init`, `SteamAPI_RunCallbacks`,
-  `SteamAPI_RegisterCallback`, `SteamAPI_UnregisterCallback`,
-  `SteamUserStats`), including achievement get/set/clear and store-stats
-  proxies, with a clean offline fallback when the dylib or Steam client is
-  unavailable.
-* Runtime overrides: `SKYRIM_STEAM_DISABLE=1` disables the Steam bridge;
-  `SKYRIM_STEAM_NO_OVERLAY=1` starts Steam without injecting the Overlay.
-  Build-time: `--no-steam` omits all of the above.
-
-> The Steam client must be installed and logged in. The app is ad-hoc signed;
-> launching it does not require Steam to own the Windows `TESV.exe` — the
-> translation uses your own unpacked copy, while Steam provides the Overlay,
-> status and achievements.
-
----
-
-## Anti-aliasing, render scale & display
-
-The launcher (`SkyrimSkipLauncher`/Options window) exposes:
-
-* **Upscaler:** `MetalFX Spatial` or `Bilinear`.
-* **Anti-Aliasing:** `Off`, `SMAA (Post-Process)` or `FXAA (Fast,
-  Post-Process)` (FXAA is applied at the internal render resolution before the
-  MetalFX/bilinear upscale).
-* **Render Scale:** 50–100 % (internal resolution; the output is the physical
-  panel).
-* **Field of View:** `Original (65° / 65°)`, `Expanded (85° / 80°)`, `Wide (95° / 85°)`,
-  `Custom`, or `Keep Skyrim.ini`, synced with separate **World FOV** (`65°–105°`) and
-  **1st-Person FOV** (`65°–95°`) sliders.
-* **Shadow Quality / Fullscreen / Mouse acceleration** options.
-
-Environment overrides for automation and troubleshooting:
-
-* `SKYRIM_RENDER_SCALE=50..100`
-* `SKYRIM_UPSCALER=metalfx|bilinear`
-* `SKYRIM_AA=off|smaa|fxaa`
-* `SKYRIM_SHADOWS=keep|low|medium|high|ultra`
-* `SKYRIM_FOV=65..105` / `SKYRIM_1ST_PERSON_FOV=65..95`
-* `SKYRIM_MOUSE_ACCEL=0|1`
-* `SKYRIM_OUTPUT_WIDTH`/`SKYRIM_OUTPUT_HEIGHT` — force the output resolution
-  instead of the detected physical panel.
-* `SKYRIM_SKIP_LAUNCHER=1` — bypass the Options window.
-
-The app detects the **physical panel pixel size** (for example 2560×1600 on a
-MacBook Air M1) even when macOS is using a scaled HiDPI desktop mode, and
-renders/upscales to that output instead of the scaled backing resolution. This
-avoids paying for 2880×1800 when the panel is 2560×1600. If detection is not
-desired, set the output overrides above.
-
----
-
-## Manual Build & Tests
-
-```sh
-# Compile host-only check (no game files required)
-python3 tools/build.py host-check
-
-# Build standalone Metal/input probe app
-python3 tools/build.py probe --out build/probe-test
-
-# Run native host/media test suite
-bash tests/run.sh
-```
-
----
-
-## Credits
-
-* **[Fallout-NV-MacOS](https://github.com/thetheoryofR/Fallout-NV-MacOS)** (by **thetheoryofR**) — Original x86→C/ARM64 static recompiler, D3D9→Metal renderer, Win32/COM host, and Unicorn fallback (MIT license in `upstream/LICENSE`).
-* **[FNV-iOS-Shim](https://github.com/arjuk95-dot/FNV-iOS-Shim)** (by **arjuk95-dot**) — Native audio mixer (`AVAudioEngine`), Ogg/Vorbis bridge, `AVFoundation` video, DirectShow pull-source, and heap/texture/sync fixes.
-* **[macIV](https://github.com/tanmayisdumb/macIV)** — App bundle packaging and `quick-install.sh` UX inspiration.
+No asset, executable or byte of Skyrim is in this repository, and `.gitignore` is written to keep
+it that way. The symbol tables under `symbols/skyrim/` are addresses and function boundaries
+derived from the retail executable, which is why this repository stays private. You need your own
+legally obtained copy of the game, and the port is useless without it.

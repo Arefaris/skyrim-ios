@@ -14,16 +14,16 @@ DEPS="${SKYRIM_DEPS:-$ROOT/deps}"
 CACHE="${SKYRIM_OBJCACHE:-$ROOT/build/objcache-catalyst}"
 
 for p in "$GEN" "$EXE" "$DEPS/codecs-cat/prefix" "$DEPS/ffmpeg-cat"; do
-    [ -e "$p" ] || { echo "отсутствует: $p" >&2; exit 1; }
+    [ -e "$p" ] || { echo "missing: $p" >&2; exit 1; }
 done
 
-echo "корень:  $ROOT"
-echo "старт:   $(date '+%H:%M:%S')"
+echo "root:     $ROOT"
+echo "start:     $(date '+%H:%M:%S')"
 cd "$ROOT" || exit 1
 python3 tools/build_ios.py game --catalyst \
     --generated "$GEN" --exe "$EXE" \
     --codec-prefix "$DEPS/codecs-cat/prefix" --ffmpeg-prefix "$DEPS/ffmpeg-cat" \
     --cache "$CACHE" --out "$ROOT/build-catalyst" --jobs "${JOBS:-3}"
 rc=$?
-echo "exit=$rc  финиш $(date '+%H:%M:%S')"
+echo "exit=$rc  finished $(date '+%H:%M:%S')"
 exit $rc

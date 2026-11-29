@@ -43,6 +43,11 @@ def main():
                    help='build the same UIKit app for macOS (Mac Catalyst) so the touch layout can be\n'
                         'tried in a window without reinstalling on the device; trackpad clicks arrive as touches')
     p.add_argument('--hybrid-input',default='[]',help='verified camera-only call-site profile')
+    # Measurement flags that rt.h already defines but nothing could pass: RT_NO_TSO,
+    # RT_TSO_RELAXED_LOADS, RT_TSO_RELAXED_STORES. They go into the cache key with every other
+    # flag, so a variant build and the ordinary one keep their own objects side by side.
+    p.add_argument('--define',action='append',default=[],metavar='NAME[=VALUE]',
+                   help='extra -D passed to every unit; for measurement builds, not for release')
     args = p.parse_args()
     probes=normalize(args.state_probes)
     hybrid=hybrid_input.normalize(args.hybrid_input,args.exe)
@@ -176,6 +181,7 @@ def main():
             if codec:flags+=['-DFNV_HAVE_VORBIS','-I',str(codec/'include')]
             if ffmpeg and source.name=='xaudio2.c':flags+=['-DSKYRIM_HAVE_FFMPEG','-I',str(ffmpeg/'include')]
             if source.suffix=='.m': flags.append('-fobjc-arc')
+            for d in args.define: flags.append('-D'+d)
             if probe: flags.append('-DFNV_PROBE')
             elif not host_check: flags.append('-DRT_CALLTRACE')
             key=hashlib.sha256(config+json.dumps(base+flags).encode()+source.name.encode()+content).hexdigest()

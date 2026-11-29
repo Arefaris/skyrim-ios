@@ -5,8 +5,8 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="$ROOT/build-catalyst/FNVGame.app"
 export SKYRIM_ROOT="${SKYRIM_ROOT:-$HOME/Applications/Skyrim.app/Contents/Resources/GameData}"
-[ -d "$APP" ] || { echo "сборки ещё нет: $APP" >&2; echo "сначала: scripts/build-mac.sh" >&2; exit 1; }
-[ -d "$SKYRIM_ROOT" ] || { echo "нет данных игры: $SKYRIM_ROOT" >&2; exit 1; }
+[ -d "$APP" ] || { echo "not built yet: $APP" >&2; echo "build it first: scripts/build-mac.sh" >&2; exit 1; }
+[ -d "$SKYRIM_ROOT" ] || { echo "no game data: $SKYRIM_ROOT" >&2; exit 1; }
 echo "SKYRIM_ROOT=$SKYRIM_ROOT"
-echo "лог: $HOME/Documents/fnv.log"
+echo "log: $HOME/Documents/fnv.log"
 exec "$APP/Contents/MacOS/FNVGame" "$@"

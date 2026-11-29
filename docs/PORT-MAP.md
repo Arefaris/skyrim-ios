@@ -1,77 +1,80 @@
-# Карта переноса iOS-слоя в Skyrim-macOS-Port (Этап 3)
+# Mapping the iOS layer onto Skyrim-macOS-Port (stage 3)
 
-Установлено сравнением символов `fnv_*`, реализованных в `ios/` (FNV-iOS-Shim)
-и в `macos/` (Skyrim-macOS-Port).
+Established by comparing the `fnv_*` symbols implemented in `ios/` (FNV-iOS-Shim) against those
+in `macos/` (Skyrim-macOS-Port).
 
-## Общий ABI хоста (есть в обоих — трогать не нужно)
+## The shared host ABI — present in both, nothing to do
 
-`fnv_audio_*` (14 функций), `fnv_video_*` (7), `fnv_client_width/height`,
+`fnv_audio_*` (14 functions), `fnv_video_*` (7), `fnv_client_width/height`,
 `fnv_display_client/configure/width/height`, `fnv_dshow_all_active`, `fnv_media_active`,
 `fnv_pad_reset`, `fnv_pad_snapshot`, `fnv_probe`, `fnv_reserve_guest`,
 `fnv_resize_surface`, `fnv_run_game`, `fnv_surface`, `fnv_wait_active`,
 `fnv_analog_enabled`.
 
-## Группа A — переносим iOS → Skyrim (тач, 5 символов)
+## Group A — carried over from iOS to Skyrim (touch, 5 symbols)
 
-Реализованы в `ios/FNVPad.c` + `ios/FNVGameplayTouchView.m`, объявлены в `ios/FNVPad.h`:
+Implemented in `ios/FNVPad.c` and `ios/FNVGameplayTouchView.m`, declared in `ios/FNVPad.h`:
 
-| Символ | Роль |
+| Symbol | Role |
 |---|---|
-| `fnv_move(float right, float forward)` | плавающий стик движения |
-| `fnv_pad_button(uint16_t mask, int down)` | нажатие виртуальной кнопки |
-| `fnv_pad_trigger(int right, int down)` | виртуальный триггер |
-| `fnv_pad_state(int16_t *x, int16_t *y, uint32_t *packet)` | состояние стика |
-| `fnv_use_analog(int enabled)` | режим аналог / тank controls |
+| `fnv_move(float right, float forward)` | the floating movement stick |
+| `fnv_pad_button(uint16_t mask, int down)` | a virtual button press |
+| `fnv_pad_trigger(int right, int down)` | a virtual trigger |
+| `fnv_pad_state(int16_t *x, int16_t *y, uint32_t *packet)` | stick state |
+| `fnv_use_analog(int enabled)` | analogue versus tank controls |
 
-Тач-слой развязан: общается с движком только через эти C-функции.
+The touch layer is decoupled: it speaks to the engine through these C functions and nothing else.
 
-## Группа B — дописываем в iOS-слое (10 символов, которых там нет)
+## Group B — written for the iOS layer, which has none of them (10 symbols)
 
-### B1. Графика и апскейл (6) — основная работа, это и есть MetalFX/SMAA
-| Символ | Роль |
+### B1. Graphics and upscaling (6) — the bulk of the work, and what MetalFX/SMAA means here
+
+| Symbol | Role |
 |---|---|
-| `fnv_graphics_configure` | общая конфигурация рендера |
-| `fnv_graphics_upscaler` | выбор апскейлера (MetalFX Spatial / Bilinear) |
-| `fnv_graphics_aa` | выбор сглаживания (Off / SMAA / FXAA) |
-| `fnv_display_configure_scaled` | render scale 50–100 % |
-| `fnv_output_width`, `fnv_output_height` | размер итогового кадра |
+| `fnv_graphics_configure` | overall render configuration |
+| `fnv_graphics_upscaler` | which upscaler (MetalFX Spatial / bilinear) |
+| `fnv_graphics_aa` | which anti-aliasing (off / SMAA / FXAA) |
+| `fnv_display_configure_scaled` | render scale, 50-100% |
+| `fnv_output_width`, `fnv_output_height` | the size of the final frame |
 
-В macOS-версии их дёргает панель настроек в `AppDelegate`. Для iOS нужен
-UIKit-эквивалент: `shadowQuality` (26 упоминаний), `fovPreset` со слайдерами (~60),
-`renderScale` (14), MetalFX/SMAA/FXAA (5).
+In the macOS version these are driven by the settings panel in `AppDelegate`. iOS needs the UIKit
+equivalent: `shadowQuality` (26 references), `fovPreset` with its sliders (~60), `renderScale`
+(14), MetalFX/SMAA/FXAA (5).
 
-### B2. Параметры дисплея (3) — почти тривиальные заглушки
+### B2. Display parameters (3) — nearly trivial
+
 `fnv_display_adapter_description`, `fnv_display_refresh`, `fnv_display_set_refresh`.
-На iPad частота фиксированная (60 Гц на A16), так что это константы.
+The refresh rate is fixed on this iPad (60 Hz on A16), so these are constants.
 
-### B3. Физический контроллер (2)
-`fnv_pad_connected`, `fnv_pad_physical_state` — через GameController.framework.
-В FNV-версии контроллер идёт через XInput-оверлей, нужно состыковать.
+### B3. A physical controller (2)
 
-## Расхождение движка — минимальное
+`fnv_pad_connected`, `fnv_pad_physical_state`, through GameController.framework. In the FNV version
+the controller arrives through the XInput overlay, so the two have to be joined up.
 
-`input.h`: Skyrim добавила ровно 3 функции — `input_map_vk`, `input_vk_down`,
-`input_vk_to_char` (раскладка VK-кодов, нужна Skyrim для ввода текста).
-`input.c`: 176 строк в FNV против 228 в Skyrim, всего 6 diff-хунков.
+## The engines barely differ
 
-## Рендерер — переносится без правок
+`input.h`: Skyrim adds exactly three functions — `input_map_vk`, `input_vk_down` and
+`input_vk_to_char` (virtual-key mapping, which Skyrim needs for text entry).
+`input.c`: 176 lines in FNV against 228 in Skyrim, six diff hunks in all.
 
-`upstream/recomp/host/d3d9_metal.m`: **0 ссылок на AppKit/NSView** в обеих версиях.
-В Skyrim-версии 1776 строк и 6 ссылок на MetalFX, в FNV — 1058 и ноль.
-Ни один файл в `upstream/` не ветвится по `TARGET_OS_IPHONE`: платформенная
-специфика заперта в `ios/` и `macos/`.
+## The renderer carries over untouched
 
-## Сборка
+`upstream/recomp/host/d3d9_metal.m`: **no references to AppKit or NSView** in either version.
+The Skyrim one is 1776 lines with six references to MetalFX; the FNV one is 1058 with none.
+No file under `upstream/` branches on `TARGET_OS_IPHONE`: everything platform-specific is shut
+inside `ios/` and `macos/`.
 
-`tools/build.py` в обоих репозиториях — один скрипт с одинаковыми целями
-`probe / game / host-check`. Разница только в платформенном слое:
+## Building
+
+`tools/build.py` is one script in both repositories, with the same `probe / game / host-check`
+targets. Only the platform layer differs:
 
 | | Skyrim-macOS-Port | FNV-iOS-Shim |
 |---|---|---|
 | target | `arm64-apple-macos14.0` | `arm64-apple-ios18.0` |
 | SDK | `xcrun --sdk macosx` | `xcrun --sdk iphoneos` |
-| выход | `.app` | неподписанный `.ipa` |
-| | | `UIDeviceFamily=[1,2]` — iPad уже заявлен |
+| output | `.app` | an unsigned `.ipa` |
+| | | `UIDeviceFamily=[1,2]` — the iPad is already declared |
 
-Нужно вернуть в Skyrim-версию: цель `game` с iOS-упаковкой, `build_codecs.py ios`,
-`tools/verify_ipa.py`, `tools/hybrid_input.py`.
+What has to come back to the Skyrim version: the `game` target with iOS packaging,
+`build_codecs.py ios`, `tools/verify_ipa.py` and `tools/hybrid_input.py`.

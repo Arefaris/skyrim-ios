@@ -20,8 +20,8 @@ for off in range(0,N,step):
         if d and not b:
             o=off+i
             rows.append((o,A[0][o],B[0][o]))
-print("байтов, стабильных в каждом состоянии и различных между ними: %d"%len(rows))
+print("bytes stable within each state and different between them: %d"%len(rows))
 small=[r for r in rows if r[1]<8 and r[2]<8]
-print("\n=== похожи на флаг (%d) ==="%len(small))
+print("\n=== flag-like (%d) ==="%len(small))
 for o,a,b in small:
-    print("  %#010x   достано=%d убрано=%d"%(BASE+o,a,b))
+    print("  %#010x   drawn=%d away=%d"%(BASE+o,a,b))
