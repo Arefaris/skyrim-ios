@@ -259,7 +259,8 @@ SHIM(Sleep_) {
         if (i < 64) hist[i][2]++;
         if (++n % 2000 == 0) { for (int k = 0; k < nh; k++) fprintf(stderr, "[sleep] ra=%#x ms=%u n=%u\n", hist[k][0], hist[k][1], hist[k][2]); }
     }
-    usleep((useconds_t)ms * 1000);
+    void host_wait_sleep(uint32_t, unsigned);
+    host_wait_sleep(ms, (unsigned)ms * 1000u);
     RET(c, 0, 1);
 }
 SHIM(ExitProcess_) {

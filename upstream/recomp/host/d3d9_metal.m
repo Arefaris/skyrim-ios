@@ -498,12 +498,30 @@ static struct {
     uint64_t faults, pageins;
     uint64_t heap_bumped, heap_zeroed;   // guest-heap totals at the end of the frame
     uint64_t thread_cpu;                 // CPU the presenting thread itself burned in this frame
+    uint64_t process_cpu;                // and what every thread in the process burned
+    int same_thread;                     // whether that thread also presented the previous frame
 } last_frame;
 
 // Faults are the cheapest explanation to rule in or out. The guest owns a 4 GB mapping that is
 // only backed as it is touched, so a cell load that writes into a few hundred megabytes of
 // fresh address space pays a zero-fill fault per page -- at 16 KiB a page, 440 MiB is 28,000 of
 // them, and that is the right order of magnitude for the hitches being chased.
+// Every thread's CPU added up. Against the frame's wall time this answers the question the
+// per-thread clock cannot: if the process burned almost nothing while the frame took 400 ms, then
+// nobody was working and the frame is pure latency -- a wakeup that did not arrive. If it burned
+// several times the wall, the workers were busy and the frame is the cost of the work.
+static uint64_t perf_process_cpu_ns(void) {
+    task_thread_times_info_data_t t; mach_msg_type_number_t n = TASK_THREAD_TIMES_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_THREAD_TIMES_INFO, (task_info_t)&t, &n) != KERN_SUCCESS) return 0;
+    uint64_t live = ((uint64_t)t.user_time.seconds + t.system_time.seconds) * 1000000000ull
+                  + ((uint64_t)t.user_time.microseconds + t.system_time.microseconds) * 1000ull;
+    task_basic_info_64_data_t b; n = TASK_BASIC_INFO_64_COUNT;   // plus threads that have exited
+    if (task_info(mach_task_self(), TASK_BASIC_INFO_64, (task_info_t)&b, &n) == KERN_SUCCESS)
+        live += ((uint64_t)b.user_time.seconds + b.system_time.seconds) * 1000000000ull
+              + ((uint64_t)b.user_time.microseconds + b.system_time.microseconds) * 1000ull;
+    return live;
+}
+
 static void perf_faults(uint64_t *faults, uint64_t *pageins) {
     task_events_info_data_t ev; mach_msg_type_number_t n = TASK_EVENTS_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_EVENTS_INFO, (task_info_t)&ev, &n) == KERN_SUCCESS) {
@@ -532,11 +550,11 @@ static void perf_report_slow_frame(uint64_t interval) {
     double footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&memory, &n) == KERN_SUCCESS
                            ? memory.phys_footprint / 1048576.0 : -1;
     fprintf(stderr, "[slow] frame %llu %.0f ms = present %.1f (drawable %.1f, gpu wait %.1f, compile %.1f) "
-                    "+ guest %.1f (of which this thread ran %.1f) | draws %llu upload %llu KiB footprint %.0f MiB (%+.0f)\n",
+                    "+ guest %.1f (this thread ran %.1f, every thread together %.1f) | draws %llu upload %llu KiB footprint %.0f MiB (%+.0f)\n",
             (unsigned long long)last_frame.number, interval / 1e6, inside / 1e6,
             last_frame.drawable / 1e6, last_frame.inflight / 1e6, last_frame.compile / 1e6,
             interval > inside ? (interval - inside) / 1e6 : 0.0, last_frame.thread_cpu / 1e6,
-            (unsigned long long)last_frame.draws, (unsigned long long)(last_frame.upload / 1024),
+            last_frame.process_cpu / 1e6, (unsigned long long)last_frame.draws, (unsigned long long)(last_frame.upload / 1024),
             footprint, last_frame.footprint ? footprint - (double)last_frame.footprint : 0.0);
     last_frame.footprint = (uint64_t)footprint;
     uint64_t faults = 0, pageins = 0;
@@ -556,6 +574,18 @@ static void perf_report_slow_frame(uint64_t interval) {
             (double)(zeroed - last_frame.heap_zeroed) / 1048576.0);
     last_frame.heap_bumped = bumped; last_frame.heap_zeroed = zeroed;
     last_frame.faults = faults; last_frame.pageins = pageins;
+    // The frame thread was blocked rather than running: this says in what, and what the other
+    // threads were inside at the same moment -- the other end of the wait.
+    extern int host_wait_report(char *, size_t) __attribute__((weak));
+    extern int host_wait_threads(char *, size_t) __attribute__((weak));
+    if (host_wait_report) {
+        char waits[320] = "", others[512] = "";
+        if (host_wait_report(waits, sizeof waits) > 0)
+            fprintf(stderr, "\n[slow]   this thread waited in: %s%s", waits,
+                    last_frame.same_thread ? "" : "  <- another thread presented the previous frame, so this covers more than this frame");
+        if (host_wait_threads && host_wait_threads(others, sizeof others) > 0)
+            fprintf(stderr, "\n[slow]   right now: %s", others);
+    }
 #ifdef RT_CALLTRACE
     // Present runs on the guest's own thread, and the ring is per thread: when the frame ended
     // on a different thread than this one starts on, the difference is meaningless rather than
@@ -579,8 +609,13 @@ static void perf_add_interval(FramePerf *p, uint64_t wall, uint64_t cpu, uint64_
         // waiting. This thread's own CPU clock against the wall interval answers it -- equal means
         // it ran the whole time, far less means it was blocked or descheduled. Only meaningful
         // when the frame began and ended on this thread, which is what the thread id is checked for.
-        last_frame.thread_cpu = (cpu && p->last_cpu && thread == p->last_thread && cpu >= p->last_cpu)
+        last_frame.same_thread = (thread == p->last_thread);
+        last_frame.thread_cpu = (cpu && p->last_cpu && last_frame.same_thread && cpu >= p->last_cpu)
                                     ? cpu - p->last_cpu : 0;
+        { static uint64_t previous_all;
+          uint64_t all = perf_process_cpu_ns();
+          last_frame.process_cpu = (previous_all && all > previous_all) ? all - previous_all : 0;
+          previous_all = all; }
         if (slow_frame_ns() && interval >= slow_frame_ns()) perf_report_slow_frame(interval);
         if (p->last_cpu && cpu && thread && thread == p->last_thread && cpu >= p->last_cpu && cpu - p->last_cpu <= interval + 100000) {
             p->cpu_ns += cpu - p->last_cpu; p->cpu_intervals++;

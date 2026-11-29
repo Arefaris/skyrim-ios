@@ -146,3 +146,53 @@ GPU median 31-38 ms against a 35 ms frame, with 13.7 ms of every frame spent wai
 drawable. The largest lever available on this device is therefore the render scale, which is a
 setting rather than a change -- 65% on the Mac left the GPU median where it was but halved the
 worst frame. Nothing measured today touches the GPU.
+
+### What the hitches actually are: the game's own zlib, translated
+
+Three measurements in sequence, each answering the question the last one raised.
+
+**One: the frame's thread is not computing.** The slow-frame line now prints the presenting
+thread's own CPU clock. In a 665 ms frame it advanced by 0.0 ms, in a 559 ms frame by 135. So the
+hitch is not translated code grinding on the frame thread; that thread is blocked.
+
+**Two: the process is not idle either, and it is not parallel.** Adding every thread's CPU over
+the frame separates a wakeup that never arrived from work that genuinely takes that long:
+
+| frame | wall | the frame's thread | every thread together |
+|---|---|---|---|
+| 1477 | 665 ms | 0.0 ms | 557 ms |
+| 1660 | 559 ms | 135 ms | 307 ms |
+| 1659 | 377 ms | 0.0 ms | 141 ms |
+| 3161 | 285 ms | 92 ms | 297 ms |
+
+On eight cores, busy workers would burn several times the wall clock. This is about *one* core's
+worth: a single thread works and the rest wait on it. The hitch is serial work, not latency and not
+contention -- the per-primitive wait accounting confirms the frame thread sits in
+`WaitForSingleObject` on one event while that happens.
+
+**Three: which work.** Sampling the load window, 95% of samples are threads waiting, and among the
+rest one function dominates everything: guest `0x91d870`, 1374 samples, 3.4x the next and about a
+sixth of all busy samples; with its three neighbours in the same module, a fifth.
+
+That function is **zlib's `inflate_fast`**. Its prologue reads a `z_stream` at the standard offsets
+(`avail_in` 0x0, `next_in` 0x4, `next_out` 0xc, `avail_out` 0x10, `state` 0x1c) and computes
+`in + (avail_in - 5)` and `out + (avail_out - 257)`, which are that function's two signature
+bounds; `TESV.exe` carries zlib's own error strings ("invalid distance too far back", "incorrect
+header check", "need dictionary"), so zlib is statically linked into the game. Loading a cell
+decompresses the BSA archives, and that decompression is running as translated x86.
+
+**So the hitches are the game decompressing its archives on one thread, in our translation of
+zlib.** There is no bug to fix and nothing is waiting on nothing; the work is real and single-file.
+
+What follows from it:
+
+- The lever is not the translation's per-access overhead. Removing the memory barriers left the
+  load hitch at 543 ms against 572-641 with them -- inside the noise. It is the instruction count,
+  not the ordering.
+- The one large single-purpose fix is to stop translating the decompression and do it natively:
+  zlib ships with the OS. A shim at the public `inflate` boundary keeps a host `z_stream` beside
+  the guest's and runs on the guest's own buffers, which are in our address space already. Worth
+  about a fifth of the loading CPU on the evidence above.
+- Beyond that, no single function stands out: the remaining busy samples spread across dozens
+  (mesh parsing, physics, the interface) at 1-5% each. That part is the broad cost of translated
+  code being several times slower than native, and it has no shortcut.

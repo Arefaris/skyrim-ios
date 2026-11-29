@@ -59,6 +59,90 @@ typedef struct {
     int suspend;                   // thread: >0 while suspended (CREATE_SUSPENDED / SuspendThread)
 } Obj;
 
+// ---- where a blocked thread is blocked -------------------------------------------------------
+// The frame report can say that the presenting thread spent its frame waiting rather than
+// running, and could not say what it was waiting in. This is that, and it is always on: each
+// thread accumulates its own time inside the four calls that can block, and leaves a word saying
+// what it is inside right now. Every slot belongs to one thread and is written only by it, so
+// there is no lock on the path; a reader can see a torn snapshot, which for a diagnostic is a
+// fair price for costing the blocked thread nothing.
+enum { WK_CS, WK_WAIT1, WK_WAITN, WK_SLEEP, WK_COUNT };
+static const char *wk_name[WK_COUNT] = { "EnterCriticalSection", "WaitForSingleObject",
+                                         "WaitForMultipleObjects", "Sleep" };
+typedef struct {
+    uint64_t ns[WK_COUNT], longest[WK_COUNT];
+    uint32_t calls[WK_COUNT], longest_obj[WK_COUNT];
+    uint32_t tid, in_object; const char *in_what;   // what this thread is inside at this moment
+    uint64_t entered;
+} WaitStat;
+static WaitStat wait_slots[64];
+static unsigned wait_slot_count;
+static _Thread_local WaitStat *my_wait;
+static WaitStat *wait_mine(void) {
+    if (!my_wait) {
+        unsigned i = __atomic_fetch_add(&wait_slot_count, 1, __ATOMIC_RELAXED);
+        my_wait = &wait_slots[i < 64 ? i : 63];
+        my_wait->tid = (uint32_t)(uintptr_t)pthread_self();
+    }
+    return my_wait;
+}
+// Bracket a call that can block: host_wait_in() before it, host_wait_out() after.
+static uint64_t host_wait_in(int kind, uint32_t object) {
+    WaitStat *w = wait_mine();
+    w->in_what = wk_name[kind]; w->in_object = object;
+    return w->entered = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+static void host_wait_out(int kind, uint32_t object, uint64_t t0) {
+    WaitStat *w = wait_mine();
+    uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+    w->ns[kind] += dt; w->calls[kind]++;
+    if (dt > w->longest[kind]) { w->longest[kind] = dt; w->longest_obj[kind] = object; }
+    w->in_what = NULL; w->in_object = 0;
+}
+
+void host_wait_sleep(uint32_t ms, unsigned us) {   // Sleep() lives in shims_kernel32.c
+    uint64_t t0 = host_wait_in(WK_SLEEP, ms);
+    usleep(us);
+    host_wait_out(WK_SLEEP, ms, t0);
+}
+
+// What the calling thread waited in since the last call: deltas, so a frame reads as a frame.
+int host_wait_report(char *out, size_t cap) {
+    WaitStat *w = wait_mine();
+    static _Thread_local uint64_t prev_ns[WK_COUNT]; static _Thread_local uint32_t prev_calls[WK_COUNT];
+    size_t at = 0;
+    for (int k = 0; k < WK_COUNT; k++) {
+        uint64_t ns = w->ns[k] - prev_ns[k];
+        uint32_t n = w->calls[k] - prev_calls[k];
+        prev_ns[k] = w->ns[k]; prev_calls[k] = w->calls[k];
+        if (!n || at >= cap) continue;
+        at += (size_t)snprintf(out + at, cap - at, "%s%s %.1f ms over %u call(s)",
+                               at ? ", " : "", wk_name[k], ns / 1e6, n);
+        if (w->longest_obj[k] && at < cap)
+            at += (size_t)snprintf(out + at, cap - at, " (longest %.1f on %#x)",
+                                   w->longest[k] / 1e6, w->longest_obj[k]);
+        w->longest[k] = 0; w->longest_obj[k] = 0;
+    }
+    return (int)at;
+}
+
+// What every other thread is inside at this moment -- the other end of the wait.
+int host_wait_threads(char *out, size_t cap) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    size_t at = 0;
+    unsigned n = __atomic_load_n(&wait_slot_count, __ATOMIC_RELAXED);
+    for (unsigned i = 0; i < n && i < 64 && at < cap; i++) {
+        WaitStat *w = &wait_slots[i];
+        const char *what = w->in_what;              // may go NULL under us: a diagnostic, not a lock
+        if (!what) continue;
+        at += (size_t)snprintf(out + at, cap - at, "%sthread %x in %s", at ? ", " : "", w->tid, what);
+        if (w->in_object && at < cap) at += (size_t)snprintf(out + at, cap - at, " %#x", w->in_object);
+        if (at < cap && now > w->entered)
+            at += (size_t)snprintf(out + at, cap - at, " for %.0f ms", (now - w->entered) / 1e6);
+    }
+    return (int)at;
+}
+
 // Snapshots are written by the owning thread at shim boundaries. Never sample another
 // thread's live CPU/register file or unsynchronised RT_CALLTRACE ring.
 typedef struct { uint32_t tid, caller, object, trace[8]; uint64_t transitions; const char *state; } SyncDiag;
@@ -284,14 +368,20 @@ SHIM(ReleaseMutex) {
 SHIM(SleepEx) {
     uint32_t ms = ARG(c, 0), alertable = ARG(c, 1);
     if (alertable && drain_io_apcs(c) > 0) { RET(c, 0xC0u /* WAIT_IO_COMPLETION */, 2); return; }
-    if (ms && ms != 0xFFFFFFFFu) usleep((useconds_t)ms * 1000u);
+    if (ms && ms != 0xFFFFFFFFu) {
+        uint64_t t0 = host_wait_in(WK_SLEEP, ms);
+        usleep((useconds_t)ms * 1000u);
+        host_wait_out(WK_SLEEP, ms, t0);
+    }
     if (alertable && drain_io_apcs(c) > 0) { RET(c, 0xC0u, 2); return; }
     RET(c, 0, 2);
 }
 SHIM(WaitForSingleObject) {
     uint32_t h=ARG(c,0),ms=ARG(c,1);
     if(ms)diagnostic_state(c,"wait-one",h);
+    uint64_t t0 = host_wait_in(WK_WAIT1, h);
     uint32_t result=wait_one(h,ms);
+    host_wait_out(WK_WAIT1, h, t0);
     if(ms)diagnostic_state(c,"wait-returned",h);
     RET(c,result,2);
 }
@@ -309,6 +399,7 @@ SHIM(WaitForMultipleObjects) {
         unsigned swap=order[j];order[j]=order[j-1];order[j-1]=swap;
     }
     if(ms)diagnostic_state(c,all?"wait-all":"wait-any",arr);
+    uint64_t wait_t0 = host_wait_in(WK_WAITN, arr);
     struct timespec start; clock_gettime(CLOCK_MONOTONIC, &start);
     for (;;) {      // simple polling implementation: correct, not fast; revisit if it shows up in profiles
         if (all) {
@@ -317,13 +408,13 @@ SHIM(WaitForMultipleObjects) {
             for(unsigned i=0;i<n;i++)if(!can_acquire(types[i],objects[i]))ok=0;
             if(ok)for(unsigned i=0;i<n;i++)try_acquire(types[i],objects[i]);
             for(unsigned i=n;i>0;i--)pthread_mutex_unlock(&objects[order[i-1]]->m);
-            if (ok) { if(ms)diagnostic_state(c,"wait-returned",arr); RET(c, 0, 4); return; }
+            if (ok) { host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-returned",arr); RET(c, 0, 4); return; }
         } else {
-            for (uint32_t i = 0; i < n; i++) if (wait_one(G32(arr + 4 * i), 0) == 0) { if(ms)diagnostic_state(c,"wait-returned",arr); RET(c, i, 4); return; }
+            for (uint32_t i = 0; i < n; i++) if (wait_one(G32(arr + 4 * i), 0) == 0) { host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-returned",arr); RET(c, i, 4); return; }
         }
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
         int64_t ns=(int64_t)(now.tv_sec-start.tv_sec)*1000000000ll+now.tv_nsec-start.tv_nsec;
-        if (ms != 0xFFFFFFFFu && ns/1000000 >= ms) { if(ms)diagnostic_state(c,"wait-timeout",arr); RET(c, 0x102, 4); return; }
+        if (ms != 0xFFFFFFFFu && ns/1000000 >= ms) { host_wait_out(WK_WAITN, arr, wait_t0); if(ms)diagnostic_state(c,"wait-timeout",arr); RET(c, 0x102, 4); return; }
         usleep(200);
     }
 }
@@ -352,9 +443,11 @@ SHIM(InitializeCriticalSectionAndSpinCount) { memset(MEM + ARG(c, 0), 0, 24); cs
 SHIM(DeleteCriticalSection) { RET(c, 0, 1); }
 SHIM(EnterCriticalSection) {
     uint32_t address=ARG(c,0);pthread_mutex_t *mutex=cs_get(address);
-    if(pthread_mutex_trylock(mutex)) {
+    if(pthread_mutex_trylock(mutex)) {        // only the contended path is timed; the other is free
         diagnostic_state(c,"critical-section",address);
+        uint64_t t0 = host_wait_in(WK_CS, address);
         pthread_mutex_lock(mutex);
+        host_wait_out(WK_CS, address, t0);
         diagnostic_state(c,"critical-acquired",address);
     }
     RET(c,0,1);
