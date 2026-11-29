@@ -8,10 +8,13 @@
 # Prebuilt third-party libraries, rebuilt by tools/build_codecs.py and the ffmpeg script
 /deps/
 
-# The function table is derived from the retail executable, so it is not published either.
-# quick-install.sh uses it when present to skip Ghidra's auto-analysis; without it the same
-# analysis runs from the executable, which takes hours instead of minutes but needs nothing else.
+# Read out of the retail executable, so not published either: the function and jump tables, and
+# the hashes identifying the build they came from. quick-install.sh uses them when present to skip
+# Ghidra's auto-analysis; without them the same analysis runs against the player's own executable,
+# which takes hours instead of minutes and needs nothing from here.
 symbols/skyrim/functions.tsv
+symbols/skyrim/jumptables.tsv
+symbols/skyrim/metadata.json
 
 # Game files are never committed: they come from the player's own copy of Skyrim.
 # "Bring your own game" -- the repository holds only the port.

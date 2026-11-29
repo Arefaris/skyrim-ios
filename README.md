@@ -25,9 +25,13 @@ Also relied on: **[Ghidra](https://ghidra-sre.org/)** for the disassembly and p-
 consumes, **[Steamless](https://github.com/atom0s/Steamless)** by **atom0s** for removing SteamStub
 from the player's own executable, **Unicorn**, **libogg/libvorbis** and **FFmpeg**.
 
-Neither FNV-iOS-Shim nor Skyrim-macOS-Port ships a license file, so their terms are unstated. This
-repository is private and personal; nothing here is redistributed, and anyone wanting to publish
-work derived from those two should ask their authors first.
+**On licensing, plainly.** This repository is a fork of Skyrim-macOS-Port with FNV-iOS-Shim's iOS
+layer merged back into it, so most of the code here is theirs and it is here in full. The
+recompiler core carries thetheoryofR's MIT license, which permits that. The other two ship no
+license file at all, which means no terms are stated and no permission is granted in writing --
+not to me and not to anyone else. This copy exists so one person can run a game they own on their
+own devices. If you want to use, fork or publish any part of it, ask those authors first; I cannot
+give you permission I was never given.
 
 ### What was added here
 
@@ -152,9 +156,9 @@ No asset, executable or byte of Skyrim is in this repository, and `.gitignore` i
 it that way. You need your own legally obtained copy of the game, and the port is useless without
 it.
 
-The same rule covers what is derived from the executable. `symbols/skyrim/functions.tsv` -- the
-78,497 function boundaries Ghidra found in `TESV.exe` -- is **not** in this repository and is
-ignored by git. `quick-install.sh` uses it when it is present beside the other symbol files, which
-turns hours of auto-analysis into a couple of minutes; with no such file it runs the full analysis
-on your own executable and reaches the same place unaided. Nothing in the build requires it to be
-published.
+The same rule covers what is derived from the executable. The function table Ghidra found in
+`TESV.exe` (78,497 boundaries), the jump tables and the hashes that identify the build are **not**
+in this repository and are ignored by git. `quick-install.sh` uses them when they are present in
+`symbols/skyrim/`, which turns hours of auto-analysis into a couple of minutes; with no such files
+it runs the full analysis against your own executable and reaches the same place unaided. Nothing
+in the build requires them to be published.
