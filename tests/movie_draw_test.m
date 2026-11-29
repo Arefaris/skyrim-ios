@@ -26,6 +26,12 @@ void input_script_tick(uint64_t f){(void)f;}
 void input_frame_draws(uint64_t n){(void)n;}
 int input_take_dump_request(void){return 0;}
 void rt_trap(CPU *c,int kind,uint32_t address){(void)c;fprintf(stderr,"unexpected trap %d at %#x\n",kind,address);abort();}
+// The per-frame diagnostics live in host.c, which this fixture does not link. They arrived in the
+// present path after this test was written and left it unable to link at all.
+void host_import_tick(void){}
+int host_import_frame_report(char *out,size_t cap){if(cap)out[0]=0;return 0;}
+int host_wait_report(char *out,size_t cap){(void)out;(void)cap;return 0;}
+int host_wait_threads(char *out,size_t cap){(void)out;(void)cap;return 0;}
 
 static void check(const char *name,int ok){printf("%s: %s\n",ok?"PASS":"FAIL",name);failures+=!ok;}
 static uint32_t invoke(ShimFn fn,const uint32_t *args,unsigned n){

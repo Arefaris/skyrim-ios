@@ -34,6 +34,7 @@ jobs:
       - run: python3 tests/native_video_test.py
       - run: python3 tests/movie_draw_test.py --reference
       - run: python3 tests/movie_draw_test.py
+      - run: python3 tests/async_pipeline_test.py
       - run: python3 tests/touch_settings_test.py
       - run: python3 tests/touch_overlay_test.py
       - uses: actions/upload-artifact@v4

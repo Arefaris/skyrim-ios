@@ -1,0 +1,22 @@
+# Drawing the weapon, four times, with the sheathe in between. The question is whether the hitch
+# on the first draw happens again on the later ones: a one-time cost (a shader, a pipeline, an
+# asset read) or work that recurs every time. The two presses at the start are what loads the
+# save -- without them the game sits in the menu and nothing else in the script means anything.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+2500 pad 16384 down
+2508 pad 16384 up
+2900 pad 16384 down
+2908 pad 16384 up
+3300 pad 16384 down
+3308 pad 16384 up
+3700 pad 16384 down
+3708 pad 16384 up
+4100 pad 16384 down
+4108 pad 16384 up
+4500 pad 16384 down
+4508 pad 16384 up
+4900 quit

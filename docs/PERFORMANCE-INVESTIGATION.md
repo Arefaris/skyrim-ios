@@ -279,3 +279,160 @@ So of the levers tried against the hitches -- native atomics, no redundant zeroi
 barriers, no shader prewarm, -O2, the game's allocator, prefaulting -- only `-O2` moved the frame
 and only the zeroing moved the memory. The hitches themselves are what the profile said they are:
 real, serial work, with zlib the largest single piece of it.
+
+## The hitch at the weapon draw: a shader compile on the frame's thread (29 November 2026)
+
+The user's complaint was precise: in `scripts/capture/weapdraw.script` the frame drops exactly when
+the character draws a weapon while holding magic in the left hand, and in play on the iPad the
+hitches arrive with magic, explosions and shouts -- effects being seen for the first time. The
+device log had already said what that was: eleven pixel-shader compilations of 180-384 ms spread
+through one session, none in a warm re-run.
+
+### The number that was wrong
+
+Every frame report printed `compile 0.0` for those frames, which is why the compiles had never
+been caught in the act. The field was real and about the wrong interval:
+
+```c
+uint64_t frame_stall0 = stall_ns;        // at the top of Present
+...
+last_frame.compile = stall_ns - frame_stall0;   // fifteen lines later, still inside Present
+```
+
+A frame's compiling happens in its draws, and its draws are over by the time Present is entered.
+That window measured the inside of Present, where nothing compiles. The baseline is now taken
+against the previous Present's reading, so the window is the frame; and every compile that happens
+on the frame's thread is logged whatever it cost, because that is the event that should not exist.
+
+With the window corrected, the weapon-draw frame says it plainly. `FNV_SHADER_COLD=1` gives each
+translated shader a unique tail comment so Metal's on-disk source cache cannot serve it, which
+reproduces a freshly installed build without touching any cache on disk:
+
+```
+[probe] f=2580 0x1b39a72=256                                        <- weapon drawn
+[slow] frame 2583 1221 ms = ... compile 1031.8 ... + guest 1220.4
+[metal] shader compile 552.2 ms on THE FRAME'S THREAD (ps 0x6bb451b0)
+[metal] shader compile 629.6 ms on THE FRAME'S THREAD (ps 0x6cb52110)
+```
+
+Over the whole scripted run: **239 shader compiles on the frame's own thread, 13,965 ms of them,
+the worst single one 885 ms.** That is the hitch, named. It is not the translation, not the
+allocator, not page faults: it is `newLibraryWithSource` called from a draw.
+
+### What was changed
+
+**Pipelines are built off the frame's thread, and the draw is skipped until one exists.** A miss in
+the pipeline table means this exact combination of shaders, vertex layout, target formats and blend
+state has never been drawn in this session, so whatever it would draw is new -- which is what makes
+skipping it safe. Nothing that was on screen last frame is taken away, because a different pipeline
+drew that. The draw reappears when the compile lands, a few frames later.
+
+Three things bound it. A pipeline that has been missing for 90 presented frames is waited for
+rather than skipped again; a frame will spend at most 10 ms waiting; and a wait that times out
+gives up, backs off, and leaves the entry to be retried later rather than holding the frame.
+
+**The prewarm keeps what it compiles.** It used to throw the compiled library away and rely on
+having warmed Metal's on-disk cache, so the draw that needed that variant compiled it a second time
+and merely hit the cache -- still a compile on the frame's thread, and on a cold cache the whole
+cost, because the draw usually arrives before the prewarm has reached that shader. The function is
+now published into the shader's variant cache, so the draw finds it already made and takes the
+cheap path: when both stages are already compiled the only work left is the back-end build, and
+that measured 9-30 ms for a whole run.
+
+**The variant cache holds 32 instead of 16.** Past the end of that array a variant was translated
+and compiled again on every pipeline miss that wanted it, silently.
+
+### Before and after, cold cache
+
+Seven runs of `scripts/capture/weapdraw.script` with `FNV_SLOW_FRAME_MS=60` and
+`FNV_SHADER_COLD=1`. "Old" is the same binary with `FNV_PIPELINE_SYNC=1 FNV_PREWARM_DISCARD=1`,
+which restores both behaviours exactly.
+
+| | old | with the change |
+|---|---|---|
+| shader compiles on the frame's thread | 239, together 13,965 ms | **0, together 0 ms** |
+| worst single compile on the frame's thread | 885 ms | -- |
+| the weapon-draw frame | **1221 ms** (1032 ms of it compiling) | **no frame over 60 ms, any of the three draws** |
+| frames over 60 ms | 66, together 27,795 ms | **24, together 3,556 ms** |
+| worst frame in the run | 7,452 ms | 644 ms |
+| peak footprint | 1712 MiB | 1713 MiB |
+
+The 644 ms that is left is the save load, and it contains no compiling at all: `compile 7.3`, and
+the frame's own thread ran 0.0 ms of it. That is the other hitch class, the one the November
+profile named -- one thread doing serial work while the frame waits on an event -- and nothing here
+touches it.
+
+### And with the cache warm, which is a second launch
+
+| | old | with the change |
+|---|---|---|
+| shader compiles on the frame's thread | 236, together 41 ms | 0 |
+| the weapon-draw frame | 218 ms | 140 ms |
+| frames over 60 ms | 36, together 5,524 ms | 34, together 5,453 ms |
+
+So the warm case was never a shader problem: 236 compiles costing 0.17 ms each are cache hits.
+The hitch is entirely a cold-cache phenomenon, which is what the device meets after every install
+and what a player meets the first time each effect appears. The two are a wash warm, which is the
+result wanted -- the change is not paid for by anything.
+
+### Two wrong turns, with their numbers
+
+**Making the prewarm wait for the queue to drain.** The prewarm compiles every shader the game
+creates, about three times as many as a session draws, and it was drowning the compiles a draw was
+waiting for: pipelines missed their deadline and the frame waited for them after all, 2441 ms over
+23 frames. Gating the prewarm on "nothing pending" starved it completely -- during a load the game
+asks for new pipelines continuously, so there is no such moment -- and produced **twenty-five
+shaders prewarmed in five minutes and a game that never reached its first frame**. It now gives way
+for 200 ms and no longer.
+
+**Blocking dispatch blocks.** Worse, and worth recording because it looks like nothing. The prewarm
+dispatched one block per shader onto a global queue and let each block wait on a semaphore. GCD
+gives a thread to every block that blocks, so six hundred queued compiles became six hundred
+blocked worker threads, the global pool was exhausted, and everything else that shares it stopped:
+the game hung with `AVAssetReaderTrackOutput copyNextSampleBuffer` and every CoreMedia thread
+waiting for a worker that was never coming, five minutes without a frame. Both kinds of compiling
+now run from two work lists drained by at most five pumps, which cannot do that -- and the lists
+are also the priority, since a draw waiting for a pipeline is served from the first.
+
+**Counting the deadline in milliseconds.** A save load asks for dozens of pipelines at once; two
+seconds of wall time pass while the game presents almost nothing, and the frame then stopped to
+wait for a pipeline whose absence nobody could have seen. All of the waiting landed in single
+frames -- 1838 ms in one of them, the hitch again by another route. Counted in presented frames
+instead, and capped at 10 ms of waiting per frame, the same burst drains over the following second:
+70 waits, median 11 ms, none of them visible.
+
+### What the binary archive is not
+
+`MTLBinaryArchive` holds the *pipeline*, which is the back-end compile of already-compiled
+functions. Getting an `MTLFunction` still means `newLibraryWithSource` on the shader's MSL, and
+that is the 180-384 ms. Metal's own on-disk source cache is what makes that fast on a second
+launch, and it is per installation, which is why reinstalling the IPA brings the hitches back. The
+archive's broken writes were a live lead and they are not the fix: the whole back-end cost measured
+9-30 ms for a run. The writes are still broken; the comment in `d3d9_metal.m` says so.
+
+### The test
+
+`tests/async_pipeline_test.py` drives the real D3D9 layer against a real Metal device with shader
+bytecode authored in the fixture -- a pass-through `vs_3_0` and three one-instruction `ps_3_0`s --
+and checks the six things that have to hold: the prewarm leaves a findable compiled variant; a draw
+whose pipeline is not ready is skipped and costs the frame's thread nothing; that draw renders once
+the pipeline lands; past the deadline the frame waits, and that wait is bounded and gives up rather
+than hold the frame; `FNV_PIPELINE_SYNC` still builds in the draw; and a ready pipeline is not asked
+for twice. It is in `media.yml` beside the movie fixture.
+
+`tests/movie_draw_test.py` could not link at all before this and nobody had noticed: `host_import_tick`
+moved into the present path and that fixture does not build `host.c`. Four stubs, and it passes.
+
+### What still needs checking on the device
+
+The Mac cannot answer two questions. Run the IPA on the iPad from a fresh install, play until magic,
+an explosion and a shout have each been seen once, and look for:
+
+- `[metal] shader compile ... on THE FRAME'S THREAD` in the log. There should be none. Every compile
+  line should say "on a pipeline thread".
+- `skipped_draws` and `pipe_waits=n/ms` on the `[perf]` line. Waits should be few and each under
+  10 ms; a large `pipe_waits` total would mean the A16 cannot drain its compile queue inside 90
+  frames, and `FNV_PIPELINE_JOBS` is the dial for that.
+- whether anything is visibly late. A new effect may be missing for a handful of frames the first
+  time it appears. If that is noticeable, `FNV_PIPELINE_DEADLINE_FRAMES` lowers the bound at the
+  cost of a short wait.
