@@ -436,3 +436,162 @@ an explosion and a shout have each been seen once, and look for:
 - whether anything is visibly late. A new effect may be missing for a handful of frames the first
   time it appears. If that is noticeable, `FNV_PIPELINE_DEADLINE_FRAMES` lowers the bound at the
   cost of a short wait.
+
+## The combat scenarios on the iPad (30 November 2026)
+
+Three scenarios were built to answer the question the device had never been asked directly:
+what the frame rate is in a fight, and what the hitches in a fight are made of. They share one
+preamble -- same save, `coc riverwood`, `tgm`, `fw 81a`, `set timescale to 0` -- so the ground,
+the sky, the hour and the camera are the same in all three and two runs can be subtracted.
+
+### The scenarios were measuring one spell, and the proof was already on the device
+
+The first version of these scripts claimed to cast eight spells from five schools. It did not.
+A screenshot the earlier probe run had already written into the container, and which nobody had
+opened, shows the player holding a **two-handed weapon** a hundred frames after
+`player.equipspell 12fcd left` -- no magic in either hand, the trigger held, nothing happening.
+A two-hander occupies both hands, so a one-hand equip has nowhere to put the spell. The console
+answers into a window no script can read, so the run looked exactly like a successful one.
+
+`spellswitch.script` settles it with pictures rather than argument: five spells, each equipped
+into **both** hands and then cast, photographed idle and mid-cast. The palms go orange, then
+white-blue, then violet, then conjuration purple, and a summoning effect appears in the scene.
+So `equipspell` does switch -- but only after something has displaced the weapon, and equipping
+into both hands is what does that. Every scenario now does it before casting anything.
+
+This matters beyond the bug. The hitch being chased is the cost of an effect the process has
+never seen, so *variety* is the instrument and repetition measures nothing: twenty different
+effects cast once each are twenty data points, and one effect cast twenty times is one. Each
+scenario now runs two passes with identical content and identical timing, pass 1 where
+everything is new and pass 2 where nothing is, which makes the first-sight explanation
+falsifiable instead of merely illustrated.
+
+### Five novel effects, one hitch: the first-sight explanation does not survive
+
+`spellswitch.script` is a probe and contains screenshots, so its frame rate means nothing. Its
+hitches still do, and they are the first clean test of first sight on the device: a fresh
+process, `coc` having flushed the asset cache, and five effects -- a fire stream, a frost cloud,
+a lightning arc, a thrown light, and a conjuration that brings a whole creature with it -- none
+of which had been produced before in that process.
+
+The prediction was five hitches, one per effect. What happened was **one**, of 230 ms, and it
+was in the IceStorm stretch; Flames, ChainLightning, Candlelight and the Flame Atronach summon
+each cost nothing visible at all.
+
+Where the hitches actually were:
+
+| frames | what it is | hitches |
+|---|---|---|
+| 61-2861 | main menu, then the save loading | 4, together 2017 ms |
+| 2861-4089 | `coc riverwood`, a cell load | 4, together 1159 ms |
+| 4089-5019 | fifteen `addspell` console visits | 0 |
+| 5019-8779 | **five effects, each for the first time** | **1, 230 ms** |
+| 8779-end | the shout | 0 |
+
+Eight of the ten hitches, and 3176 ms of the 3520 ms, are the save load and the cell load. The
+four biggest (719, 526, 482, 389 ms) all have the same shape, and it is the one the November
+profile described: the frame's own thread ran **0.0 ms**, every thread together ran a third to
+two thirds of the wall time, the footprint jumped 100-353 MiB in the single frame, and 50,000
+page faults landed in it. That is one thread doing serial work while the frame waits on it.
+
+The gameplay hitch is a different animal. Frame 6448, 230 ms: the frame thread ran 24.7 ms,
+every thread together 74.1 ms, `present 0.1`, `drawable 0.0`, 1626 page faults and no heap
+growth at all. Two thirds of that frame, nobody in the process was running and the frame was
+not in Present.
+
+### What is no longer true: the first fire spell does not hitch any more
+
+The work plan records the user's complaint that the first fire spell hitches every time, and
+reasons from there to the asset load. That observation was made with `FNV_PIPELINE_SYNC=1` and
+`FNV_PREWARM_DISCARD=1` in `fnv.env` -- the two switches that restore the **old** renderer
+inside the new binary. So it describes the port as it was before `36fd23f`, not after it.
+
+With those switches absent, on the device, over a whole run: **zero shader compiles on the
+frame's thread** (`compiles=0+1270`), `pipe_waits=0`, and the first cast of each of five new
+effects costing nothing. The asynchronous pipeline change had never been measured on the device
+with it switched on; measured now, it is doing exactly what it was built to do.
+
+The price it pays is visible in the same line: `skipped_draws=1266`. A draw whose pipeline is
+not ready is skipped, so a new effect can be absent for a few frames the first time it appears
+rather than freezing the frame. That is the trade, and on this evidence it is the right one.
+
+### A trap in the diagnostic, recorded so the next person does not fall in it
+
+`host_wait_report` returns deltas since the **last call on that thread**, and the only caller is
+the slow-frame report. So a slow frame's "this thread waited in" line covers everything since
+the previous slow frame on that thread, not the frame it is printed under. A line reading
+`WaitForSingleObject 6523.2 ms over 8745 call(s)` inside a 286 ms frame is not a contradiction
+and not a finding; it is roughly 1800 frames of ordinary waiting. The `longest` figure is the
+only part of that line that describes one event.
+
+### The three scenarios, measured on the iPad
+
+All three at render scale **60%** (1416x984, MetalFX upscaling), thermal nominal throughout, run
+back to back on the same afternoon. Note that 60% corrects the work plan, which records the
+device as being at 100%: the setting has been lowered since that was written, so the GPU figures
+below are already from a conservative setting rather than a wide-open one.
+
+| | combat1 | combat2 | combat3 |
+|---|---|---|---|
+| what it is | varied enemies and the player casting into them | the player alone, seventeen effects, twice | a dozen kinds of enemy casting at the player |
+| frame interval, median | 28.41 ms (**35.2 fps**) | 22.76 ms (**43.9 fps**) | 27.59 ms (**36.2 fps**) |
+| GPU, median | 22.80 ms | 18.75 ms | 23.30 ms |
+| main CPU, median | 25.14 ms | 20.56 ms | 22.61 ms |
+| peak footprint | 1800 MiB | 1836 MiB | 1980 MiB |
+| hitches over the run | 21, together 6553 ms | 12, together 4229 ms | 26, together 8749 ms |
+| compiles on the frame's thread | **0** | **0** | **0** |
+| pipeline waits | **0** | **0** | **0** |
+| compiling elsewhere, whole run | 15,111 ms | 1,512 ms | 15,218 ms |
+| draws skipped for a missing pipeline | 1942 | 1233 | 2183 |
+
+CPU and GPU are within a few milliseconds of each other in all three, so this is not the
+GPU-bound picture the November session described at 100% scale; at 60% the two are balanced and
+lowering the scale further would buy little.
+
+### Pass 1 against pass 2: the result the scenarios were built for
+
+Every scenario runs the same content twice, with identical timing, the second time warm.
+
+| | pass 1 (everything new) | pass 2 (nothing new) |
+|---|---|---|
+| combat1 -- 8 creature kinds + 8 spells | **11 hitches, 3134 ms** | **1 hitch, 320 ms** |
+| combat2 -- 15 spells + 2 shouts | **4 hitches, 915 ms** | **0 hitches, 0 ms** |
+| combat3 -- 12 creature kinds | **17 hitches, 5569 ms** | **0 hitches, 0 ms** |
+
+combat3 is the one to read twice. After the twelfth creature had arrived, the same twelve went
+on attacking the player for 5,738 frames -- nearly three minutes -- with the entity count held
+deliberately constant so that the warm half is the same scene and not a lighter one. It produced
+**no hitch at all**.
+
+So first sight is real, it is the gameplay hitch, and it is paid exactly once per thing per
+process. What it is *not* is uniform: in combat2 only four of seventeen effects cost anything
+(Flames 139 ms, Fireball 259, IceStorm 193, Paralyze 324) and thirteen cost nothing measurable.
+Creatures are far more expensive than effects, which is what one would expect from the amount of
+new material a creature drags in -- skeleton, animations, behaviour, meshes, textures, sounds --
+against a particle effect. The dearest arrivals in combat3 were the flame atronach (1433 ms over
+three frames), the necromancer warlock (1085 over four), the spriggan (658) and the ice warlock
+(550); the frost atronach, the draugr boss and the chaurus reaper cost nothing, having arrived
+after relatives that had already paid for the shared parts.
+
+The same split shows in the compile totals: combat1 and combat3, which introduce creatures, each
+did about 15 seconds of background shader compilation over the run, while combat2, which only
+introduces effects, did 1.5 seconds.
+
+### What the loads cost, which is the other half of the answer
+
+The preamble is identical in all three and costs almost exactly the same every time: **9 hitches
+and 3099 / 3314 / 3180 ms**, split between the save load and the `coc riverwood` cell load. That
+is between a third and three quarters of each run's entire hitch budget, and in combat2 -- the
+scenario with the least novelty -- it is 78% of it.
+
+These have a different shape from the first-sight hitches, and it is the shape the November
+profile described. combat2's frame 1476, 502 ms: the frame's own thread ran **0.0 ms**, every
+thread together ran **498.8 ms**, and 59,508 page faults landed in it. One thread doing half a
+second of serial work while the frame waits on it, which is what the sampling profile named as
+the game's own zlib inflating its archives.
+
+The first-sight hitches look nothing like that. combat3's frame 8065, 342 ms: 131.7 ms of CPU
+across every thread in the process, no heap growth, 2.6 MB of upload, and the frame's thread
+blocked in `WaitForSingleObject` on one object (`0x230`) over about a thousand short waits, the
+longest 19.3 ms, while every worker thread sat parked on the idle job queue. Two thirds of that
+frame, nobody in the process was running at all.
