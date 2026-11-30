@@ -1,11 +1,20 @@
-# combat3 -- five warlocks casting at the player, who casts nothing.
-# The mirror of combat2: the same ground and the same stationary camera, but every
-# effect is incoming. One warlock of each school is spawned -- fire, ice, storm,
-# necromancy, conjuration -- so the spells arriving are as varied as the ones combat2
-# sends out, and the player has no spell equipped and never touches a trigger.
+# combat3 -- a dozen different kinds of enemy casting at the player, who casts nothing.
+# The mirror of combat2: the same ground and the same stationary camera, but every effect
+# is incoming and none of it is asked for. Twelve kinds arrive one at a time -- warlocks
+# of four schools, a hagraven, a spriggan, the three atronachs, a draugr boss that shouts,
+# a chaurus reaper that spits, and a plain melee bandit for contrast -- so that each
+# one's first attack is isolated in time and can be attributed to it.
 #
-# tgm is what makes this measurable: five tier-seven warlocks kill a character in a few
-# seconds, and a scenario that ends in a death screen measures a death screen.
+# The player adds no spell and never touches a trigger, so nothing in this run came out
+# of the player's hands.
+#
+# tgm is what makes it measurable: twelve of these kill a character in seconds, and a
+# scenario that ends in a death screen measures a death screen.
+#
+# The warm half is deliberately *not* another twelve spawns, because that would double
+# the number of actors and confound the comparison with a heavier scene. It is the same
+# twelve carrying on attacking: the same effects, the same entity count, the only
+# difference being that the process has now seen them.
 #
 # Load the save. Without these two presses the game sits in its menu and
 #
@@ -130,9 +139,12 @@
 #
 # so every effect in this run arrived from somewhere else.
 #
-# One warlock of each school, spawned one after another.
-#   EncWarlockFire07HighElfM: firebolt, fireball, incinerate
-#   console: player.placeatme 1091b3 1
+# PASS 1 -- each kind arrives for the first time, with a gap of its own so that its
+#
+# first attack is the only new thing on the clock.
+#
+# EncBandit04Melee1HKhajiitM -- closes to melee; no magic at all
+#   console: player.placeatme c3ca6 1
 4028 key 41 down   # open console
 4030 key 41 up
 4062 key 25 down   # p
@@ -169,262 +181,663 @@
 4124 key 18 up
 4126 key 57 down   #  
 4128 key 57 up
-4130 key 2 down   # 1
-4132 key 2 up
-4134 key 11 down   # 0
-4136 key 11 up
-4138 key 10 down   # 9
-4140 key 10 up
-4142 key 2 down   # 1
-4144 key 2 up
-4146 key 48 down   # b
-4148 key 48 up
-4150 key 4 down   # 3
-4152 key 4 up
-4154 key 57 down   #  
-4156 key 57 up
-4158 key 2 down   # 1
-4160 key 2 up
-4162 key 28 down   # run
-4164 key 28 up
-4186 key 41 down   # close console
-4188 key 41 up
-#   EncWarlockIce07HighElfM: ice spike, ice storm, icy spear
-#   console: player.placeatme 1091b4 1
-4230 key 41 down   # open console
-4232 key 41 up
-4264 key 25 down   # p
-4266 key 25 up
-4268 key 38 down   # l
-4270 key 38 up
-4272 key 30 down   # a
-4274 key 30 up
-4276 key 21 down   # y
-4278 key 21 up
-4280 key 18 down   # e
-4282 key 18 up
-4284 key 19 down   # r
-4286 key 19 up
-4288 key 52 down   # .
-4290 key 52 up
-4292 key 25 down   # p
-4294 key 25 up
-4296 key 38 down   # l
-4298 key 38 up
-4300 key 30 down   # a
-4302 key 30 up
-4304 key 46 down   # c
-4306 key 46 up
-4308 key 18 down   # e
-4310 key 18 up
-4312 key 30 down   # a
-4314 key 30 up
-4316 key 20 down   # t
-4318 key 20 up
-4320 key 50 down   # m
-4322 key 50 up
-4324 key 18 down   # e
-4326 key 18 up
-4328 key 57 down   #  
-4330 key 57 up
-4332 key 2 down   # 1
-4334 key 2 up
-4336 key 11 down   # 0
-4338 key 11 up
-4340 key 10 down   # 9
-4342 key 10 up
-4344 key 2 down   # 1
-4346 key 2 up
-4348 key 48 down   # b
-4350 key 48 up
-4352 key 5 down   # 4
-4354 key 5 up
-4356 key 57 down   #  
-4358 key 57 up
-4360 key 2 down   # 1
-4362 key 2 up
-4364 key 28 down   # run
-4366 key 28 up
-4388 key 41 down   # close console
-4390 key 41 up
-#   EncWarlockStorm07HighElfM: sparks, lightning bolt, thunderbolt
-#   console: player.placeatme 1091b6 1
-4432 key 41 down   # open console
-4434 key 41 up
-4466 key 25 down   # p
-4468 key 25 up
-4470 key 38 down   # l
-4472 key 38 up
-4474 key 30 down   # a
-4476 key 30 up
-4478 key 21 down   # y
-4480 key 21 up
-4482 key 18 down   # e
-4484 key 18 up
-4486 key 19 down   # r
-4488 key 19 up
-4490 key 52 down   # .
-4492 key 52 up
-4494 key 25 down   # p
-4496 key 25 up
-4498 key 38 down   # l
-4500 key 38 up
-4502 key 30 down   # a
-4504 key 30 up
-4506 key 46 down   # c
-4508 key 46 up
-4510 key 18 down   # e
-4512 key 18 up
-4514 key 30 down   # a
-4516 key 30 up
-4518 key 20 down   # t
-4520 key 20 up
-4522 key 50 down   # m
-4524 key 50 up
-4526 key 18 down   # e
-4528 key 18 up
-4530 key 57 down   #  
-4532 key 57 up
-4534 key 2 down   # 1
-4536 key 2 up
-4538 key 11 down   # 0
-4540 key 11 up
-4542 key 10 down   # 9
-4544 key 10 up
-4546 key 2 down   # 1
-4548 key 2 up
-4550 key 48 down   # b
-4552 key 48 up
-4554 key 7 down   # 6
-4556 key 7 up
-4558 key 57 down   #  
-4560 key 57 up
-4562 key 2 down   # 1
-4564 key 2 up
-4566 key 28 down   # run
-4568 key 28 up
-4590 key 41 down   # close console
-4592 key 41 up
-#   EncWarlockNecro07HighElfM: necromancy, and raises what the fight kills
-#   console: player.placeatme 1091b5 1
-4634 key 41 down   # open console
-4636 key 41 up
+4130 key 46 down   # c
+4132 key 46 up
+4134 key 4 down   # 3
+4136 key 4 up
+4138 key 46 down   # c
+4140 key 46 up
+4142 key 30 down   # a
+4144 key 30 up
+4146 key 7 down   # 6
+4148 key 7 up
+4150 key 57 down   #  
+4152 key 57 up
+4154 key 2 down   # 1
+4156 key 2 up
+4158 key 28 down   # run
+4160 key 28 up
+4182 key 41 down   # close console
+4184 key 41 up
+#
+# EncWarlockFire07HighElfM -- firebolt, fireball, incinerate
+#   console: player.placeatme 1091b3 1
+4606 key 41 down   # open console
+4608 key 41 up
+4640 key 25 down   # p
+4642 key 25 up
+4644 key 38 down   # l
+4646 key 38 up
+4648 key 30 down   # a
+4650 key 30 up
+4652 key 21 down   # y
+4654 key 21 up
+4656 key 18 down   # e
+4658 key 18 up
+4660 key 19 down   # r
+4662 key 19 up
+4664 key 52 down   # .
+4666 key 52 up
 4668 key 25 down   # p
 4670 key 25 up
 4672 key 38 down   # l
 4674 key 38 up
 4676 key 30 down   # a
 4678 key 30 up
-4680 key 21 down   # y
-4682 key 21 up
+4680 key 46 down   # c
+4682 key 46 up
 4684 key 18 down   # e
 4686 key 18 up
-4688 key 19 down   # r
-4690 key 19 up
-4692 key 52 down   # .
-4694 key 52 up
-4696 key 25 down   # p
-4698 key 25 up
-4700 key 38 down   # l
-4702 key 38 up
-4704 key 30 down   # a
-4706 key 30 up
-4708 key 46 down   # c
-4710 key 46 up
-4712 key 18 down   # e
-4714 key 18 up
-4716 key 30 down   # a
-4718 key 30 up
-4720 key 20 down   # t
-4722 key 20 up
-4724 key 50 down   # m
-4726 key 50 up
-4728 key 18 down   # e
-4730 key 18 up
+4688 key 30 down   # a
+4690 key 30 up
+4692 key 20 down   # t
+4694 key 20 up
+4696 key 50 down   # m
+4698 key 50 up
+4700 key 18 down   # e
+4702 key 18 up
+4704 key 57 down   #  
+4706 key 57 up
+4708 key 2 down   # 1
+4710 key 2 up
+4712 key 11 down   # 0
+4714 key 11 up
+4716 key 10 down   # 9
+4718 key 10 up
+4720 key 2 down   # 1
+4722 key 2 up
+4724 key 48 down   # b
+4726 key 48 up
+4728 key 4 down   # 3
+4730 key 4 up
 4732 key 57 down   #  
 4734 key 57 up
 4736 key 2 down   # 1
 4738 key 2 up
-4740 key 11 down   # 0
-4742 key 11 up
-4744 key 10 down   # 9
-4746 key 10 up
-4748 key 2 down   # 1
-4750 key 2 up
-4752 key 48 down   # b
-4754 key 48 up
-4756 key 6 down   # 5
-4758 key 6 up
-4760 key 57 down   #  
-4762 key 57 up
-4764 key 2 down   # 1
-4766 key 2 up
-4768 key 28 down   # run
-4770 key 28 up
-4792 key 41 down   # close console
-4794 key 41 up
-#   EncWarlockAtro07HighElfM: conjuration, so atronachs arrive mid-fight
-#   console: player.placeatme 1091b2 1
-4836 key 41 down   # open console
-4838 key 41 up
-4870 key 25 down   # p
-4872 key 25 up
-4874 key 38 down   # l
-4876 key 38 up
-4878 key 30 down   # a
-4880 key 30 up
-4882 key 21 down   # y
-4884 key 21 up
-4886 key 18 down   # e
-4888 key 18 up
-4890 key 19 down   # r
-4892 key 19 up
-4894 key 52 down   # .
-4896 key 52 up
-4898 key 25 down   # p
-4900 key 25 up
-4902 key 38 down   # l
-4904 key 38 up
-4906 key 30 down   # a
-4908 key 30 up
-4910 key 46 down   # c
-4912 key 46 up
-4914 key 18 down   # e
-4916 key 18 up
-4918 key 30 down   # a
-4920 key 30 up
-4922 key 20 down   # t
-4924 key 20 up
-4926 key 50 down   # m
-4928 key 50 up
-4930 key 18 down   # e
-4932 key 18 up
-4934 key 57 down   #  
-4936 key 57 up
-4938 key 2 down   # 1
-4940 key 2 up
-4942 key 11 down   # 0
-4944 key 11 up
-4946 key 10 down   # 9
-4948 key 10 up
-4950 key 2 down   # 1
-4952 key 2 up
-4954 key 48 down   # b
-4956 key 48 up
-4958 key 3 down   # 2
-4960 key 3 up
-4962 key 57 down   #  
-4964 key 57 up
-4966 key 2 down   # 1
-4968 key 2 up
-4970 key 28 down   # run
-4972 key 28 up
-4994 key 41 down   # close console
-4996 key 41 up
+4740 key 28 down   # run
+4742 key 28 up
+4764 key 41 down   # close console
+4766 key 41 up
 #
-# First sight: the opening volley, where every incoming effect is new.
+# EncWarlockIce07HighElfM -- ice spike, ice storm, icy spear
+#   console: player.placeatme 1091b4 1
+5188 key 41 down   # open console
+5190 key 41 up
+5222 key 25 down   # p
+5224 key 25 up
+5226 key 38 down   # l
+5228 key 38 up
+5230 key 30 down   # a
+5232 key 30 up
+5234 key 21 down   # y
+5236 key 21 up
+5238 key 18 down   # e
+5240 key 18 up
+5242 key 19 down   # r
+5244 key 19 up
+5246 key 52 down   # .
+5248 key 52 up
+5250 key 25 down   # p
+5252 key 25 up
+5254 key 38 down   # l
+5256 key 38 up
+5258 key 30 down   # a
+5260 key 30 up
+5262 key 46 down   # c
+5264 key 46 up
+5266 key 18 down   # e
+5268 key 18 up
+5270 key 30 down   # a
+5272 key 30 up
+5274 key 20 down   # t
+5276 key 20 up
+5278 key 50 down   # m
+5280 key 50 up
+5282 key 18 down   # e
+5284 key 18 up
+5286 key 57 down   #  
+5288 key 57 up
+5290 key 2 down   # 1
+5292 key 2 up
+5294 key 11 down   # 0
+5296 key 11 up
+5298 key 10 down   # 9
+5300 key 10 up
+5302 key 2 down   # 1
+5304 key 2 up
+5306 key 48 down   # b
+5308 key 48 up
+5310 key 5 down   # 4
+5312 key 5 up
+5314 key 57 down   #  
+5316 key 57 up
+5318 key 2 down   # 1
+5320 key 2 up
+5322 key 28 down   # run
+5324 key 28 up
+5346 key 41 down   # close console
+5348 key 41 up
 #
-# Then a long stretch of being attacked, with nothing new in it.
+# EncWarlockStorm07HighElfM -- sparks, lightning bolt, thunderbolt
+#   console: player.placeatme 1091b6 1
+5770 key 41 down   # open console
+5772 key 41 up
+5804 key 25 down   # p
+5806 key 25 up
+5808 key 38 down   # l
+5810 key 38 up
+5812 key 30 down   # a
+5814 key 30 up
+5816 key 21 down   # y
+5818 key 21 up
+5820 key 18 down   # e
+5822 key 18 up
+5824 key 19 down   # r
+5826 key 19 up
+5828 key 52 down   # .
+5830 key 52 up
+5832 key 25 down   # p
+5834 key 25 up
+5836 key 38 down   # l
+5838 key 38 up
+5840 key 30 down   # a
+5842 key 30 up
+5844 key 46 down   # c
+5846 key 46 up
+5848 key 18 down   # e
+5850 key 18 up
+5852 key 30 down   # a
+5854 key 30 up
+5856 key 20 down   # t
+5858 key 20 up
+5860 key 50 down   # m
+5862 key 50 up
+5864 key 18 down   # e
+5866 key 18 up
+5868 key 57 down   #  
+5870 key 57 up
+5872 key 2 down   # 1
+5874 key 2 up
+5876 key 11 down   # 0
+5878 key 11 up
+5880 key 10 down   # 9
+5882 key 10 up
+5884 key 2 down   # 1
+5886 key 2 up
+5888 key 48 down   # b
+5890 key 48 up
+5892 key 7 down   # 6
+5894 key 7 up
+5896 key 57 down   #  
+5898 key 57 up
+5900 key 2 down   # 1
+5902 key 2 up
+5904 key 28 down   # run
+5906 key 28 up
+5928 key 41 down   # close console
+5930 key 41 up
+#
+# EncWarlockNecro07HighElfM -- necromancy, and raises what the fight kills
+#   console: player.placeatme 1091b5 1
+6352 key 41 down   # open console
+6354 key 41 up
+6386 key 25 down   # p
+6388 key 25 up
+6390 key 38 down   # l
+6392 key 38 up
+6394 key 30 down   # a
+6396 key 30 up
+6398 key 21 down   # y
+6400 key 21 up
+6402 key 18 down   # e
+6404 key 18 up
+6406 key 19 down   # r
+6408 key 19 up
+6410 key 52 down   # .
+6412 key 52 up
+6414 key 25 down   # p
+6416 key 25 up
+6418 key 38 down   # l
+6420 key 38 up
+6422 key 30 down   # a
+6424 key 30 up
+6426 key 46 down   # c
+6428 key 46 up
+6430 key 18 down   # e
+6432 key 18 up
+6434 key 30 down   # a
+6436 key 30 up
+6438 key 20 down   # t
+6440 key 20 up
+6442 key 50 down   # m
+6444 key 50 up
+6446 key 18 down   # e
+6448 key 18 up
+6450 key 57 down   #  
+6452 key 57 up
+6454 key 2 down   # 1
+6456 key 2 up
+6458 key 11 down   # 0
+6460 key 11 up
+6462 key 10 down   # 9
+6464 key 10 up
+6466 key 2 down   # 1
+6468 key 2 up
+6470 key 48 down   # b
+6472 key 48 up
+6474 key 6 down   # 5
+6476 key 6 up
+6478 key 57 down   #  
+6480 key 57 up
+6482 key 2 down   # 1
+6484 key 2 up
+6486 key 28 down   # run
+6488 key 28 up
+6510 key 41 down   # close console
+6512 key 41 up
+#
+# EncHagraven -- fire magic, and a model shared with nothing else
+#   console: player.placeatme 23ab0 1
+6934 key 41 down   # open console
+6936 key 41 up
+6968 key 25 down   # p
+6970 key 25 up
+6972 key 38 down   # l
+6974 key 38 up
+6976 key 30 down   # a
+6978 key 30 up
+6980 key 21 down   # y
+6982 key 21 up
+6984 key 18 down   # e
+6986 key 18 up
+6988 key 19 down   # r
+6990 key 19 up
+6992 key 52 down   # .
+6994 key 52 up
+6996 key 25 down   # p
+6998 key 25 up
+7000 key 38 down   # l
+7002 key 38 up
+7004 key 30 down   # a
+7006 key 30 up
+7008 key 46 down   # c
+7010 key 46 up
+7012 key 18 down   # e
+7014 key 18 up
+7016 key 30 down   # a
+7018 key 30 up
+7020 key 20 down   # t
+7022 key 20 up
+7024 key 50 down   # m
+7026 key 50 up
+7028 key 18 down   # e
+7030 key 18 up
+7032 key 57 down   #  
+7034 key 57 up
+7036 key 3 down   # 2
+7038 key 3 up
+7040 key 4 down   # 3
+7042 key 4 up
+7044 key 30 down   # a
+7046 key 30 up
+7048 key 48 down   # b
+7050 key 48 up
+7052 key 11 down   # 0
+7054 key 11 up
+7056 key 57 down   #  
+7058 key 57 up
+7060 key 2 down   # 1
+7062 key 2 up
+7064 key 28 down   # run
+7066 key 28 up
+7088 key 41 down   # close console
+7090 key 41 up
+#
+# EncSpriggan -- nature effects and a swarm of its own
+#   console: player.placeatme 23ab9 1
+7512 key 41 down   # open console
+7514 key 41 up
+7546 key 25 down   # p
+7548 key 25 up
+7550 key 38 down   # l
+7552 key 38 up
+7554 key 30 down   # a
+7556 key 30 up
+7558 key 21 down   # y
+7560 key 21 up
+7562 key 18 down   # e
+7564 key 18 up
+7566 key 19 down   # r
+7568 key 19 up
+7570 key 52 down   # .
+7572 key 52 up
+7574 key 25 down   # p
+7576 key 25 up
+7578 key 38 down   # l
+7580 key 38 up
+7582 key 30 down   # a
+7584 key 30 up
+7586 key 46 down   # c
+7588 key 46 up
+7590 key 18 down   # e
+7592 key 18 up
+7594 key 30 down   # a
+7596 key 30 up
+7598 key 20 down   # t
+7600 key 20 up
+7602 key 50 down   # m
+7604 key 50 up
+7606 key 18 down   # e
+7608 key 18 up
+7610 key 57 down   #  
+7612 key 57 up
+7614 key 3 down   # 2
+7616 key 3 up
+7618 key 4 down   # 3
+7620 key 4 up
+7622 key 30 down   # a
+7624 key 30 up
+7626 key 48 down   # b
+7628 key 48 up
+7630 key 10 down   # 9
+7632 key 10 up
+7634 key 57 down   #  
+7636 key 57 up
+7638 key 2 down   # 1
+7640 key 2 up
+7642 key 28 down   # run
+7644 key 28 up
+7666 key 41 down   # close console
+7668 key 41 up
+#
+# EncAtronachFlame -- a fire elemental: lit from inside
+#   console: player.placeatme 23aa6 1
+8090 key 41 down   # open console
+8092 key 41 up
+8124 key 25 down   # p
+8126 key 25 up
+8128 key 38 down   # l
+8130 key 38 up
+8132 key 30 down   # a
+8134 key 30 up
+8136 key 21 down   # y
+8138 key 21 up
+8140 key 18 down   # e
+8142 key 18 up
+8144 key 19 down   # r
+8146 key 19 up
+8148 key 52 down   # .
+8150 key 52 up
+8152 key 25 down   # p
+8154 key 25 up
+8156 key 38 down   # l
+8158 key 38 up
+8160 key 30 down   # a
+8162 key 30 up
+8164 key 46 down   # c
+8166 key 46 up
+8168 key 18 down   # e
+8170 key 18 up
+8172 key 30 down   # a
+8174 key 30 up
+8176 key 20 down   # t
+8178 key 20 up
+8180 key 50 down   # m
+8182 key 50 up
+8184 key 18 down   # e
+8186 key 18 up
+8188 key 57 down   #  
+8190 key 57 up
+8192 key 3 down   # 2
+8194 key 3 up
+8196 key 4 down   # 3
+8198 key 4 up
+8200 key 30 down   # a
+8202 key 30 up
+8204 key 30 down   # a
+8206 key 30 up
+8208 key 7 down   # 6
+8210 key 7 up
+8212 key 57 down   #  
+8214 key 57 up
+8216 key 2 down   # 1
+8218 key 2 up
+8220 key 28 down   # run
+8222 key 28 up
+8244 key 41 down   # close console
+8246 key 41 up
+#
+# EncAtronachFrost -- a frost elemental, and a heavy melee
+#   console: player.placeatme 23aa7 1
+8668 key 41 down   # open console
+8670 key 41 up
+8702 key 25 down   # p
+8704 key 25 up
+8706 key 38 down   # l
+8708 key 38 up
+8710 key 30 down   # a
+8712 key 30 up
+8714 key 21 down   # y
+8716 key 21 up
+8718 key 18 down   # e
+8720 key 18 up
+8722 key 19 down   # r
+8724 key 19 up
+8726 key 52 down   # .
+8728 key 52 up
+8730 key 25 down   # p
+8732 key 25 up
+8734 key 38 down   # l
+8736 key 38 up
+8738 key 30 down   # a
+8740 key 30 up
+8742 key 46 down   # c
+8744 key 46 up
+8746 key 18 down   # e
+8748 key 18 up
+8750 key 30 down   # a
+8752 key 30 up
+8754 key 20 down   # t
+8756 key 20 up
+8758 key 50 down   # m
+8760 key 50 up
+8762 key 18 down   # e
+8764 key 18 up
+8766 key 57 down   #  
+8768 key 57 up
+8770 key 3 down   # 2
+8772 key 3 up
+8774 key 4 down   # 3
+8776 key 4 up
+8778 key 30 down   # a
+8780 key 30 up
+8782 key 30 down   # a
+8784 key 30 up
+8786 key 8 down   # 7
+8788 key 8 up
+8790 key 57 down   #  
+8792 key 57 up
+8794 key 2 down   # 1
+8796 key 2 up
+8798 key 28 down   # run
+8800 key 28 up
+8822 key 41 down   # close console
+8824 key 41 up
+#
+# EncAtronachStorm -- a shock elemental, and a ranged attack
+#   console: player.placeatme 23aa8 1
+9246 key 41 down   # open console
+9248 key 41 up
+9280 key 25 down   # p
+9282 key 25 up
+9284 key 38 down   # l
+9286 key 38 up
+9288 key 30 down   # a
+9290 key 30 up
+9292 key 21 down   # y
+9294 key 21 up
+9296 key 18 down   # e
+9298 key 18 up
+9300 key 19 down   # r
+9302 key 19 up
+9304 key 52 down   # .
+9306 key 52 up
+9308 key 25 down   # p
+9310 key 25 up
+9312 key 38 down   # l
+9314 key 38 up
+9316 key 30 down   # a
+9318 key 30 up
+9320 key 46 down   # c
+9322 key 46 up
+9324 key 18 down   # e
+9326 key 18 up
+9328 key 30 down   # a
+9330 key 30 up
+9332 key 20 down   # t
+9334 key 20 up
+9336 key 50 down   # m
+9338 key 50 up
+9340 key 18 down   # e
+9342 key 18 up
+9344 key 57 down   #  
+9346 key 57 up
+9348 key 3 down   # 2
+9350 key 3 up
+9352 key 4 down   # 3
+9354 key 4 up
+9356 key 30 down   # a
+9358 key 30 up
+9360 key 30 down   # a
+9362 key 30 up
+9364 key 9 down   # 8
+9366 key 9 up
+9368 key 57 down   #  
+9370 key 57 up
+9372 key 2 down   # 1
+9374 key 2 up
+9376 key 28 down   # run
+9378 key 28 up
+9400 key 41 down   # close console
+9402 key 41 up
+#
+# EncDraugr05Boss1H -- a deathlord: uses shouts, which nothing else here does
+#   console: player.placeatme ddd5d 1
+9824 key 41 down   # open console
+9826 key 41 up
+9858 key 25 down   # p
+9860 key 25 up
+9862 key 38 down   # l
+9864 key 38 up
+9866 key 30 down   # a
+9868 key 30 up
+9870 key 21 down   # y
+9872 key 21 up
+9874 key 18 down   # e
+9876 key 18 up
+9878 key 19 down   # r
+9880 key 19 up
+9882 key 52 down   # .
+9884 key 52 up
+9886 key 25 down   # p
+9888 key 25 up
+9890 key 38 down   # l
+9892 key 38 up
+9894 key 30 down   # a
+9896 key 30 up
+9898 key 46 down   # c
+9900 key 46 up
+9902 key 18 down   # e
+9904 key 18 up
+9906 key 30 down   # a
+9908 key 30 up
+9910 key 20 down   # t
+9912 key 20 up
+9914 key 50 down   # m
+9916 key 50 up
+9918 key 18 down   # e
+9920 key 18 up
+9922 key 57 down   #  
+9924 key 57 up
+9926 key 32 down   # d
+9928 key 32 up
+9930 key 32 down   # d
+9932 key 32 up
+9934 key 32 down   # d
+9936 key 32 up
+9938 key 6 down   # 5
+9940 key 6 up
+9942 key 32 down   # d
+9944 key 32 up
+9946 key 57 down   #  
+9948 key 57 up
+9950 key 2 down   # 1
+9952 key 2 up
+9954 key 28 down   # run
+9956 key 28 up
+9978 key 41 down   # close console
+9980 key 41 up
+#
+# EncChaurusReaper -- spits poison; a different projectile again
+#   console: player.placeatme 23a8f 1
+10402 key 41 down   # open console
+10404 key 41 up
+10436 key 25 down   # p
+10438 key 25 up
+10440 key 38 down   # l
+10442 key 38 up
+10444 key 30 down   # a
+10446 key 30 up
+10448 key 21 down   # y
+10450 key 21 up
+10452 key 18 down   # e
+10454 key 18 up
+10456 key 19 down   # r
+10458 key 19 up
+10460 key 52 down   # .
+10462 key 52 up
+10464 key 25 down   # p
+10466 key 25 up
+10468 key 38 down   # l
+10470 key 38 up
+10472 key 30 down   # a
+10474 key 30 up
+10476 key 46 down   # c
+10478 key 46 up
+10480 key 18 down   # e
+10482 key 18 up
+10484 key 30 down   # a
+10486 key 30 up
+10488 key 20 down   # t
+10490 key 20 up
+10492 key 50 down   # m
+10494 key 50 up
+10496 key 18 down   # e
+10498 key 18 up
+10500 key 57 down   #  
+10502 key 57 up
+10504 key 3 down   # 2
+10506 key 3 up
+10508 key 4 down   # 3
+10510 key 4 up
+10512 key 30 down   # a
+10514 key 30 up
+10516 key 9 down   # 8
+10518 key 9 up
+10520 key 33 down   # f
+10522 key 33 up
+10524 key 57 down   #  
+10526 key 57 up
+10528 key 2 down   # 1
+10530 key 2 up
+10532 key 28 down   # run
+10534 key 28 up
+10556 key 41 down   # close console
+10558 key 41 up
+#
+# PASS 2 -- the same twelve, still attacking, nothing added. Same scene, same count,
+#
+# same effects, and every one of them already seen once.
 #
 # A quiet tail of the same length as the other two.
-10138 quit
+16140 quit

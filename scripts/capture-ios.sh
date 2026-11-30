@@ -42,7 +42,12 @@ ENVFILE="$OUT/fnv.env"
     # says exactly which frames were spent typing rather than playing; the world flag says
     # which frame the save finished loading on. Both are one dword read per frame.
     echo "FNV_MENU_PROBE=0x012de6b4,0x01b3e428,0x01b39a72"
-    [ -n "${FNV_EXTRA:-}" ] && printf '%s\n' "$FNV_EXTRA"
+    # @CONTAINER@ in FNV_EXTRA becomes the container path this run derived. Without it a caller
+    # cannot name a path inside the app at all -- the UUID is only known here, a few lines above
+    # -- and anything that writes a file needs one. FNV_DUMP_DIR is the case that forced it: the
+    # app chdirs into the game directory, so an unset FNV_DUMP_DIR drops screenshots among the
+    # player's game data, which is the one place nothing of ours belongs.
+    [ -n "${FNV_EXTRA:-}" ] && printf '%s\n' "${FNV_EXTRA//@CONTAINER@/$CONTAINER}"
 } > "$ENVFILE"
 echo "== fnv.env"; sed 's/^/   /' "$ENVFILE"
 
