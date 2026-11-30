@@ -670,3 +670,31 @@ whose pipeline is not ready is not drawn, so on a fresh install a great many eff
 for some frames the first time they appear. That is the right trade against freezing the frame,
 but it is a real cost and a player would see it as effects popping in late rather than as
 stutter. `FNV_PIPELINE_DEADLINE_FRAMES` is the dial if it is ever judged too much.
+
+### The one before/after that could be run on the device
+
+The asynchronous pipeline change (`36fd23f`) had never been measured on the iPad with it
+switched on. Both halves of it can be put back inside the same binary --
+`FNV_PIPELINE_SYNC=1 FNV_PREWARM_DISCARD=1` -- so the comparison needs no install. With
+`FNV_SHADER_COLD=1` on both sides, which is the state a freshly installed IPA is in:
+
+| combat2, cold shader cache | old behaviour (sync + discard) | with the change |
+|---|---|---|
+| shader compiles on the frame's thread | **358, together 20,638 ms** | **0** |
+| worst single compile on the frame's thread | 325 ms | -- |
+| worst frame in the run | **3,501 ms** | 520 ms |
+| of which compiling on the frame's thread | **2,893 ms** | 0.3 ms |
+| hitches | 35, together 25,654 ms | 12, together 3,099 ms |
+| frames covered | **10,665 (partial)** | 28,145 (whole run) |
+
+The old-behaviour run is **partial and was stopped deliberately**, so its figures cover only the
+first 10,665 frames against the other column's 28,145. That makes the comparison worse than it
+looks on paper, not better: 35 hitches and 25.6 seconds of them were reached in 38% of the run.
+
+The worst frame on each side says what the difference is made of. Old: frame 1606, 3501 ms, of
+which **2893 ms compiling on the frame's own thread**. New: frame 1477, 520 ms, `compile 0.3`,
+the frame's thread ran 0.0 ms while every thread together ran 522.6 ms, with 57,414 page faults
+and 77 MiB of heap growth -- the save load, doing real serial work, with no shader in it.
+
+So on the device the change removes the compile-on-the-frame's-thread hitch completely, and what
+it leaves behind is the loading, which it was never meant to touch.
