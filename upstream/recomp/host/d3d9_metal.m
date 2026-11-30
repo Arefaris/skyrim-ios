@@ -498,6 +498,7 @@ static uint64_t compile_bg_ns;                              // compile time on t
 static uint64_t compile_fg_count, compile_bg_count;         // shader source compiles, by thread
 static uint64_t pipe_async, pipe_ready, pipe_failed;        // pipelines requested / landed / rejected
 static uint64_t pipe_draws_skipped, pipe_waits, pipe_wait_ns;
+static uint64_t pipe_inline_draws;          // draws whose pipeline was built here rather than skipped
 
 // FNV_SHADER_COLD=1: give every translated shader a unique tail comment, so Metal's on-disk
 // source cache cannot serve it. This Mac has run the build around forty times and its cache is
@@ -705,7 +706,7 @@ static void perf_report(void) {
     int memory_ok = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&memory, &n) == KERN_SUCCESS;
     double frames = frame_perf.presents ? (double)frame_perf.presents : 1;
     NSProcessInfo *process = NSProcessInfo.processInfo;
-    fprintf(stderr, "[perf] intervals=%llu interval_ms=%.2f max_interval_ms=%.2f main_cpu_ms=%.2f cpu_intervals=%llu cpu_rejected=%llu present_ms=%.2f drawable_wait_ms=%.2f inflight_wait_ms=%.2f gpu_ms=%.2f gpu_completed=%llu gpu_unknown=%llu compile_ms_total=%.2f compile_bg_ms_total=%.2f compiles=%llu+%llu pipe_async=%llu/%llu/%llu skipped_draws=%llu pipe_waits=%llu/%.0fms upload_peak_kib=%llu footprint_mib=%.1f thermal=%ld low_power=%d\n",
+    fprintf(stderr, "[perf] intervals=%llu interval_ms=%.2f max_interval_ms=%.2f main_cpu_ms=%.2f cpu_intervals=%llu cpu_rejected=%llu present_ms=%.2f drawable_wait_ms=%.2f inflight_wait_ms=%.2f gpu_ms=%.2f gpu_completed=%llu gpu_unknown=%llu compile_ms_total=%.2f compile_bg_ms_total=%.2f compiles=%llu+%llu pipe_async=%llu/%llu/%llu skipped_draws=%llu pipe_inline=%llu pipe_waits=%llu/%.0fms upload_peak_kib=%llu footprint_mib=%.1f thermal=%ld low_power=%d\n",
         (unsigned long long)frame_perf.intervals,
         frame_perf.intervals ? frame_perf.wall_ns / (1e6 * frame_perf.intervals) : -1,
         frame_perf.max_interval_ns / 1e6,
@@ -721,7 +722,8 @@ static void perf_report(void) {
         (unsigned long long)__atomic_load_n(&compile_fg_count, __ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&compile_bg_count, __ATOMIC_RELAXED),
         (unsigned long long)pipe_async, (unsigned long long)pipe_ready, (unsigned long long)pipe_failed,
-        (unsigned long long)pipe_draws_skipped, (unsigned long long)pipe_waits, pipe_wait_ns / 1e6,
+        (unsigned long long)pipe_draws_skipped, (unsigned long long)pipe_inline_draws,
+        (unsigned long long)pipe_waits, pipe_wait_ns / 1e6,
         (unsigned long long)(frame_perf.upload_peak / 1024), memory_ok ? memory.phys_footprint / 1048576.0 : -1, (long)process.thermalState, (int)process.lowPowerModeEnabled);
     perf_last_stall = stall_ns; perf_reset_window(&frame_perf);
 }
@@ -1111,6 +1113,49 @@ static uint32_t pipe_count;
 static int pipe_sync_mode;
 static int pipe_jobs_pending;        // pipelines a draw is waiting for, right now
 
+// Whether building a pipeline here, on the frame's own thread, is still worth avoiding.
+//
+// The asynchronous path exists for one state: the first run after an installation, where
+// newLibraryWithSource has to compile each shader's MSL for real and a pipeline costs 180-384 ms.
+// Metal keeps its own on-disk copy of that result, per installation, so on every later run the
+// same call is a lookup. Measured on the iPad: a warm run of combat2 built 1352 pipelines for
+// 115 ms between them -- 0.085 ms each -- and to buy that the renderer dropped 1156 draws. The
+// same run with the asynchronous path switched off dropped none and hitched no more often.
+//
+// A dropped draw is not an invisible object. It is one draw call of an object that may take
+// several, so what is left on screen is the thing with a pass missing -- which is what the
+// player sees as a grey hand when a weapon comes out, for as long as the deadline allows.
+//
+// So the choice is made from evidence rather than fixed. Once enough jobs have finished to say
+// what a pipeline currently costs, and the answer is almost nothing, the work comes back onto
+// the frame's thread and nothing is skipped at all. A cold install never reaches the threshold
+// -- its average sits two orders of magnitude above it -- and keeps the asynchronous path and
+// everything the measurements showed it is worth.
+static uint64_t pipe_jobs_done;                          // background jobs that have finished
+static uint64_t pipe_jobs_ns;                            // wall time those jobs took, in total
+static uint64_t pipe_jobs_max_ns;                        // and the worst single one of them
+static uint64_t pipe_inline_ns = 2000000;                // FNV_PIPELINE_INLINE_MS; 0 switches it off
+static uint64_t pipe_inline_after = 16;                  // jobs to measure before trusting the average
+static int pipe_cheap_now(void) {
+    static int said;
+    if (!pipe_inline_ns) return 0;
+    uint64_t done = __atomic_load_n(&pipe_jobs_done, __ATOMIC_RELAXED);
+    if (done < pipe_inline_after) return 0;
+    uint64_t avg = __atomic_load_n(&pipe_jobs_ns, __ATOMIC_RELAXED) / done;
+    if (avg >= pipe_inline_ns) return 0;
+    // The average alone is not enough. A run can build a thousand cached pipelines for a tenth
+    // of a millisecond each and still meet one variant this installation has never compiled,
+    // which is the full 180-384 ms -- and on the frame's thread that is the hitch this whole
+    // mechanism was built to remove. One such job anywhere in the run puts the frame's thread
+    // out of bounds for the rest of it; the next launch measures again from scratch.
+    if (__atomic_load_n(&pipe_jobs_max_ns, __ATOMIC_RELAXED) >= pipe_inline_ns * 10) return 0;
+    if (!said) { said = 1;
+        fprintf(stderr, "[metal] pipelines are costing %.2f ms each over %llu jobs; building them "
+                "on the frame's thread from here, so no draw is skipped\n",
+                (double)avg / 1e6, (unsigned long long)done); }
+    return 1;
+}
+
 // The prewarm compiles every shader the game creates, which is about three times as many as a
 // session draws, and it was drowning the compiles a draw is actually waiting for: six hundred
 // speculative compiles saturated the machine, pipelines missed their deadline, and the frame
@@ -1249,6 +1294,7 @@ static void pipe_request(PipeEnt *pe, MTLRenderPipelineDescriptor *pd,
     __atomic_fetch_add(&pipe_jobs_pending, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&pe->state, PIPE_PENDING, __ATOMIC_RELEASE);
     pipe_post(^{
+        uint64_t j0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         id<MTLFunction> fv = vf, fp = pf;
         if (!fv) fv = shader_compile(vsh, vq.tok, vq.ntok, vq.info, vq.n_extra ? vq.extra : NULL,
                                      vq.n_extra, vq.key, vq.code, 0);
@@ -1256,6 +1302,12 @@ static void pipe_request(PipeEnt *pe, MTLRenderPipelineDescriptor *pd,
         id<MTLRenderPipelineState> pso = nil;
         if (fv && fp) { pd.vertexFunction = fv; pd.fragmentFunction = fp; pso = pipe_build(pd, 0); }
         free(vq.tok); free(pq.tok);
+        // What this job actually cost, which is what pipe_cheap_now() decides on.
+        uint64_t jdt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - j0;
+        __atomic_fetch_add(&pipe_jobs_ns, jdt, __ATOMIC_RELAXED);
+        if (jdt > __atomic_load_n(&pipe_jobs_max_ns, __ATOMIC_RELAXED))
+            __atomic_store_n(&pipe_jobs_max_ns, jdt, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&pipe_jobs_done, 1, __ATOMIC_RELAXED);
         __atomic_fetch_sub(&pipe_jobs_pending, 1, __ATOMIC_RELAXED);
         pipe_publish(pe, pso);           // broadcasts, which is also what wakes the prewarm
     }, 1);
@@ -1635,7 +1687,9 @@ static int setup_draw(D3DState *s) {
         // The movie player's fixed-function pipeline also stays here: there is one of it, its
         // shaders are a dozen inline lines, and a skipped frame of an intro video is a black
         // screen rather than one missing object.
-        int here = screen || pipe_sync_mode || (vf && pf);
+        int cheap = pipe_cheap_now();
+        int here = screen || pipe_sync_mode || (vf && pf) || cheap;
+        if (cheap && !screen && !pipe_sync_mode && !(vf && pf)) pipe_inline_draws++;
         if (here) {
             if (!vf) vf = shader_compile(vs, vq.tok, vq.ntok, vq.info, ne ? extra : NULL, ne, vkey, vq.code, 1);
             if (!pf) pf = shader_compile(ps, pq.tok, pq.ntok, pq.info, NULL, 0, pkey, pq.code, 1);
@@ -2611,6 +2665,13 @@ void d3d_backend_init(D3DState *s) {
       if (d) pipe_deadline_frames = (uint64_t)atoll(d); }
     { const char *w = getenv("FNV_PIPELINE_WAIT_MS");
       if (w) pipe_wait_budget_ns = (uint64_t)(atof(w) * 1e6); }
+    // Above this average cost a pipeline is worth avoiding on the frame's thread; below it,
+    // skipping the draw costs the player more than the build would. 0 keeps everything
+    // asynchronous, which is what every measurement before this was taken with.
+    { const char *i = getenv("FNV_PIPELINE_INLINE_MS");
+      if (i) pipe_inline_ns = (uint64_t)(atof(i) * 1e6); }
+    { const char *n = getenv("FNV_PIPELINE_INLINE_AFTER");
+      if (n) pipe_inline_after = (uint64_t)atoll(n); }
     fprintf(stderr, "[metal] pipelines built %s, deadline %llu frames\n",
             pipe_sync_mode ? "on the frame's thread (FNV_PIPELINE_SYNC)" : "on background threads",
             (unsigned long long)pipe_deadline_frames);

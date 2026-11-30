@@ -72,12 +72,12 @@ static const uint32_t vs_code[] = {
     INS(O_MOV, 2), DST(T_OUTPUT, 0, 0xF), SRC(T_INPUT, 0),
     O_END,
 };
-// ps_3_0: mov oC0, c<n>. Three of them, reading three different constant registers, so that each
+// ps_3_0: mov oC0, c<n>. Five of them, reading five different constant registers, so that each
 // is a different shader with a different translation -- which is what makes them separate
-// pipelines rather than one pipeline drawn three times.
-static uint32_t ps_code[3][4];
+// pipelines rather than one pipeline drawn several times.
+static uint32_t ps_code[5][4];
 static void build_pixel_shaders(void) {
-    for (unsigned i = 0; i < 3; i++) {
+    for (unsigned i = 0; i < 5; i++) {
         ps_code[i][0] = 0xFFFF0300u;
         ps_code[i][1] = INS(O_MOV, 2);
         ps_code[i][2] = DST(T_COLOROUT, 0, 0xF);
@@ -176,14 +176,15 @@ int main(void) {
         build_pixel_shaders();
         create_device();
         uint32_t vs = upload_shader(vs_code, sizeof vs_code / 4, 0);
-        uint32_t ps[3];
-        for (unsigned i = 0; i < 3; i++) ps[i] = upload_shader(ps_code[i], 4, 1);
+        uint32_t ps[5];
+        for (unsigned i = 0; i < 5; i++) ps[i] = upload_shader(ps_code[i], 4, 1);
         set_ps_const(0, 1, 0, 0); set_ps_const(1, 0, 1, 0); set_ps_const(2, 0, 0, 1);
+        set_ps_const(3, 1, 1, 0); set_ps_const(4, 0, 1, 1);
 
         // ---- 1: the prewarm leaves a function behind, which is the point of keeping it -------
-        // Four shaders were created, so four prewarm compiles are owed. The old prewarm threw its
+        // Six shaders were created, so six prewarm compiles are owed. The old prewarm threw its
         // result away and this lookup would have come back empty.
-        for (int i = 0; i < 1200 && __atomic_load_n(&compile_bg_count, __ATOMIC_RELAXED) < 4; i++) usleep(5000);
+        for (int i = 0; i < 1200 && __atomic_load_n(&compile_bg_count, __ATOMIC_RELAXED) < 6; i++) usleep(5000);
         uint32_t plain = shader_var_key(NULL, 0, 0);
         check("the prewarm leaves the vertex shader's default variant compiled and findable",
               shader_var_find(host_shader(vs), plain) != nil);
@@ -259,6 +260,35 @@ int main(void) {
         for (int i = 0; i < 4; i++) { clear_black(); draw_once(vs, ps[1]); }
         check("a ready pipeline is not asked for again", pipe_async == asked);
         check("and it still renders", near_bgr(read_pixels(), 0, 255, 0));
+
+        // ---- 7: once pipelines stop costing anything, nothing is skipped at all -------------
+        //
+        // The asynchronous path is there for the first run after an installation, where Metal
+        // has to compile each shader's MSL for real. On every later run it has its own copy and
+        // a pipeline costs a fraction of a millisecond -- at which point skipping the draw buys
+        // nothing and costs the player an object with a pass missing. These check that switch
+        // from both sides, by telling the renderer what the jobs so far have cost.
+        uint64_t keep_done = pipe_jobs_done, keep_ns = pipe_jobs_ns, keep_max = pipe_jobs_max_ns;
+        pipe_inline_after = 1;
+        pipe_jobs_done = 8; pipe_jobs_ns = 8 * 100000; pipe_jobs_max_ns = 150000;   // 0.1 ms each
+        FORGET_VARIANT(ps[3]);          // so the only thing deciding is what the jobs have cost
+        async_before = pipe_async;
+        skipped_before = pipe_draws_skipped;
+        clear_black(); draw_once(vs, ps[3]);
+        check("a pipeline that costs nothing is built in the draw rather than asked for",
+              pipe_async == async_before && pipe_draws_skipped == skipped_before);
+        check("so the draw renders in the very frame that wanted it", near_bgr(read_pixels(), 0, 255, 255));
+
+        // One job that cost real time is enough to put the frame's thread out of bounds again,
+        // however cheap the average still looks: that one job is the hitch this path exists for.
+        pipe_jobs_max_ns = pipe_inline_ns * 10;
+        FORGET_VARIANT(ps[4]);
+        async_before = pipe_async;
+        skipped_before = pipe_draws_skipped;
+        clear_black(); draw_once(vs, ps[4]);
+        check("but one expensive job anywhere in the run keeps it asynchronous",
+              pipe_async == async_before + 1 && pipe_draws_skipped == skipped_before + 1 && is_black(read_pixels()));
+        pipe_jobs_done = keep_done; pipe_jobs_ns = keep_ns; pipe_jobs_max_ns = keep_max;
     }
     return failures ? 1 : 0;
 }
