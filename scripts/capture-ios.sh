@@ -86,6 +86,11 @@ echo "== waiting for the script to reach its quit"
 deadline=$(( $(date +%s) + TIMEOUT ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
     sleep 20
+    # afcclient refuses to overwrite an existing local file, and its "get" reports success
+    # anyway -- so without this rm the very first fetch is the only one that ever lands, the
+    # loop re-reads that same twenty-second-old snapshot until the deadline, never sees the
+    # quit line, and every run costs its whole timeout instead of stopping when it is done.
+    rm -f "$OUT/fnv.log"
     afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log" >/dev/null 2>&1 || continue
     # It has to be this run's log, not one left behind: the loader prints the script it opened.
     grep -q "Documents/$NAME.script" "$OUT/fnv.log" || continue
@@ -95,6 +100,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     fi
 done
 
+rm -f "$OUT/fnv.log"
 afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log" >/dev/null 2>&1 || true
 if ! grep -q "Documents/$NAME.script" "$OUT/fnv.log" 2>/dev/null; then
     echo "   !! this log is not from '$NAME' -- the run did not start" >&2; exit 3
