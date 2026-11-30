@@ -25,6 +25,12 @@ fix, not after it. That very likely includes the report below that the first fir
 hitches. **Delete those two lines, keep `FNV_SLOW_FRAME_MS`, and only then judge anything about
 hitches.** Nothing else in this plan can be measured honestly until that is done.
 
+**Done, 30 November, and the suspicion was correct.** `scripts/capture-ios.sh` now writes
+`fnv.env` fresh for every run, so neither switch can survive into a measurement by accident.
+With them gone, five runs on the device reported **zero shader compiles on the frame's thread
+and zero pipeline waits** — and the first fire spell does not hitch. Item 4 below was indeed
+written about the old renderer; see the correction at the end of it.
+
 ---
 
 ## 1. Character creation cannot be completed — blocker
@@ -65,11 +71,16 @@ What the launcher would normally write, and what our settings screen should ther
 - `iTexMipMapSkip` — the one that halves texture memory, and the one that fixed the early crashes;
 - render scale, upscaler and anti-aliasing, which our layer already owns.
 
-Note while doing this: the stored render scale on the device is **100 %**, while the application's
-own default is 65 % (`ios/FNVSettings.m:45`). At 100 % the game renders 2360×1640 instead of
-1600×900 — 2.7× the pixels, and every render target with it. That is the largest single lever on
-memory, and it is currently wide open; whatever the settings screen ends up looking like, this
-should be visible and adjustable.
+Note while doing this: the application's own default render scale is 65 % (`ios/FNVSettings.m:45`).
+
+**Corrected 30 November:** the device is no longer at 100 %. Every combat run that day reported
+`[settings] render scale 60%, upscaler=metalfx, aa=off; iSize 1416x984`, so the setting has been
+lowered since this item was written and the "2360×1640, 2.7× the pixels" reading of it is stale.
+What follows from the correction is that the device is **not** GPU-bound any more: across the
+three scenarios the GPU median was 18.8-23.3 ms against a main-thread CPU median of 20.6-25.1 ms,
+which is balanced, so dropping the scale further buys little and the lever has mostly been spent.
+It should still be visible and adjustable in the settings screen; it is simply no longer the
+largest thing available.
 
 **Which preset is in effect today: none of them.** Comparing the device's `SkyrimPrefs.ini`
 against the four preset files line by line:
@@ -133,6 +144,54 @@ Two smaller things stay true and are still worth doing:
 - The asynchronous pipeline change has still never been measured on the device the way it was
   meant to be: that session ran with it switched off, and the device's Metal cache is warm, so a
   fresh install is the only state where it can show. Judge it there, not in day-to-day play.
+
+---
+
+### Settled on 30 November, by the combat scenarios — read this before acting on the above
+
+The heading of this item is right and most of the reasoning under it is now confirmed, but two
+of its sentences are not, and the last bullet has been done.
+
+**Confirmed.** First use costs, it is the asset load, and it is paid once per thing per process.
+Three scenarios on the iPad, each running identical content twice:
+
+| | pass 1, everything new | pass 2, nothing new |
+|---|---|---|
+| combat1, 8 creature kinds + 8 spells | 11 hitches, 3134 ms | 1 hitch, 320 ms |
+| combat2, 15 spells + 2 shouts | 4 hitches, 915 ms | 0 |
+| combat3, 12 creature kinds | 17 hitches, 5569 ms | 0 |
+
+After combat3's twelfth creature had arrived, the same twelve attacked the player for nearly
+three minutes with the entity count held constant and produced **no hitch at all**.
+
+**And it is the asset, not the shader — now proved rather than inferred.** Running combat2 a
+second time leaves the process-fresh asset cache empty exactly as before but gives Metal a warm
+shader cache. Compiling fell from 1512 ms to 115 ms over the run, thirteen times cheaper, and
+the pass-1 hitches did not move: 3 (976 ms) against 4 (915 ms).
+
+**What is no longer true.** The report that the first fire spell always hitches was made with
+`FNV_PIPELINE_SYNC=1` and `FNV_PREWARM_DISCARD=1` set, which is the old renderer inside the new
+binary. With them absent, across five runs: **zero shader compiles on the frame's thread and
+zero pipeline waits**, every time. Item 0's warning was right and this item is its first
+casualty; the asynchronous pipeline change has now been measured on the device and is working.
+
+**Where this leaves native zlib — lower than this item puts it.** The two hitch classes have
+different shapes and only one is zlib's. The save-load and cell-load hitches are one thread at
+full tilt (combat2 frame 1476: the frame's thread ran 0.0 ms, every thread together 498.8 ms of
+a 502 ms frame, 59,508 page faults), which is the serial decompression the profile named. The
+first-sight hitches are not: the process uses about a third of one core and the frame's thread
+sits in `WaitForSingleObject` on one object, so there is no decompression to speed up there.
+
+And zlib is about a fifth of the loading CPU, so replacing it **shrinks the load hitch by at
+most a fifth — it does not remove it**. The rest is spread over dozens of functions at 1-5% each
+and has no single fix. Worth doing; worth not expecting a cure from.
+
+**The thing that would actually remove the in-play hitch** is the one pass 2 demonstrates
+twenty-one times over: touch the asset once before the player can see it. The hitch is not
+recurring and not avoidable work — it is work landing at the worst moment. Paying it during the
+loading screen, for the creatures and effects the cell is about to need, moves it out of play
+entirely. That is the same idea as item 4's last bullet about draining the prewarm queue at
+launch, generalised from shaders to assets, and it is now the better-evidenced of the two.
 
 ## 5. The crash on loading a save — watch, do not chase
 

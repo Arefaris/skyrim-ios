@@ -153,6 +153,16 @@ class Script:
     def wait(self, n):
         self.f += n
 
+    def anchor(self):
+        """Put a do-nothing line at the cursor so a phase marker has a frame to attach to.
+
+        combatstat.py reads a phase as "the comment that precedes the next numbered line", so a
+        marker followed only by `wait` -- which emits nothing -- silently merges into the phase
+        before it. That is how combat3's entire warm half came to be reported as part of the
+        last creature's arrival. `look 0 0` sets the look stick to the value it already has.
+        """
+        self.at(self.f, "look 0 0")
+
     def console(self, cmd, gap=40):
         """One console command: open, type, run, close. The game is paused throughout."""
         lines, self.f = emit(self.f, cmd)
@@ -287,6 +297,7 @@ def combat1():
         s.cast(LHAND, HOLD, GAP)
 
     s.mark("A quiet tail with no casting at all, to price the fight on its own.")
+    s.anchor()
     s.wait(600)
     s.finish(os.path.join(OUT, "combat1.script"))
 
@@ -323,6 +334,7 @@ def combat2():
                  SHOUTS, grant=False)
 
     s.mark("A quiet tail: standing still, casting nothing, in the same place.")
+    s.anchor()
     s.wait(600)
     s.finish(os.path.join(OUT, "combat2.script"))
 
@@ -362,9 +374,11 @@ def combat3():
 
     s.mark("PASS 2 -- the same twelve, still attacking, nothing added. Same scene, same count,")
     s.mark("same effects, and every one of them already seen once.")
+    s.anchor()
     s.wait(SPAWN_GAP * len(ENEMIES))
 
     s.mark("A quiet tail of the same length as the other two.")
+    s.anchor()
     s.wait(600)
     s.finish(os.path.join(OUT, "combat3.script"))
 

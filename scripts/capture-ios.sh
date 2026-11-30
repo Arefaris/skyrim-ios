@@ -63,6 +63,14 @@ afcclient --container "$BUNDLE" put "$ENVFILE" Documents/fnv.env >/dev/null
 # below. It cost one wasted run to learn that.
 afcclient --container "$BUNDLE" rm Documents/fnv.log >/dev/null 2>&1 || true
 
+# Fetch the device log without ever leaving this machine without a copy.
+fetch_log() {
+    rm -f "$OUT/fnv.log.part"
+    afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log.part" >/dev/null 2>&1 || return 1
+    [ -s "$OUT/fnv.log.part" ] || return 1
+    mv -f "$OUT/fnv.log.part" "$OUT/fnv.log"
+}
+
 echo "== launching at $(date '+%H:%M:%S')"
 # A locked screen refuses the launch outright, and the screen locks itself between runs.
 launched=
@@ -87,11 +95,13 @@ deadline=$(( $(date +%s) + TIMEOUT ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
     sleep 20
     # afcclient refuses to overwrite an existing local file, and its "get" reports success
-    # anyway -- so without this rm the very first fetch is the only one that ever lands, the
-    # loop re-reads that same twenty-second-old snapshot until the deadline, never sees the
-    # quit line, and every run costs its whole timeout instead of stopping when it is done.
-    rm -f "$OUT/fnv.log"
-    afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log" >/dev/null 2>&1 || continue
+    # anyway -- so without clearing the destination the very first fetch is the only one that
+    # ever lands, the loop re-reads that same twenty-second-old snapshot until the deadline,
+    # never sees the quit line, and every run costs its whole timeout instead of stopping when
+    # it is done. Fetch beside the real file and move it into place only once it has arrived:
+    # deleting the destination first would mean a single failed fetch destroys the log of a run
+    # that cannot be repeated.
+    fetch_log || continue
     # It has to be this run's log, not one left behind: the loader prints the script it opened.
     grep -q "Documents/$NAME.script" "$OUT/fnv.log" || continue
     if grep -q "script quit at frame" "$OUT/fnv.log"; then
@@ -100,8 +110,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     fi
 done
 
-rm -f "$OUT/fnv.log"
-afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log" >/dev/null 2>&1 || true
+fetch_log || true
 if ! grep -q "Documents/$NAME.script" "$OUT/fnv.log" 2>/dev/null; then
     echo "   !! this log is not from '$NAME' -- the run did not start" >&2; exit 3
 fi

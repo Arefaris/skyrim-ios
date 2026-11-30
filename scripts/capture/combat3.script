@@ -838,6 +838,8 @@
 # PASS 2 -- the same twelve, still attacking, nothing added. Same scene, same count,
 #
 # same effects, and every one of them already seen once.
+10980 look 0 0
 #
 # A quiet tail of the same length as the other two.
+15540 look 0 0
 16140 quit

@@ -559,9 +559,9 @@ Every scenario runs the same content twice, with identical timing, the second ti
 | combat3 -- 12 creature kinds | **17 hitches, 5569 ms** | **0 hitches, 0 ms** |
 
 combat3 is the one to read twice. After the twelfth creature had arrived, the same twelve went
-on attacking the player for 5,738 frames -- nearly three minutes -- with the entity count held
-deliberately constant so that the warm half is the same scene and not a lighter one. It produced
-**no hitch at all**.
+on attacking the player for **4,560 frames at 35.9 fps -- two and a half minutes** -- with the
+entity count held deliberately constant so that the warm half is the same scene and not a
+lighter one. It produced **no hitch at all**, and neither did the 600-frame tail after it.
 
 So first sight is real, it is the gameplay hitch, and it is paid exactly once per thing per
 process. What it is *not* is uniform: in combat2 only four of seventeen effects cost anything
@@ -595,3 +595,78 @@ across every thread in the process, no heap growth, 2.6 MB of upload, and the fr
 blocked in `WaitForSingleObject` on one object (`0x230`) over about a thousand short waits, the
 longest 19.3 ms, while every worker thread sat parked on the idle job queue. Two thirds of that
 frame, nobody in the process was running at all.
+
+### Which of the two is it: the shader, or the asset?
+
+Pass 1 differs from pass 2 in two ways at once, not one. The effect's assets have never been
+loaded in this process, *and* its shaders have never been compiled on this installation. Both
+are first-time costs and both fall away in pass 2, so the contrast on its own cannot separate
+them. One more run does.
+
+**combat2 run again, unchanged.** The process is fresh, so the game's own asset cache is empty
+exactly as before; but Metal's on-disk cache now holds every shader the first run compiled. If
+the hitch were the compile, it should go.
+
+| | run A (first ever) | run B (same scenario, repeated) |
+|---|---|---|
+| compiling elsewhere, whole run | 1,512 ms | **115 ms** |
+| pass 1 hitches | 4, together 915 ms | **3, together 976 ms** |
+| pass 2 hitches | 0 | **0** |
+
+**Compilation got thirteen times cheaper and the hitches did not move.** That is as clean a
+refutation as this harness can produce: the first-sight hitch is the **asset load**, not the
+shader. The individual effects even shuffle -- Flames, Fireball and Healing in run B against
+Flames, Fireball, IceStorm and Paralyze in run A -- which is what one expects of a cost that
+depends on what else the loader happens to be doing at that moment rather than on the effect.
+
+One caveat on run B's absolute numbers, which is why only the comparison above is quoted: after
+an hour of back-to-back runs the device reported `thermal=2` (serious) for the first time, and
+the frame rate fell from 43.9 to 39.2 fps. The hitch counts are the robust part; the frame rate
+in that run is not, and is excluded from the headline table.
+
+The shapes in the frame reports say the same thing from the other end. The two most expensive
+creature arrivals in combat3 *did* carry heavy compiling beside them -- frame 8375, 796 ms, with
+763 ms of compiling elsewhere -- but the typical first-sight hitch carries none at all: frame
+8065, 342 ms, `compile 0.1 (elsewhere 0.3)`, 131.7 ms of CPU across every thread in the process,
+no heap growth, and 2.6 MB of upload. The compiling rides along with the loading because both
+are triggered by the same new thing appearing; it is not what the frame is waiting for.
+
+### And from the other direction: shaders made as cold as they can be
+
+`FNV_SHADER_COLD=1` gives every translated shader a unique tail comment so Metal's on-disk source
+cache cannot serve it. That reproduces a freshly installed build without touching any cache on
+disk -- which is the state the device is in after every Sideloadly install, and the state the
+"first fire spell hitches" complaint was made in. combat2 again, a third time, with the assets
+by now as warm as repeated runs make them:
+
+| | run A (first ever) | run B (repeat) | run C (`FNV_SHADER_COLD=1`) |
+|---|---|---|---|
+| compiling elsewhere, whole run | 1,512 ms | 115 ms | **51,052 ms** |
+| compiles on the frame's thread | 0 | 0 | **0** |
+| pipeline waits | 0 | 0 | 25 |
+| draws skipped for a missing pipeline | 1,233 | 1,156 | **73,509** |
+| pass 1 hitches | 4, 915 ms | 3, 976 ms | **1, 322 ms** |
+| pass 2 hitches | 0 | 0 | **0** |
+
+Fifty-one seconds of shader compilation over one run -- thirty-four times run A's -- and it
+produced **one** hitch of 322 ms. Laid out as the two things that vary:
+
+| | shaders cold | shaders warm |
+|---|---|---|
+| **assets cold** | 4 hitches (A) | 3 hitches (B) |
+| **assets warm** | 1 hitch (C) | 0 hitches (every pass 2) |
+
+The hitches follow the assets down the left-hand column and ignore the shaders across the rows.
+
+Two things follow that are worth stating separately, because they are different claims.
+
+**The asynchronous pipeline change is doing its job on the device, under the worst cache state
+there is.** Fifty-one seconds of compiling, none of it on the frame's thread, twenty-five waits
+in a twenty-eight-thousand-frame run. The November work has never had this confirmation before
+and now has it.
+
+**It is not free, and the price is visible.** 73,509 skipped draws against 1,233 warm. A draw
+whose pipeline is not ready is not drawn, so on a fresh install a great many effects are missing
+for some frames the first time they appear. That is the right trade against freezing the frame,
+but it is a real cost and a player would see it as effects popping in late rather than as
+stutter. `FNV_PIPELINE_DEADLINE_FRAMES` is the dial if it is ever judged too much.
