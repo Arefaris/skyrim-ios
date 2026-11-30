@@ -1,0 +1,1642 @@
+# combat2 -- the player alone, standing still, casting eight spells from five schools.
+# No enemies and no movement: the only thing that changes between one stretch and the
+# next is which spell is being cast. Eight spells, in pairs so that one console visit
+# arms both hands, and then the same eight again in the same order -- the second pass is
+# what separates the cost of seeing an effect for the first time from the cost of
+# casting it when everything it needs is already in memory.
+#
+# What each spell is here for is in the comment beside it.
+#
+# Load the save. Without these two presses the game sits in its menu and
+#
+# nothing below means anything.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+#
+# Same ground, same sky, same hour, same rules, in all three scenarios.
+#   console: coc riverwood
+2800 key 41 down   # open console
+2802 key 41 up
+2834 key 46 down   # c
+2836 key 46 up
+2838 key 24 down   # o
+2840 key 24 up
+2842 key 46 down   # c
+2844 key 46 up
+2846 key 57 down   #  
+2848 key 57 up
+2850 key 19 down   # r
+2852 key 19 up
+2854 key 23 down   # i
+2856 key 23 up
+2858 key 47 down   # v
+2860 key 47 up
+2862 key 18 down   # e
+2864 key 18 up
+2866 key 19 down   # r
+2868 key 19 up
+2870 key 17 down   # w
+2872 key 17 up
+2874 key 24 down   # o
+2876 key 24 up
+2878 key 24 down   # o
+2880 key 24 up
+2882 key 32 down   # d
+2884 key 32 up
+2886 key 28 down   # run
+2888 key 28 up
+2910 key 41 down   # close console
+2912 key 41 up
+#   console: tgm
+3614 key 41 down   # open console
+3616 key 41 up
+3648 key 20 down   # t
+3650 key 20 up
+3652 key 34 down   # g
+3654 key 34 up
+3656 key 50 down   # m
+3658 key 50 up
+3660 key 28 down   # run
+3662 key 28 up
+3684 key 41 down   # close console
+3686 key 41 up
+#   console: fw 81a
+3728 key 41 down   # open console
+3730 key 41 up
+3762 key 33 down   # f
+3764 key 33 up
+3766 key 17 down   # w
+3768 key 17 up
+3770 key 57 down   #  
+3772 key 57 up
+3774 key 9 down   # 8
+3776 key 9 up
+3778 key 2 down   # 1
+3780 key 2 up
+3782 key 30 down   # a
+3784 key 30 up
+3786 key 28 down   # run
+3788 key 28 up
+3810 key 41 down   # close console
+3812 key 41 up
+#   console: set timescale to 0
+3854 key 41 down   # open console
+3856 key 41 up
+3888 key 31 down   # s
+3890 key 31 up
+3892 key 18 down   # e
+3894 key 18 up
+3896 key 20 down   # t
+3898 key 20 up
+3900 key 57 down   #  
+3902 key 57 up
+3904 key 20 down   # t
+3906 key 20 up
+3908 key 23 down   # i
+3910 key 23 up
+3912 key 50 down   # m
+3914 key 50 up
+3916 key 18 down   # e
+3918 key 18 up
+3920 key 31 down   # s
+3922 key 31 up
+3924 key 46 down   # c
+3926 key 46 up
+3928 key 30 down   # a
+3930 key 30 up
+3932 key 38 down   # l
+3934 key 38 up
+3936 key 18 down   # e
+3938 key 18 up
+3940 key 57 down   #  
+3942 key 57 up
+3944 key 20 down   # t
+3946 key 20 up
+3948 key 24 down   # o
+3950 key 24 up
+3952 key 57 down   #  
+3954 key 57 up
+3956 key 11 down   # 0
+3958 key 11 up
+3960 key 28 down   # run
+3962 key 28 up
+3984 key 41 down   # close console
+3986 key 41 up
+#
+# All eight spells into the spellbook first, so the casting stretches that follow
+#
+# are not interrupted by a console visit any more than they have to be.
+#   Flames: destruction / fire, a sustained stream
+#   console: player.addspell 12fcd
+4028 key 41 down   # open console
+4030 key 41 up
+4062 key 25 down   # p
+4064 key 25 up
+4066 key 38 down   # l
+4068 key 38 up
+4070 key 30 down   # a
+4072 key 30 up
+4074 key 21 down   # y
+4076 key 21 up
+4078 key 18 down   # e
+4080 key 18 up
+4082 key 19 down   # r
+4084 key 19 up
+4086 key 52 down   # .
+4088 key 52 up
+4090 key 30 down   # a
+4092 key 30 up
+4094 key 32 down   # d
+4096 key 32 up
+4098 key 32 down   # d
+4100 key 32 up
+4102 key 31 down   # s
+4104 key 31 up
+4106 key 25 down   # p
+4108 key 25 up
+4110 key 18 down   # e
+4112 key 18 up
+4114 key 38 down   # l
+4116 key 38 up
+4118 key 38 down   # l
+4120 key 38 up
+4122 key 57 down   #  
+4124 key 57 up
+4126 key 2 down   # 1
+4128 key 2 up
+4130 key 3 down   # 2
+4132 key 3 up
+4134 key 33 down   # f
+4136 key 33 up
+4138 key 46 down   # c
+4140 key 46 up
+4142 key 32 down   # d
+4144 key 32 up
+4146 key 28 down   # run
+4148 key 28 up
+4170 key 41 down   # close console
+4172 key 41 up
+#   Fireball: destruction / fire, a projectile that explodes
+#   console: player.addspell 1c789
+4214 key 41 down   # open console
+4216 key 41 up
+4248 key 25 down   # p
+4250 key 25 up
+4252 key 38 down   # l
+4254 key 38 up
+4256 key 30 down   # a
+4258 key 30 up
+4260 key 21 down   # y
+4262 key 21 up
+4264 key 18 down   # e
+4266 key 18 up
+4268 key 19 down   # r
+4270 key 19 up
+4272 key 52 down   # .
+4274 key 52 up
+4276 key 30 down   # a
+4278 key 30 up
+4280 key 32 down   # d
+4282 key 32 up
+4284 key 32 down   # d
+4286 key 32 up
+4288 key 31 down   # s
+4290 key 31 up
+4292 key 25 down   # p
+4294 key 25 up
+4296 key 18 down   # e
+4298 key 18 up
+4300 key 38 down   # l
+4302 key 38 up
+4304 key 38 down   # l
+4306 key 38 up
+4308 key 57 down   #  
+4310 key 57 up
+4312 key 2 down   # 1
+4314 key 2 up
+4316 key 46 down   # c
+4318 key 46 up
+4320 key 8 down   # 7
+4322 key 8 up
+4324 key 9 down   # 8
+4326 key 9 up
+4328 key 10 down   # 9
+4330 key 10 up
+4332 key 28 down   # run
+4334 key 28 up
+4356 key 41 down   # close console
+4358 key 41 up
+#   IceStorm: destruction / frost, a travelling area effect
+#   console: player.addspell 45f9c
+4400 key 41 down   # open console
+4402 key 41 up
+4434 key 25 down   # p
+4436 key 25 up
+4438 key 38 down   # l
+4440 key 38 up
+4442 key 30 down   # a
+4444 key 30 up
+4446 key 21 down   # y
+4448 key 21 up
+4450 key 18 down   # e
+4452 key 18 up
+4454 key 19 down   # r
+4456 key 19 up
+4458 key 52 down   # .
+4460 key 52 up
+4462 key 30 down   # a
+4464 key 30 up
+4466 key 32 down   # d
+4468 key 32 up
+4470 key 32 down   # d
+4472 key 32 up
+4474 key 31 down   # s
+4476 key 31 up
+4478 key 25 down   # p
+4480 key 25 up
+4482 key 18 down   # e
+4484 key 18 up
+4486 key 38 down   # l
+4488 key 38 up
+4490 key 38 down   # l
+4492 key 38 up
+4494 key 57 down   #  
+4496 key 57 up
+4498 key 5 down   # 4
+4500 key 5 up
+4502 key 6 down   # 5
+4504 key 6 up
+4506 key 33 down   # f
+4508 key 33 up
+4510 key 10 down   # 9
+4512 key 10 up
+4514 key 46 down   # c
+4516 key 46 up
+4518 key 28 down   # run
+4520 key 28 up
+4542 key 41 down   # close console
+4544 key 41 up
+#   ChainLightning: destruction / shock, arcs between targets
+#   console: player.addspell 45f9d
+4586 key 41 down   # open console
+4588 key 41 up
+4620 key 25 down   # p
+4622 key 25 up
+4624 key 38 down   # l
+4626 key 38 up
+4628 key 30 down   # a
+4630 key 30 up
+4632 key 21 down   # y
+4634 key 21 up
+4636 key 18 down   # e
+4638 key 18 up
+4640 key 19 down   # r
+4642 key 19 up
+4644 key 52 down   # .
+4646 key 52 up
+4648 key 30 down   # a
+4650 key 30 up
+4652 key 32 down   # d
+4654 key 32 up
+4656 key 32 down   # d
+4658 key 32 up
+4660 key 31 down   # s
+4662 key 31 up
+4664 key 25 down   # p
+4666 key 25 up
+4668 key 18 down   # e
+4670 key 18 up
+4672 key 38 down   # l
+4674 key 38 up
+4676 key 38 down   # l
+4678 key 38 up
+4680 key 57 down   #  
+4682 key 57 up
+4684 key 5 down   # 4
+4686 key 5 up
+4688 key 6 down   # 5
+4690 key 6 up
+4692 key 33 down   # f
+4694 key 33 up
+4696 key 10 down   # 9
+4698 key 10 up
+4700 key 32 down   # d
+4702 key 32 up
+4704 key 28 down   # run
+4706 key 28 up
+4728 key 41 down   # close console
+4730 key 41 up
+#   Candlelight: alteration, and a moving light source with it
+#   console: player.addspell 43324
+4772 key 41 down   # open console
+4774 key 41 up
+4806 key 25 down   # p
+4808 key 25 up
+4810 key 38 down   # l
+4812 key 38 up
+4814 key 30 down   # a
+4816 key 30 up
+4818 key 21 down   # y
+4820 key 21 up
+4822 key 18 down   # e
+4824 key 18 up
+4826 key 19 down   # r
+4828 key 19 up
+4830 key 52 down   # .
+4832 key 52 up
+4834 key 30 down   # a
+4836 key 30 up
+4838 key 32 down   # d
+4840 key 32 up
+4842 key 32 down   # d
+4844 key 32 up
+4846 key 31 down   # s
+4848 key 31 up
+4850 key 25 down   # p
+4852 key 25 up
+4854 key 18 down   # e
+4856 key 18 up
+4858 key 38 down   # l
+4860 key 38 up
+4862 key 38 down   # l
+4864 key 38 up
+4866 key 57 down   #  
+4868 key 57 up
+4870 key 5 down   # 4
+4872 key 5 up
+4874 key 4 down   # 3
+4876 key 4 up
+4878 key 4 down   # 3
+4880 key 4 up
+4882 key 3 down   # 2
+4884 key 3 up
+4886 key 5 down   # 4
+4888 key 5 up
+4890 key 28 down   # run
+4892 key 28 up
+4914 key 41 down   # close console
+4916 key 41 up
+#   Healing: restoration, on the caster
+#   console: player.addspell 12fcc
+4958 key 41 down   # open console
+4960 key 41 up
+4992 key 25 down   # p
+4994 key 25 up
+4996 key 38 down   # l
+4998 key 38 up
+5000 key 30 down   # a
+5002 key 30 up
+5004 key 21 down   # y
+5006 key 21 up
+5008 key 18 down   # e
+5010 key 18 up
+5012 key 19 down   # r
+5014 key 19 up
+5016 key 52 down   # .
+5018 key 52 up
+5020 key 30 down   # a
+5022 key 30 up
+5024 key 32 down   # d
+5026 key 32 up
+5028 key 32 down   # d
+5030 key 32 up
+5032 key 31 down   # s
+5034 key 31 up
+5036 key 25 down   # p
+5038 key 25 up
+5040 key 18 down   # e
+5042 key 18 up
+5044 key 38 down   # l
+5046 key 38 up
+5048 key 38 down   # l
+5050 key 38 up
+5052 key 57 down   #  
+5054 key 57 up
+5056 key 2 down   # 1
+5058 key 2 up
+5060 key 3 down   # 2
+5062 key 3 up
+5064 key 33 down   # f
+5066 key 33 up
+5068 key 46 down   # c
+5070 key 46 up
+5072 key 46 down   # c
+5074 key 46 up
+5076 key 28 down   # run
+5078 key 28 up
+5100 key 41 down   # close console
+5102 key 41 up
+#   ConjureFlameAtronach: conjuration, summons a creature with its own effects
+#   console: player.addspell 204c3
+5144 key 41 down   # open console
+5146 key 41 up
+5178 key 25 down   # p
+5180 key 25 up
+5182 key 38 down   # l
+5184 key 38 up
+5186 key 30 down   # a
+5188 key 30 up
+5190 key 21 down   # y
+5192 key 21 up
+5194 key 18 down   # e
+5196 key 18 up
+5198 key 19 down   # r
+5200 key 19 up
+5202 key 52 down   # .
+5204 key 52 up
+5206 key 30 down   # a
+5208 key 30 up
+5210 key 32 down   # d
+5212 key 32 up
+5214 key 32 down   # d
+5216 key 32 up
+5218 key 31 down   # s
+5220 key 31 up
+5222 key 25 down   # p
+5224 key 25 up
+5226 key 18 down   # e
+5228 key 18 up
+5230 key 38 down   # l
+5232 key 38 up
+5234 key 38 down   # l
+5236 key 38 up
+5238 key 57 down   #  
+5240 key 57 up
+5242 key 3 down   # 2
+5244 key 3 up
+5246 key 11 down   # 0
+5248 key 11 up
+5250 key 5 down   # 4
+5252 key 5 up
+5254 key 46 down   # c
+5256 key 46 up
+5258 key 4 down   # 3
+5260 key 4 up
+5262 key 28 down   # run
+5264 key 28 up
+5286 key 41 down   # close console
+5288 key 41 up
+#   Fury: illusion, no projectile at all
+#   console: player.addspell 4deeb
+5330 key 41 down   # open console
+5332 key 41 up
+5364 key 25 down   # p
+5366 key 25 up
+5368 key 38 down   # l
+5370 key 38 up
+5372 key 30 down   # a
+5374 key 30 up
+5376 key 21 down   # y
+5378 key 21 up
+5380 key 18 down   # e
+5382 key 18 up
+5384 key 19 down   # r
+5386 key 19 up
+5388 key 52 down   # .
+5390 key 52 up
+5392 key 30 down   # a
+5394 key 30 up
+5396 key 32 down   # d
+5398 key 32 up
+5400 key 32 down   # d
+5402 key 32 up
+5404 key 31 down   # s
+5406 key 31 up
+5408 key 25 down   # p
+5410 key 25 up
+5412 key 18 down   # e
+5414 key 18 up
+5416 key 38 down   # l
+5418 key 38 up
+5420 key 38 down   # l
+5422 key 38 up
+5424 key 57 down   #  
+5426 key 57 up
+5428 key 5 down   # 4
+5430 key 5 up
+5432 key 32 down   # d
+5434 key 32 up
+5436 key 18 down   # e
+5438 key 18 up
+5440 key 18 down   # e
+5442 key 18 up
+5444 key 48 down   # b
+5446 key 48 up
+5448 key 28 down   # run
+5450 key 28 up
+5472 key 41 down   # close console
+5474 key 41 up
+#
+# FIRST PASS: every one of these effects is being seen for the first time.
+#
+# left Flames, right Fireball
+#   console: player.equipspell 12fcd left
+5516 key 41 down   # open console
+5518 key 41 up
+5550 key 25 down   # p
+5552 key 25 up
+5554 key 38 down   # l
+5556 key 38 up
+5558 key 30 down   # a
+5560 key 30 up
+5562 key 21 down   # y
+5564 key 21 up
+5566 key 18 down   # e
+5568 key 18 up
+5570 key 19 down   # r
+5572 key 19 up
+5574 key 52 down   # .
+5576 key 52 up
+5578 key 18 down   # e
+5580 key 18 up
+5582 key 16 down   # q
+5584 key 16 up
+5586 key 22 down   # u
+5588 key 22 up
+5590 key 23 down   # i
+5592 key 23 up
+5594 key 25 down   # p
+5596 key 25 up
+5598 key 31 down   # s
+5600 key 31 up
+5602 key 25 down   # p
+5604 key 25 up
+5606 key 18 down   # e
+5608 key 18 up
+5610 key 38 down   # l
+5612 key 38 up
+5614 key 38 down   # l
+5616 key 38 up
+5618 key 57 down   #  
+5620 key 57 up
+5622 key 2 down   # 1
+5624 key 2 up
+5626 key 3 down   # 2
+5628 key 3 up
+5630 key 33 down   # f
+5632 key 33 up
+5634 key 46 down   # c
+5636 key 46 up
+5638 key 32 down   # d
+5640 key 32 up
+5642 key 57 down   #  
+5644 key 57 up
+5646 key 38 down   # l
+5648 key 38 up
+5650 key 18 down   # e
+5652 key 18 up
+5654 key 33 down   # f
+5656 key 33 up
+5658 key 20 down   # t
+5660 key 20 up
+5662 key 28 down   # run
+5664 key 28 up
+5686 key 41 down   # close console
+5688 key 41 up
+#   console: player.equipspell 1c789 right
+5730 key 41 down   # open console
+5732 key 41 up
+5764 key 25 down   # p
+5766 key 25 up
+5768 key 38 down   # l
+5770 key 38 up
+5772 key 30 down   # a
+5774 key 30 up
+5776 key 21 down   # y
+5778 key 21 up
+5780 key 18 down   # e
+5782 key 18 up
+5784 key 19 down   # r
+5786 key 19 up
+5788 key 52 down   # .
+5790 key 52 up
+5792 key 18 down   # e
+5794 key 18 up
+5796 key 16 down   # q
+5798 key 16 up
+5800 key 22 down   # u
+5802 key 22 up
+5804 key 23 down   # i
+5806 key 23 up
+5808 key 25 down   # p
+5810 key 25 up
+5812 key 31 down   # s
+5814 key 31 up
+5816 key 25 down   # p
+5818 key 25 up
+5820 key 18 down   # e
+5822 key 18 up
+5824 key 38 down   # l
+5826 key 38 up
+5828 key 38 down   # l
+5830 key 38 up
+5832 key 57 down   #  
+5834 key 57 up
+5836 key 2 down   # 1
+5838 key 2 up
+5840 key 46 down   # c
+5842 key 46 up
+5844 key 8 down   # 7
+5846 key 8 up
+5848 key 9 down   # 8
+5850 key 9 up
+5852 key 10 down   # 9
+5854 key 10 up
+5856 key 57 down   #  
+5858 key 57 up
+5860 key 19 down   # r
+5862 key 19 up
+5864 key 23 down   # i
+5866 key 23 up
+5868 key 34 down   # g
+5870 key 34 up
+5872 key 35 down   # h
+5874 key 35 up
+5876 key 20 down   # t
+5878 key 20 up
+5880 key 28 down   # run
+5882 key 28 up
+5904 key 41 down   # close console
+5906 key 41 up
+5948 trig 0 down
+6028 trig 0 up
+6088 trig 1 down
+6113 trig 1 up
+6173 trig 0 down
+6253 trig 0 up
+6313 trig 1 down
+6338 trig 1 up
+#
+# left IceStorm, right ChainLightning
+#   console: player.equipspell 45f9c left
+6458 key 41 down   # open console
+6460 key 41 up
+6492 key 25 down   # p
+6494 key 25 up
+6496 key 38 down   # l
+6498 key 38 up
+6500 key 30 down   # a
+6502 key 30 up
+6504 key 21 down   # y
+6506 key 21 up
+6508 key 18 down   # e
+6510 key 18 up
+6512 key 19 down   # r
+6514 key 19 up
+6516 key 52 down   # .
+6518 key 52 up
+6520 key 18 down   # e
+6522 key 18 up
+6524 key 16 down   # q
+6526 key 16 up
+6528 key 22 down   # u
+6530 key 22 up
+6532 key 23 down   # i
+6534 key 23 up
+6536 key 25 down   # p
+6538 key 25 up
+6540 key 31 down   # s
+6542 key 31 up
+6544 key 25 down   # p
+6546 key 25 up
+6548 key 18 down   # e
+6550 key 18 up
+6552 key 38 down   # l
+6554 key 38 up
+6556 key 38 down   # l
+6558 key 38 up
+6560 key 57 down   #  
+6562 key 57 up
+6564 key 5 down   # 4
+6566 key 5 up
+6568 key 6 down   # 5
+6570 key 6 up
+6572 key 33 down   # f
+6574 key 33 up
+6576 key 10 down   # 9
+6578 key 10 up
+6580 key 46 down   # c
+6582 key 46 up
+6584 key 57 down   #  
+6586 key 57 up
+6588 key 38 down   # l
+6590 key 38 up
+6592 key 18 down   # e
+6594 key 18 up
+6596 key 33 down   # f
+6598 key 33 up
+6600 key 20 down   # t
+6602 key 20 up
+6604 key 28 down   # run
+6606 key 28 up
+6628 key 41 down   # close console
+6630 key 41 up
+#   console: player.equipspell 45f9d right
+6672 key 41 down   # open console
+6674 key 41 up
+6706 key 25 down   # p
+6708 key 25 up
+6710 key 38 down   # l
+6712 key 38 up
+6714 key 30 down   # a
+6716 key 30 up
+6718 key 21 down   # y
+6720 key 21 up
+6722 key 18 down   # e
+6724 key 18 up
+6726 key 19 down   # r
+6728 key 19 up
+6730 key 52 down   # .
+6732 key 52 up
+6734 key 18 down   # e
+6736 key 18 up
+6738 key 16 down   # q
+6740 key 16 up
+6742 key 22 down   # u
+6744 key 22 up
+6746 key 23 down   # i
+6748 key 23 up
+6750 key 25 down   # p
+6752 key 25 up
+6754 key 31 down   # s
+6756 key 31 up
+6758 key 25 down   # p
+6760 key 25 up
+6762 key 18 down   # e
+6764 key 18 up
+6766 key 38 down   # l
+6768 key 38 up
+6770 key 38 down   # l
+6772 key 38 up
+6774 key 57 down   #  
+6776 key 57 up
+6778 key 5 down   # 4
+6780 key 5 up
+6782 key 6 down   # 5
+6784 key 6 up
+6786 key 33 down   # f
+6788 key 33 up
+6790 key 10 down   # 9
+6792 key 10 up
+6794 key 32 down   # d
+6796 key 32 up
+6798 key 57 down   #  
+6800 key 57 up
+6802 key 19 down   # r
+6804 key 19 up
+6806 key 23 down   # i
+6808 key 23 up
+6810 key 34 down   # g
+6812 key 34 up
+6814 key 35 down   # h
+6816 key 35 up
+6818 key 20 down   # t
+6820 key 20 up
+6822 key 28 down   # run
+6824 key 28 up
+6846 key 41 down   # close console
+6848 key 41 up
+6890 trig 0 down
+6970 trig 0 up
+7030 trig 1 down
+7055 trig 1 up
+7115 trig 0 down
+7195 trig 0 up
+7255 trig 1 down
+7280 trig 1 up
+#
+# left Candlelight, right Healing
+#   console: player.equipspell 43324 left
+7400 key 41 down   # open console
+7402 key 41 up
+7434 key 25 down   # p
+7436 key 25 up
+7438 key 38 down   # l
+7440 key 38 up
+7442 key 30 down   # a
+7444 key 30 up
+7446 key 21 down   # y
+7448 key 21 up
+7450 key 18 down   # e
+7452 key 18 up
+7454 key 19 down   # r
+7456 key 19 up
+7458 key 52 down   # .
+7460 key 52 up
+7462 key 18 down   # e
+7464 key 18 up
+7466 key 16 down   # q
+7468 key 16 up
+7470 key 22 down   # u
+7472 key 22 up
+7474 key 23 down   # i
+7476 key 23 up
+7478 key 25 down   # p
+7480 key 25 up
+7482 key 31 down   # s
+7484 key 31 up
+7486 key 25 down   # p
+7488 key 25 up
+7490 key 18 down   # e
+7492 key 18 up
+7494 key 38 down   # l
+7496 key 38 up
+7498 key 38 down   # l
+7500 key 38 up
+7502 key 57 down   #  
+7504 key 57 up
+7506 key 5 down   # 4
+7508 key 5 up
+7510 key 4 down   # 3
+7512 key 4 up
+7514 key 4 down   # 3
+7516 key 4 up
+7518 key 3 down   # 2
+7520 key 3 up
+7522 key 5 down   # 4
+7524 key 5 up
+7526 key 57 down   #  
+7528 key 57 up
+7530 key 38 down   # l
+7532 key 38 up
+7534 key 18 down   # e
+7536 key 18 up
+7538 key 33 down   # f
+7540 key 33 up
+7542 key 20 down   # t
+7544 key 20 up
+7546 key 28 down   # run
+7548 key 28 up
+7570 key 41 down   # close console
+7572 key 41 up
+#   console: player.equipspell 12fcc right
+7614 key 41 down   # open console
+7616 key 41 up
+7648 key 25 down   # p
+7650 key 25 up
+7652 key 38 down   # l
+7654 key 38 up
+7656 key 30 down   # a
+7658 key 30 up
+7660 key 21 down   # y
+7662 key 21 up
+7664 key 18 down   # e
+7666 key 18 up
+7668 key 19 down   # r
+7670 key 19 up
+7672 key 52 down   # .
+7674 key 52 up
+7676 key 18 down   # e
+7678 key 18 up
+7680 key 16 down   # q
+7682 key 16 up
+7684 key 22 down   # u
+7686 key 22 up
+7688 key 23 down   # i
+7690 key 23 up
+7692 key 25 down   # p
+7694 key 25 up
+7696 key 31 down   # s
+7698 key 31 up
+7700 key 25 down   # p
+7702 key 25 up
+7704 key 18 down   # e
+7706 key 18 up
+7708 key 38 down   # l
+7710 key 38 up
+7712 key 38 down   # l
+7714 key 38 up
+7716 key 57 down   #  
+7718 key 57 up
+7720 key 2 down   # 1
+7722 key 2 up
+7724 key 3 down   # 2
+7726 key 3 up
+7728 key 33 down   # f
+7730 key 33 up
+7732 key 46 down   # c
+7734 key 46 up
+7736 key 46 down   # c
+7738 key 46 up
+7740 key 57 down   #  
+7742 key 57 up
+7744 key 19 down   # r
+7746 key 19 up
+7748 key 23 down   # i
+7750 key 23 up
+7752 key 34 down   # g
+7754 key 34 up
+7756 key 35 down   # h
+7758 key 35 up
+7760 key 20 down   # t
+7762 key 20 up
+7764 key 28 down   # run
+7766 key 28 up
+7788 key 41 down   # close console
+7790 key 41 up
+7832 trig 0 down
+7912 trig 0 up
+7972 trig 1 down
+7997 trig 1 up
+8057 trig 0 down
+8137 trig 0 up
+8197 trig 1 down
+8222 trig 1 up
+#
+# left ConjureFlameAtronach, right Fury
+#   console: player.equipspell 204c3 left
+8342 key 41 down   # open console
+8344 key 41 up
+8376 key 25 down   # p
+8378 key 25 up
+8380 key 38 down   # l
+8382 key 38 up
+8384 key 30 down   # a
+8386 key 30 up
+8388 key 21 down   # y
+8390 key 21 up
+8392 key 18 down   # e
+8394 key 18 up
+8396 key 19 down   # r
+8398 key 19 up
+8400 key 52 down   # .
+8402 key 52 up
+8404 key 18 down   # e
+8406 key 18 up
+8408 key 16 down   # q
+8410 key 16 up
+8412 key 22 down   # u
+8414 key 22 up
+8416 key 23 down   # i
+8418 key 23 up
+8420 key 25 down   # p
+8422 key 25 up
+8424 key 31 down   # s
+8426 key 31 up
+8428 key 25 down   # p
+8430 key 25 up
+8432 key 18 down   # e
+8434 key 18 up
+8436 key 38 down   # l
+8438 key 38 up
+8440 key 38 down   # l
+8442 key 38 up
+8444 key 57 down   #  
+8446 key 57 up
+8448 key 3 down   # 2
+8450 key 3 up
+8452 key 11 down   # 0
+8454 key 11 up
+8456 key 5 down   # 4
+8458 key 5 up
+8460 key 46 down   # c
+8462 key 46 up
+8464 key 4 down   # 3
+8466 key 4 up
+8468 key 57 down   #  
+8470 key 57 up
+8472 key 38 down   # l
+8474 key 38 up
+8476 key 18 down   # e
+8478 key 18 up
+8480 key 33 down   # f
+8482 key 33 up
+8484 key 20 down   # t
+8486 key 20 up
+8488 key 28 down   # run
+8490 key 28 up
+8512 key 41 down   # close console
+8514 key 41 up
+#   console: player.equipspell 4deeb right
+8556 key 41 down   # open console
+8558 key 41 up
+8590 key 25 down   # p
+8592 key 25 up
+8594 key 38 down   # l
+8596 key 38 up
+8598 key 30 down   # a
+8600 key 30 up
+8602 key 21 down   # y
+8604 key 21 up
+8606 key 18 down   # e
+8608 key 18 up
+8610 key 19 down   # r
+8612 key 19 up
+8614 key 52 down   # .
+8616 key 52 up
+8618 key 18 down   # e
+8620 key 18 up
+8622 key 16 down   # q
+8624 key 16 up
+8626 key 22 down   # u
+8628 key 22 up
+8630 key 23 down   # i
+8632 key 23 up
+8634 key 25 down   # p
+8636 key 25 up
+8638 key 31 down   # s
+8640 key 31 up
+8642 key 25 down   # p
+8644 key 25 up
+8646 key 18 down   # e
+8648 key 18 up
+8650 key 38 down   # l
+8652 key 38 up
+8654 key 38 down   # l
+8656 key 38 up
+8658 key 57 down   #  
+8660 key 57 up
+8662 key 5 down   # 4
+8664 key 5 up
+8666 key 32 down   # d
+8668 key 32 up
+8670 key 18 down   # e
+8672 key 18 up
+8674 key 18 down   # e
+8676 key 18 up
+8678 key 48 down   # b
+8680 key 48 up
+8682 key 57 down   #  
+8684 key 57 up
+8686 key 19 down   # r
+8688 key 19 up
+8690 key 23 down   # i
+8692 key 23 up
+8694 key 34 down   # g
+8696 key 34 up
+8698 key 35 down   # h
+8700 key 35 up
+8702 key 20 down   # t
+8704 key 20 up
+8706 key 28 down   # run
+8708 key 28 up
+8730 key 41 down   # close console
+8732 key 41 up
+8774 trig 0 down
+8854 trig 0 up
+8914 trig 1 down
+8939 trig 1 up
+8999 trig 0 down
+9079 trig 0 up
+9139 trig 1 down
+9164 trig 1 up
+#
+# SECOND PASS: the same eight spells, in the same order, now warm.
+#
+# left Flames, right Fireball
+#   console: player.equipspell 12fcd left
+9284 key 41 down   # open console
+9286 key 41 up
+9318 key 25 down   # p
+9320 key 25 up
+9322 key 38 down   # l
+9324 key 38 up
+9326 key 30 down   # a
+9328 key 30 up
+9330 key 21 down   # y
+9332 key 21 up
+9334 key 18 down   # e
+9336 key 18 up
+9338 key 19 down   # r
+9340 key 19 up
+9342 key 52 down   # .
+9344 key 52 up
+9346 key 18 down   # e
+9348 key 18 up
+9350 key 16 down   # q
+9352 key 16 up
+9354 key 22 down   # u
+9356 key 22 up
+9358 key 23 down   # i
+9360 key 23 up
+9362 key 25 down   # p
+9364 key 25 up
+9366 key 31 down   # s
+9368 key 31 up
+9370 key 25 down   # p
+9372 key 25 up
+9374 key 18 down   # e
+9376 key 18 up
+9378 key 38 down   # l
+9380 key 38 up
+9382 key 38 down   # l
+9384 key 38 up
+9386 key 57 down   #  
+9388 key 57 up
+9390 key 2 down   # 1
+9392 key 2 up
+9394 key 3 down   # 2
+9396 key 3 up
+9398 key 33 down   # f
+9400 key 33 up
+9402 key 46 down   # c
+9404 key 46 up
+9406 key 32 down   # d
+9408 key 32 up
+9410 key 57 down   #  
+9412 key 57 up
+9414 key 38 down   # l
+9416 key 38 up
+9418 key 18 down   # e
+9420 key 18 up
+9422 key 33 down   # f
+9424 key 33 up
+9426 key 20 down   # t
+9428 key 20 up
+9430 key 28 down   # run
+9432 key 28 up
+9454 key 41 down   # close console
+9456 key 41 up
+#   console: player.equipspell 1c789 right
+9498 key 41 down   # open console
+9500 key 41 up
+9532 key 25 down   # p
+9534 key 25 up
+9536 key 38 down   # l
+9538 key 38 up
+9540 key 30 down   # a
+9542 key 30 up
+9544 key 21 down   # y
+9546 key 21 up
+9548 key 18 down   # e
+9550 key 18 up
+9552 key 19 down   # r
+9554 key 19 up
+9556 key 52 down   # .
+9558 key 52 up
+9560 key 18 down   # e
+9562 key 18 up
+9564 key 16 down   # q
+9566 key 16 up
+9568 key 22 down   # u
+9570 key 22 up
+9572 key 23 down   # i
+9574 key 23 up
+9576 key 25 down   # p
+9578 key 25 up
+9580 key 31 down   # s
+9582 key 31 up
+9584 key 25 down   # p
+9586 key 25 up
+9588 key 18 down   # e
+9590 key 18 up
+9592 key 38 down   # l
+9594 key 38 up
+9596 key 38 down   # l
+9598 key 38 up
+9600 key 57 down   #  
+9602 key 57 up
+9604 key 2 down   # 1
+9606 key 2 up
+9608 key 46 down   # c
+9610 key 46 up
+9612 key 8 down   # 7
+9614 key 8 up
+9616 key 9 down   # 8
+9618 key 9 up
+9620 key 10 down   # 9
+9622 key 10 up
+9624 key 57 down   #  
+9626 key 57 up
+9628 key 19 down   # r
+9630 key 19 up
+9632 key 23 down   # i
+9634 key 23 up
+9636 key 34 down   # g
+9638 key 34 up
+9640 key 35 down   # h
+9642 key 35 up
+9644 key 20 down   # t
+9646 key 20 up
+9648 key 28 down   # run
+9650 key 28 up
+9672 key 41 down   # close console
+9674 key 41 up
+9716 trig 0 down
+9796 trig 0 up
+9856 trig 1 down
+9881 trig 1 up
+9941 trig 0 down
+10021 trig 0 up
+10081 trig 1 down
+10106 trig 1 up
+#
+# left IceStorm, right ChainLightning
+#   console: player.equipspell 45f9c left
+10226 key 41 down   # open console
+10228 key 41 up
+10260 key 25 down   # p
+10262 key 25 up
+10264 key 38 down   # l
+10266 key 38 up
+10268 key 30 down   # a
+10270 key 30 up
+10272 key 21 down   # y
+10274 key 21 up
+10276 key 18 down   # e
+10278 key 18 up
+10280 key 19 down   # r
+10282 key 19 up
+10284 key 52 down   # .
+10286 key 52 up
+10288 key 18 down   # e
+10290 key 18 up
+10292 key 16 down   # q
+10294 key 16 up
+10296 key 22 down   # u
+10298 key 22 up
+10300 key 23 down   # i
+10302 key 23 up
+10304 key 25 down   # p
+10306 key 25 up
+10308 key 31 down   # s
+10310 key 31 up
+10312 key 25 down   # p
+10314 key 25 up
+10316 key 18 down   # e
+10318 key 18 up
+10320 key 38 down   # l
+10322 key 38 up
+10324 key 38 down   # l
+10326 key 38 up
+10328 key 57 down   #  
+10330 key 57 up
+10332 key 5 down   # 4
+10334 key 5 up
+10336 key 6 down   # 5
+10338 key 6 up
+10340 key 33 down   # f
+10342 key 33 up
+10344 key 10 down   # 9
+10346 key 10 up
+10348 key 46 down   # c
+10350 key 46 up
+10352 key 57 down   #  
+10354 key 57 up
+10356 key 38 down   # l
+10358 key 38 up
+10360 key 18 down   # e
+10362 key 18 up
+10364 key 33 down   # f
+10366 key 33 up
+10368 key 20 down   # t
+10370 key 20 up
+10372 key 28 down   # run
+10374 key 28 up
+10396 key 41 down   # close console
+10398 key 41 up
+#   console: player.equipspell 45f9d right
+10440 key 41 down   # open console
+10442 key 41 up
+10474 key 25 down   # p
+10476 key 25 up
+10478 key 38 down   # l
+10480 key 38 up
+10482 key 30 down   # a
+10484 key 30 up
+10486 key 21 down   # y
+10488 key 21 up
+10490 key 18 down   # e
+10492 key 18 up
+10494 key 19 down   # r
+10496 key 19 up
+10498 key 52 down   # .
+10500 key 52 up
+10502 key 18 down   # e
+10504 key 18 up
+10506 key 16 down   # q
+10508 key 16 up
+10510 key 22 down   # u
+10512 key 22 up
+10514 key 23 down   # i
+10516 key 23 up
+10518 key 25 down   # p
+10520 key 25 up
+10522 key 31 down   # s
+10524 key 31 up
+10526 key 25 down   # p
+10528 key 25 up
+10530 key 18 down   # e
+10532 key 18 up
+10534 key 38 down   # l
+10536 key 38 up
+10538 key 38 down   # l
+10540 key 38 up
+10542 key 57 down   #  
+10544 key 57 up
+10546 key 5 down   # 4
+10548 key 5 up
+10550 key 6 down   # 5
+10552 key 6 up
+10554 key 33 down   # f
+10556 key 33 up
+10558 key 10 down   # 9
+10560 key 10 up
+10562 key 32 down   # d
+10564 key 32 up
+10566 key 57 down   #  
+10568 key 57 up
+10570 key 19 down   # r
+10572 key 19 up
+10574 key 23 down   # i
+10576 key 23 up
+10578 key 34 down   # g
+10580 key 34 up
+10582 key 35 down   # h
+10584 key 35 up
+10586 key 20 down   # t
+10588 key 20 up
+10590 key 28 down   # run
+10592 key 28 up
+10614 key 41 down   # close console
+10616 key 41 up
+10658 trig 0 down
+10738 trig 0 up
+10798 trig 1 down
+10823 trig 1 up
+10883 trig 0 down
+10963 trig 0 up
+11023 trig 1 down
+11048 trig 1 up
+#
+# left Candlelight, right Healing
+#   console: player.equipspell 43324 left
+11168 key 41 down   # open console
+11170 key 41 up
+11202 key 25 down   # p
+11204 key 25 up
+11206 key 38 down   # l
+11208 key 38 up
+11210 key 30 down   # a
+11212 key 30 up
+11214 key 21 down   # y
+11216 key 21 up
+11218 key 18 down   # e
+11220 key 18 up
+11222 key 19 down   # r
+11224 key 19 up
+11226 key 52 down   # .
+11228 key 52 up
+11230 key 18 down   # e
+11232 key 18 up
+11234 key 16 down   # q
+11236 key 16 up
+11238 key 22 down   # u
+11240 key 22 up
+11242 key 23 down   # i
+11244 key 23 up
+11246 key 25 down   # p
+11248 key 25 up
+11250 key 31 down   # s
+11252 key 31 up
+11254 key 25 down   # p
+11256 key 25 up
+11258 key 18 down   # e
+11260 key 18 up
+11262 key 38 down   # l
+11264 key 38 up
+11266 key 38 down   # l
+11268 key 38 up
+11270 key 57 down   #  
+11272 key 57 up
+11274 key 5 down   # 4
+11276 key 5 up
+11278 key 4 down   # 3
+11280 key 4 up
+11282 key 4 down   # 3
+11284 key 4 up
+11286 key 3 down   # 2
+11288 key 3 up
+11290 key 5 down   # 4
+11292 key 5 up
+11294 key 57 down   #  
+11296 key 57 up
+11298 key 38 down   # l
+11300 key 38 up
+11302 key 18 down   # e
+11304 key 18 up
+11306 key 33 down   # f
+11308 key 33 up
+11310 key 20 down   # t
+11312 key 20 up
+11314 key 28 down   # run
+11316 key 28 up
+11338 key 41 down   # close console
+11340 key 41 up
+#   console: player.equipspell 12fcc right
+11382 key 41 down   # open console
+11384 key 41 up
+11416 key 25 down   # p
+11418 key 25 up
+11420 key 38 down   # l
+11422 key 38 up
+11424 key 30 down   # a
+11426 key 30 up
+11428 key 21 down   # y
+11430 key 21 up
+11432 key 18 down   # e
+11434 key 18 up
+11436 key 19 down   # r
+11438 key 19 up
+11440 key 52 down   # .
+11442 key 52 up
+11444 key 18 down   # e
+11446 key 18 up
+11448 key 16 down   # q
+11450 key 16 up
+11452 key 22 down   # u
+11454 key 22 up
+11456 key 23 down   # i
+11458 key 23 up
+11460 key 25 down   # p
+11462 key 25 up
+11464 key 31 down   # s
+11466 key 31 up
+11468 key 25 down   # p
+11470 key 25 up
+11472 key 18 down   # e
+11474 key 18 up
+11476 key 38 down   # l
+11478 key 38 up
+11480 key 38 down   # l
+11482 key 38 up
+11484 key 57 down   #  
+11486 key 57 up
+11488 key 2 down   # 1
+11490 key 2 up
+11492 key 3 down   # 2
+11494 key 3 up
+11496 key 33 down   # f
+11498 key 33 up
+11500 key 46 down   # c
+11502 key 46 up
+11504 key 46 down   # c
+11506 key 46 up
+11508 key 57 down   #  
+11510 key 57 up
+11512 key 19 down   # r
+11514 key 19 up
+11516 key 23 down   # i
+11518 key 23 up
+11520 key 34 down   # g
+11522 key 34 up
+11524 key 35 down   # h
+11526 key 35 up
+11528 key 20 down   # t
+11530 key 20 up
+11532 key 28 down   # run
+11534 key 28 up
+11556 key 41 down   # close console
+11558 key 41 up
+11600 trig 0 down
+11680 trig 0 up
+11740 trig 1 down
+11765 trig 1 up
+11825 trig 0 down
+11905 trig 0 up
+11965 trig 1 down
+11990 trig 1 up
+#
+# left ConjureFlameAtronach, right Fury
+#   console: player.equipspell 204c3 left
+12110 key 41 down   # open console
+12112 key 41 up
+12144 key 25 down   # p
+12146 key 25 up
+12148 key 38 down   # l
+12150 key 38 up
+12152 key 30 down   # a
+12154 key 30 up
+12156 key 21 down   # y
+12158 key 21 up
+12160 key 18 down   # e
+12162 key 18 up
+12164 key 19 down   # r
+12166 key 19 up
+12168 key 52 down   # .
+12170 key 52 up
+12172 key 18 down   # e
+12174 key 18 up
+12176 key 16 down   # q
+12178 key 16 up
+12180 key 22 down   # u
+12182 key 22 up
+12184 key 23 down   # i
+12186 key 23 up
+12188 key 25 down   # p
+12190 key 25 up
+12192 key 31 down   # s
+12194 key 31 up
+12196 key 25 down   # p
+12198 key 25 up
+12200 key 18 down   # e
+12202 key 18 up
+12204 key 38 down   # l
+12206 key 38 up
+12208 key 38 down   # l
+12210 key 38 up
+12212 key 57 down   #  
+12214 key 57 up
+12216 key 3 down   # 2
+12218 key 3 up
+12220 key 11 down   # 0
+12222 key 11 up
+12224 key 5 down   # 4
+12226 key 5 up
+12228 key 46 down   # c
+12230 key 46 up
+12232 key 4 down   # 3
+12234 key 4 up
+12236 key 57 down   #  
+12238 key 57 up
+12240 key 38 down   # l
+12242 key 38 up
+12244 key 18 down   # e
+12246 key 18 up
+12248 key 33 down   # f
+12250 key 33 up
+12252 key 20 down   # t
+12254 key 20 up
+12256 key 28 down   # run
+12258 key 28 up
+12280 key 41 down   # close console
+12282 key 41 up
+#   console: player.equipspell 4deeb right
+12324 key 41 down   # open console
+12326 key 41 up
+12358 key 25 down   # p
+12360 key 25 up
+12362 key 38 down   # l
+12364 key 38 up
+12366 key 30 down   # a
+12368 key 30 up
+12370 key 21 down   # y
+12372 key 21 up
+12374 key 18 down   # e
+12376 key 18 up
+12378 key 19 down   # r
+12380 key 19 up
+12382 key 52 down   # .
+12384 key 52 up
+12386 key 18 down   # e
+12388 key 18 up
+12390 key 16 down   # q
+12392 key 16 up
+12394 key 22 down   # u
+12396 key 22 up
+12398 key 23 down   # i
+12400 key 23 up
+12402 key 25 down   # p
+12404 key 25 up
+12406 key 31 down   # s
+12408 key 31 up
+12410 key 25 down   # p
+12412 key 25 up
+12414 key 18 down   # e
+12416 key 18 up
+12418 key 38 down   # l
+12420 key 38 up
+12422 key 38 down   # l
+12424 key 38 up
+12426 key 57 down   #  
+12428 key 57 up
+12430 key 5 down   # 4
+12432 key 5 up
+12434 key 32 down   # d
+12436 key 32 up
+12438 key 18 down   # e
+12440 key 18 up
+12442 key 18 down   # e
+12444 key 18 up
+12446 key 48 down   # b
+12448 key 48 up
+12450 key 57 down   #  
+12452 key 57 up
+12454 key 19 down   # r
+12456 key 19 up
+12458 key 23 down   # i
+12460 key 23 up
+12462 key 34 down   # g
+12464 key 34 up
+12466 key 35 down   # h
+12468 key 35 up
+12470 key 20 down   # t
+12472 key 20 up
+12474 key 28 down   # run
+12476 key 28 up
+12498 key 41 down   # close console
+12500 key 41 up
+12542 trig 0 down
+12622 trig 0 up
+12682 trig 1 down
+12707 trig 1 up
+12767 trig 0 down
+12847 trig 0 up
+12907 trig 1 down
+12932 trig 1 up
+#
+# A quiet tail: standing still, casting nothing, in the same place.
+13652 quit

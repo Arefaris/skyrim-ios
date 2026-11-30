@@ -1,0 +1,77 @@
+#!/bin/bash
+# Drive one scripted run on the attached iPad and bring its log back.
+#
+#   scripts/capture-ios.sh combat1 build/capture-ios/combat1-base
+#   FNV_EXTRA='FNV_PIPELINE_SYNC=1' scripts/capture-ios.sh combat1 build/capture-ios/combat1-sync
+#
+# The second argument is a directory on this machine; the run's log lands in it as fnv.log.
+# FNV_EXTRA holds any further lines for Documents/fnv.env, one per line -- that is how an A/B
+# is done without rebuilding, since every diagnostic in this port is an environment variable.
+#
+# The container UUID is re-derived on every run rather than written down: it changes whenever
+# the app is reinstalled, and a stale one does not fail loudly -- the game simply starts with
+# no script and the run looks like a scenario that did nothing.
+set -eu
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NAME="${1:?usage: capture-ios.sh <script-name> <output-dir>}"
+OUT="${2:?usage: capture-ios.sh <script-name> <output-dir>}"
+SCRIPT="$ROOT/scripts/capture/$NAME.script"
+[ -f "$SCRIPT" ] || { echo "no such script: $SCRIPT" >&2; exit 1; }
+
+UDID="${FNV_UDID:-00008120-001649813AA00032}"
+BUNDLE="${FNV_BUNDLE:-dev.fnvshim.game.ZFKMK3658W}"
+SLOW_MS="${FNV_SLOW_MS:-100}"
+TIMEOUT="${FNV_TIMEOUT:-900}"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-$HOME/Documents/Xcode-beta.app/Contents/Developer}"
+
+mkdir -p "$OUT"
+
+echo "== deriving the container path"
+CONTAINER="$(timeout 60 idevicedebug -d run "$BUNDLE" 2>&1 </dev/null |
+             sed -n 's/^working_directory: //p' | head -1)"
+[ -n "$CONTAINER" ] || { echo "could not derive the container path" >&2; exit 1; }
+echo "   $CONTAINER"
+
+ENVFILE="$OUT/fnv.env"
+{
+    echo "# written by scripts/capture-ios.sh for the run '$NAME'"
+    echo "FNV_SLOW_FRAME_MS=$SLOW_MS"
+    echo "FNV_INPUT_SCRIPT=$CONTAINER/Documents/$NAME.script"
+    # The menu counter steps up when the console opens and down when it closes, so the log
+    # says exactly which frames were spent typing rather than playing; the world flag says
+    # which frame the save finished loading on. Both are one dword read per frame.
+    echo "FNV_MENU_PROBE=0x012de6b4,0x01b3e428,0x01b39a72"
+    [ -n "${FNV_EXTRA:-}" ] && printf '%s\n' "$FNV_EXTRA"
+} > "$ENVFILE"
+echo "== fnv.env"; sed 's/^/   /' "$ENVFILE"
+
+echo "== pushing"
+afcclient --container "$BUNDLE" rm "Documents/$NAME.script" >/dev/null 2>&1 || true
+afcclient --container "$BUNDLE" put "$SCRIPT" "Documents/$NAME.script" >/dev/null
+afcclient --container "$BUNDLE" rm Documents/fnv.env >/dev/null 2>&1 || true
+afcclient --container "$BUNDLE" put "$ENVFILE" Documents/fnv.env >/dev/null
+
+echo "== launching at $(date '+%H:%M:%S')"
+# The device refuses a launch for a few seconds after it locks the screen; one retry covers it.
+xcrun devicectl device process launch --device "$UDID" --terminate-existing "$BUNDLE" 2>&1 |
+    grep -iE "Launched|error" || true
+
+echo "== waiting for the script to reach its quit"
+deadline=$(( $(date +%s) + TIMEOUT ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+    sleep 20
+    afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log" >/dev/null 2>&1 || continue
+    if grep -q "script quit at frame" "$OUT/fnv.log"; then
+        echo "== finished at $(date '+%H:%M:%S')"
+        break
+    fi
+done
+
+afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log" >/dev/null 2>&1 || true
+if grep -q "script quit at frame" "$OUT/fnv.log" 2>/dev/null; then
+    grep -E "^\[input\]" "$OUT/fnv.log" | sed 's/^/   /'
+else
+    echo "   !! the run did not reach its quit inside ${TIMEOUT}s -- the log is partial" >&2
+fi
+echo "== log in $OUT/fnv.log ($(wc -l < "$OUT/fnv.log" | tr -d ' ') lines)"
