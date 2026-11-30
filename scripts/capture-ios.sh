@@ -52,16 +52,38 @@ afcclient --container "$BUNDLE" put "$SCRIPT" "Documents/$NAME.script" >/dev/nul
 afcclient --container "$BUNDLE" rm Documents/fnv.env >/dev/null 2>&1 || true
 afcclient --container "$BUNDLE" put "$ENVFILE" Documents/fnv.env >/dev/null
 
+# The previous run's log is still on the device and the game only overwrites it once it has
+# started. Removing it first is what stops a launch that never happened from being read as a
+# run that finished -- the stale log carries its own "script quit" line and matches every test
+# below. It cost one wasted run to learn that.
+afcclient --container "$BUNDLE" rm Documents/fnv.log >/dev/null 2>&1 || true
+
 echo "== launching at $(date '+%H:%M:%S')"
-# The device refuses a launch for a few seconds after it locks the screen; one retry covers it.
-xcrun devicectl device process launch --device "$UDID" --terminate-existing "$BUNDLE" 2>&1 |
-    grep -iE "Launched|error" || true
+# A locked screen refuses the launch outright, and the screen locks itself between runs.
+launched=
+for try in 1 2 3 4 5 6; do
+    # `set -e` would take the whole script down on a refused launch, which is the one case
+    # this loop exists to survive, so the status is swallowed deliberately.
+    reply="$(xcrun devicectl device process launch --device "$UDID" --terminate-existing "$BUNDLE" 2>&1 || true)"
+    if printf '%s' "$reply" | grep -q "Launched application"; then launched=yes; break; fi
+    if printf '%s' "$reply" | grep -qi "could not be, unlocked"; then
+        echo "   attempt $try: the iPad is locked, waiting"
+        sleep 15
+        continue
+    fi
+    printf '%s\n' "$reply" | grep -iE "error" | head -3 | sed 's/^/   /'
+    sleep 10
+done
+[ -n "$launched" ] || { echo "!! could not launch: unlock the iPad and keep it awake" >&2; exit 2; }
+echo "   launched"
 
 echo "== waiting for the script to reach its quit"
 deadline=$(( $(date +%s) + TIMEOUT ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
     sleep 20
     afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log" >/dev/null 2>&1 || continue
+    # It has to be this run's log, not one left behind: the loader prints the script it opened.
+    grep -q "Documents/$NAME.script" "$OUT/fnv.log" || continue
     if grep -q "script quit at frame" "$OUT/fnv.log"; then
         echo "== finished at $(date '+%H:%M:%S')"
         break
@@ -69,7 +91,10 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
 done
 
 afcclient --container "$BUNDLE" get Documents/fnv.log "$OUT/fnv.log" >/dev/null 2>&1 || true
-if grep -q "script quit at frame" "$OUT/fnv.log" 2>/dev/null; then
+if ! grep -q "Documents/$NAME.script" "$OUT/fnv.log" 2>/dev/null; then
+    echo "   !! this log is not from '$NAME' -- the run did not start" >&2; exit 3
+fi
+if grep -q "script quit at frame" "$OUT/fnv.log"; then
     grep -E "^\[input\]" "$OUT/fnv.log" | sed 's/^/   /'
 else
     echo "   !! the run did not reach its quit inside ${TIMEOUT}s -- the log is partial" >&2
