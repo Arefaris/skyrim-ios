@@ -552,6 +552,7 @@ static struct {
     uint64_t thread_cpu;                 // CPU the presenting thread itself burned in this frame
     uint64_t process_cpu;                // and what every thread in the process burned
     int same_thread;                     // whether that thread also presented the previous frame
+    uint64_t io_ns, io_bytes; uint32_t io_calls;   // read() in this frame, across every thread
 } last_frame;
 
 // Faults are the cheapest explanation to rule in or out. The guest owns a 4 GB mapping that is
@@ -627,6 +628,13 @@ static void perf_report_slow_frame(uint64_t interval) {
             (double)(zeroed - last_frame.heap_zeroed) / 1048576.0);
     last_frame.heap_bumped = bumped; last_frame.heap_zeroed = zeroed;
     last_frame.faults = faults; last_frame.pageins = pageins;
+    // Time spent in read(), in any thread of the process. A frame whose wall time is three times
+    // its CPU time went somewhere, and until this line existed the file system was the one place
+    // it could have gone that nothing would have reported.
+    if (last_frame.io_calls)
+        fprintf(stderr, ", read %.1f ms over %u call(s) for %.0f KiB",
+                (double)last_frame.io_ns / 1e6, last_frame.io_calls,
+                (double)last_frame.io_bytes / 1024.0);
     // The frame thread was blocked rather than running: this says in what, and what the other
     // threads were inside at the same moment -- the other end of the wait.
     extern int host_wait_report(char *, size_t) __attribute__((weak));
@@ -2723,6 +2731,18 @@ static void d3d_backend_present_impl(D3DState *s) {
           last_frame.compile = stall_ns - stall_prev;             stall_prev = stall_ns;
           last_frame.compile_bg = bg - bg_prev;                   bg_prev = bg;
           last_frame.skipped = pipe_draws_skipped - skipped_prev; skipped_prev = pipe_draws_skipped; }
+        // Reads are counted in any thread, so this has to be sampled every frame rather than
+        // only when one turns out to be slow: otherwise a slow frame is handed every read since
+        // the last slow frame and the attribution is worthless.
+        { static uint64_t io_ns_prev, io_bytes_prev; static uint32_t io_calls_prev;
+          extern void host_io_totals(uint64_t *, uint64_t *, uint32_t *) __attribute__((weak));
+          if (host_io_totals) {
+              uint64_t ins = 0, ib = 0; uint32_t ic = 0;
+              host_io_totals(&ins, &ib, &ic);
+              last_frame.io_ns = ins - io_ns_prev; last_frame.io_bytes = ib - io_bytes_prev;
+              last_frame.io_calls = ic - io_calls_prev;
+              io_ns_prev = ins; io_bytes_prev = ib; io_calls_prev = ic;
+          } }
         perf_add_interval(&frame_perf, present_start, perf_thread_cpu_ns(), present_thread);
         uint64_t frame_drawable0 = frame_perf.drawable_ns, frame_inflight0 = frame_perf.inflight_ns;
         end_pass(); ensure_cmd();

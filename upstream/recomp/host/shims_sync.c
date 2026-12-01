@@ -2,6 +2,8 @@
 // Each guest thread is a host pthread running recompiled code on its own CPU + stack + TEB.
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -66,14 +68,20 @@ typedef struct {
 // what it is inside right now. Every slot belongs to one thread and is written only by it, so
 // there is no lock on the path; a reader can see a torn snapshot, which for a diagnostic is a
 // fair price for costing the blocked thread nothing.
-enum { WK_CS, WK_WAIT1, WK_WAITN, WK_SLEEP, WK_COUNT };
+// ReadFile is the fifth, and until now it was the one nobody counted: a thread inside read() is
+// off the processor exactly like a thread inside a wait, but it appeared in no total, so a frame
+// that spent its time in the file system read as a frame that spent its time nowhere. The
+// first-sight hitch has that shape -- 342 ms of wall time against 131.7 ms of CPU across every
+// thread in the process -- which is what this is here to confirm or rule out.
+enum { WK_CS, WK_WAIT1, WK_WAITN, WK_SLEEP, WK_IO, WK_COUNT };
 static const char *wk_name[WK_COUNT] = { "EnterCriticalSection", "WaitForSingleObject",
-                                         "WaitForMultipleObjects", "Sleep" };
+                                         "WaitForMultipleObjects", "Sleep", "ReadFile" };
 typedef struct {
     uint64_t ns[WK_COUNT], longest[WK_COUNT];
     uint32_t calls[WK_COUNT], longest_obj[WK_COUNT];
     uint32_t tid, in_object; const char *in_what;   // what this thread is inside at this moment
     uint64_t entered;
+    uint32_t spin0;                                 // Sleep(0) calls: counted, never timed
 } WaitStat;
 static WaitStat wait_slots[64];
 static unsigned wait_slot_count;
@@ -103,11 +111,48 @@ static void host_wait_out(int kind, uint32_t object, uint64_t t0) {
     w->in_what = NULL; w->in_object = 0;
 }
 
+// Windows' Sleep(0) gives up the rest of the thread's quantum to another runnable thread of the
+// same priority; it is what a spin loop is built on, and the game spins on it tens of thousands
+// of times a frame. usleep(0) on Darwin returns without going near the scheduler, so until now
+// that loop was a bare spin: a thread holding a core and declining to pass it to the one thread
+// everyone in the frame is waiting for. sched_yield() is the call that means what Sleep(0) means.
+//
+// FNV_SLEEP0=spin restores the old behaviour for an A/B; the count is kept either way, since it
+// costs one increment and no clock read, and the claim that there are tens of thousands of these
+// per frame has never actually been measured on the device.
+static int sleep0_spin = -1;
 void host_wait_sleep(uint32_t ms, unsigned us) {   // Sleep() lives in shims_kernel32.c
-    if (!ms) { usleep(us); return; }               // Sleep(0) is a yield, and the common case
+    if (!ms) {
+        wait_mine()->spin0++;
+        if (sleep0_spin < 0) { const char *e = getenv("FNV_SLEEP0"); sleep0_spin = e && !strcmp(e, "spin"); }
+        if (!sleep0_spin) sched_yield();
+        return;
+    }
     uint64_t t0 = host_wait_in(WK_SLEEP, ms);
     usleep(us);
     host_wait_out(WK_SLEEP, ms, t0);
+}
+
+// Bracket a file read, from shims_files.c. The byte count stands in for the object, so the
+// report's "longest" says how big the slowest read was.
+// Per thread, so the snapshot can name which thread is inside a read; and across the whole
+// process, because the thread that reads is not the thread that presents, and the question the
+// frame report has to answer is where a frame's missing milliseconds went -- in any thread.
+static uint64_t io_ns, io_bytes; static uint32_t io_calls;
+uint64_t host_io_in(uint32_t bytes);
+uint64_t host_io_in(uint32_t bytes) { return host_wait_in(WK_IO, bytes); }
+void host_io_out(uint32_t bytes, uint64_t t0);
+void host_io_out(uint32_t bytes, uint64_t t0) {
+    host_wait_out(WK_IO, bytes, t0);
+    __atomic_fetch_add(&io_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&io_bytes, bytes, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&io_calls, 1u, __ATOMIC_RELAXED);
+}
+void host_io_totals(uint64_t *ns, uint64_t *bytes, uint32_t *calls);
+void host_io_totals(uint64_t *ns, uint64_t *bytes, uint32_t *calls) {
+    if (ns) *ns = __atomic_load_n(&io_ns, __ATOMIC_RELAXED);
+    if (bytes) *bytes = __atomic_load_n(&io_bytes, __ATOMIC_RELAXED);
+    if (calls) *calls = __atomic_load_n(&io_calls, __ATOMIC_RELAXED);
 }
 
 // What the calling thread waited in since the last call: deltas, so a frame reads as a frame.
@@ -127,6 +172,9 @@ int host_wait_report(char *out, size_t cap) {
                                    w->longest[k] / 1e6, w->longest_obj[k]);
         w->longest[k] = 0; w->longest_obj[k] = 0;
     }
+    { static _Thread_local uint32_t prev_spin0;
+      uint32_t n = w->spin0 - prev_spin0; prev_spin0 = w->spin0;
+      if (n && at < cap) at += (size_t)snprintf(out + at, cap - at, "%sSleep(0) x%u", at ? ", " : "", n); }
     return (int)at;
 }
 

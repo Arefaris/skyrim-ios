@@ -12,6 +12,16 @@
 #include <unistd.h>
 #include "shims.h"
 
+// Timed in shims_sync.c, so that a thread sitting in read() appears in the frame report beside
+// the threads sitting in a wait. Every read the game makes of its archives comes through here.
+// Defined weakly here as well as properly in shims_sync.c, so that the file-shim tests, which
+// link this file on its own, still have something to call. In the real build the strong pair
+// wins and the reads are counted.
+uint64_t host_io_in(uint32_t bytes);
+void host_io_out(uint32_t bytes, uint64_t t0);
+__attribute__((weak)) uint64_t host_io_in(uint32_t bytes) { (void)bytes; return 0; }
+__attribute__((weak)) void host_io_out(uint32_t bytes, uint64_t t0) { (void)bytes; (void)t0; }
+
 void host_queue_io_apc(uint32_t fn, uint32_t err, uint32_t nbytes, uint32_t ov) __attribute__((weak));
 void host_queue_io_apc(uint32_t fn, uint32_t err, uint32_t nbytes, uint32_t ov) { (void)fn; (void)err; (void)nbytes; (void)ov; }
 
@@ -135,7 +145,12 @@ SHIM(CreateFileW) { char p[1024]; w2a(ARG(c, 0), p, sizeof p); RET(c, open_file(
 static FileObj *fobj(uint32_t h) { return handle_get(h, H_FILE); }
 SHIM(ReadFile) {
     FileObj *f = fobj(ARG(c, 0)); uint32_t buf = ARG(c, 1), n = ARG(c, 2), got = ARG(c, 3);
-    ssize_t r = f ? read(f->fd, MEM + buf, n) : -1;
+    ssize_t r = -1;
+    if (f) {
+        uint64_t t0 = host_io_in(n);
+        r = read(f->fd, MEM + buf, n);
+        host_io_out(n, t0);
+    }
     if (got) P32(got, r > 0 ? (uint32_t)r : 0);
     RET(c, r >= 0, 5);
 }
@@ -152,7 +167,9 @@ SHIM(ReadFileEx) {
     FileObj *f = fobj(ARG(c, 0)); uint32_t buf = ARG(c, 1), n = ARG(c, 2), ov = ARG(c, 3), cb = ARG(c, 4);
     if (!f || !ov) { SETERR(6); RET(c, 0, 5); return; }
     off_t off = (off_t)(((uint64_t)G32(ov + 12) << 32) | G32(ov + 8));
+    uint64_t t0 = host_io_in(n);
     ssize_t r = pread(f->fd, MEM + buf, n, off);
+    host_io_out(n, t0);
     if (r < 0) { SETERR(38); RET(c, 0, 5); return; }
     P32(ov, 0); P32(ov + 4, (uint32_t)r);
     host_queue_io_apc(cb, 0, (uint32_t)r, ov);
