@@ -35,6 +35,8 @@ void host_import_tick(void) {}
 int host_import_frame_report(char *out, size_t cap) { if (cap) out[0] = 0; return 0; }
 int host_wait_report(char *out, size_t cap) { (void)out; (void)cap; return 0; }
 int host_wait_threads(char *out, size_t cap) { (void)out; (void)cap; return 0; }
+// Counted in shims_sync.c, which this fixture does not link: a frame here reads no files.
+void host_io_totals(uint64_t *ns, uint64_t *bytes, uint32_t *calls) { if (ns) *ns = 0; if (bytes) *bytes = 0; if (calls) *calls = 0; }
 
 static void check(const char *name, int ok) { printf("%s: %s\n", ok ? "PASS" : "FAIL", name); failures += !ok; }
 static uint32_t invoke(ShimFn fn, const uint32_t *args, unsigned n) {
@@ -268,9 +270,9 @@ int main(void) {
         // a pipeline costs a fraction of a millisecond -- at which point skipping the draw buys
         // nothing and costs the player an object with a pass missing. These check that switch
         // from both sides, by telling the renderer what the jobs so far have cost.
-        uint64_t keep_done = pipe_jobs_done, keep_ns = pipe_jobs_ns, keep_max = pipe_jobs_max_ns;
+        uint64_t keep_done = pipe_jobs_done, keep_ns = pipe_jobs_ns, keep_streak = pipe_cheap_streak;
         pipe_inline_after = 1;
-        pipe_jobs_done = 8; pipe_jobs_ns = 8 * 100000; pipe_jobs_max_ns = 150000;   // 0.1 ms each
+        pipe_jobs_done = 8; pipe_jobs_ns = 8 * 100000; pipe_cheap_streak = 8;   // 0.1 ms each
         FORGET_VARIANT(ps[3]);          // so the only thing deciding is what the jobs have cost
         async_before = pipe_async;
         skipped_before = pipe_draws_skipped;
@@ -281,14 +283,15 @@ int main(void) {
 
         // One job that cost real time is enough to put the frame's thread out of bounds again,
         // however cheap the average still looks: that one job is the hitch this path exists for.
-        pipe_jobs_max_ns = pipe_inline_ns * 10;
+        // It is a streak rather than a high-water mark, so the next cheap jobs win it back.
+        pipe_cheap_streak = 0;
         FORGET_VARIANT(ps[4]);
         async_before = pipe_async;
         skipped_before = pipe_draws_skipped;
         clear_black(); draw_once(vs, ps[4]);
         check("but one expensive job anywhere in the run keeps it asynchronous",
               pipe_async == async_before + 1 && pipe_draws_skipped == skipped_before + 1 && is_black(read_pixels()));
-        pipe_jobs_done = keep_done; pipe_jobs_ns = keep_ns; pipe_jobs_max_ns = keep_max;
+        pipe_jobs_done = keep_done; pipe_jobs_ns = keep_ns; pipe_cheap_streak = keep_streak;
     }
     return failures ? 1 : 0;
 }

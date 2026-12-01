@@ -1145,7 +1145,7 @@ static int pipe_jobs_pending;        // pipelines a draw is waiting for, right n
 // everything the measurements showed it is worth.
 static uint64_t pipe_jobs_done;                          // background jobs that have finished
 static uint64_t pipe_jobs_ns;                            // wall time those jobs took, in total
-static uint64_t pipe_jobs_max_ns;                        // and the worst single one of them
+static uint64_t pipe_cheap_streak;                       // consecutive jobs that cost almost nothing
 static uint64_t pipe_inline_ns = 2000000;                // FNV_PIPELINE_INLINE_MS; 0 switches it off
 static uint64_t pipe_inline_after = 16;                  // jobs to measure before trusting the average
 static int pipe_cheap_now(void) {
@@ -1158,9 +1158,16 @@ static int pipe_cheap_now(void) {
     // The average alone is not enough. A run can build a thousand cached pipelines for a tenth
     // of a millisecond each and still meet one variant this installation has never compiled,
     // which is the full 180-384 ms -- and on the frame's thread that is the hitch this whole
-    // mechanism was built to remove. One such job anywhere in the run puts the frame's thread
-    // out of bounds for the rest of it; the next launch measures again from scratch.
-    if (__atomic_load_n(&pipe_jobs_max_ns, __ATOMIC_RELAXED) >= pipe_inline_ns * 10) return 0;
+    // mechanism was built to remove.
+    //
+    // The first version of this guard was an all-time worst, and it was too absolute to ever
+    // let go: measured on the device, a run of 231 jobs averaging 1.07 ms never once reached
+    // the frame's thread, because one job early on had cost more than twenty milliseconds and
+    // nothing could undo that. The gate was dead and 587 draws were skipped anyway -- which is
+    // what the player sees as a weapon's hand without its skin, or a fireball that paints the
+    // whole screen for a moment. A streak says the same thing without the permanence: one
+    // expensive job shuts the gate, and the installation earns it back by being cheap again.
+    if (__atomic_load_n(&pipe_cheap_streak, __ATOMIC_RELAXED) < pipe_inline_after) return 0;
     if (!said) { said = 1;
         fprintf(stderr, "[metal] pipelines are costing %.2f ms each over %llu jobs; building them "
                 "on the frame's thread from here, so no draw is skipped\n",
@@ -1317,8 +1324,8 @@ static void pipe_request(PipeEnt *pe, MTLRenderPipelineDescriptor *pd,
         // What this job actually cost, which is what pipe_cheap_now() decides on.
         uint64_t jdt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - j0;
         __atomic_fetch_add(&pipe_jobs_ns, jdt, __ATOMIC_RELAXED);
-        if (jdt > __atomic_load_n(&pipe_jobs_max_ns, __ATOMIC_RELAXED))
-            __atomic_store_n(&pipe_jobs_max_ns, jdt, __ATOMIC_RELAXED);
+        if (jdt < pipe_inline_ns) __atomic_fetch_add(&pipe_cheap_streak, 1, __ATOMIC_RELAXED);
+        else __atomic_store_n(&pipe_cheap_streak, 0, __ATOMIC_RELAXED);
         __atomic_fetch_add(&pipe_jobs_done, 1, __ATOMIC_RELAXED);
         __atomic_fetch_sub(&pipe_jobs_pending, 1, __ATOMIC_RELAXED);
         pipe_publish(pe, pso);           // broadcasts, which is also what wakes the prewarm
