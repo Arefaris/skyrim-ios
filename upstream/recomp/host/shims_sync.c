@@ -59,6 +59,10 @@ typedef struct {
     pthread_t owner; int recursion; int owned;  // mutex
     int done; uint32_t exit_code;  // thread
     int suspend;                   // thread: >0 while suspended (CREATE_SUSPENDED / SuspendThread)
+    // Who produces what a frame is waiting for. A frame that spends its time blocked on one
+    // event says which event in the report; these say who created it and who last signalled it,
+    // which is the other half of the question and the only part that names guest code.
+    uint32_t created_by, signals, last_set_by;
 } Obj;
 
 // ---- where a blocked thread is blocked -------------------------------------------------------
@@ -86,6 +90,7 @@ typedef struct {
 static WaitStat wait_slots[64];
 static unsigned wait_slot_count;
 static _Thread_local WaitStat *my_wait;
+static _Thread_local uint32_t wait_hot_object;   // what this thread waited longest on, last report
 static WaitStat *wait_mine(void) {
     if (!my_wait) {
         unsigned i = __atomic_fetch_add(&wait_slot_count, 1, __ATOMIC_RELAXED);
@@ -117,15 +122,25 @@ static void host_wait_out(int kind, uint32_t object, uint64_t t0) {
 // that loop was a bare spin: a thread holding a core and declining to pass it to the one thread
 // everyone in the frame is waiting for. sched_yield() is the call that means what Sleep(0) means.
 //
-// FNV_SLEEP0=spin restores the old behaviour for an A/B; the count is kept either way, since it
-// costs one increment and no clock read, and the claim that there are tens of thousands of these
-// per frame has never actually been measured on the device.
-static int sleep0_spin = -1;
+// MEASURED, AND IT IS THE WRONG TRADE. On the device, with the loading probe: yielding gave a
+// median frame of 31.58 ms against 23.51 ms spinning -- 31.7 fps against 42.5 -- and nearly
+// doubled the presenting thread's own CPU per frame, 17.66 ms against 9.96. The reason is the
+// call count. This loop runs at about 2.8 million Sleep(0) calls a second on one thread, so a
+// system call per iteration is not a yield, it is a tax on the hottest loop in the process.
+//
+// So the default is the bare spin again, and FNV_SLEEP0=yield asks for the other behaviour.
+// The semantics are still not Windows', and the gap is still worth something one day -- but a
+// yield that costs eleven frames a second is not the way to close it.
+//
+// The number that came out of counting these is worth more than the fix was: 422 million calls
+// in a two-and-a-half minute run, on the thread that presents. Whatever that loop is waiting
+// for, it waits by burning a core, and that is its own problem to chase.
+static int sleep0_yield = -1;
 void host_wait_sleep(uint32_t ms, unsigned us) {   // Sleep() lives in shims_kernel32.c
     if (!ms) {
         wait_mine()->spin0++;
-        if (sleep0_spin < 0) { const char *e = getenv("FNV_SLEEP0"); sleep0_spin = e && !strcmp(e, "spin"); }
-        if (!sleep0_spin) sched_yield();
+        if (sleep0_yield < 0) { const char *e = getenv("FNV_SLEEP0"); sleep0_yield = e && !strcmp(e, "yield"); }
+        if (sleep0_yield) sched_yield();
         return;
     }
     uint64_t t0 = host_wait_in(WK_SLEEP, ms);
@@ -148,6 +163,15 @@ void host_io_out(uint32_t bytes, uint64_t t0) {
     __atomic_fetch_add(&io_bytes, bytes, __ATOMIC_RELAXED);
     __atomic_fetch_add(&io_calls, 1u, __ATOMIC_RELAXED);
 }
+// What is on the other end of the object a frame spent its time waiting on.
+int host_event_info(uint32_t handle, char *out, size_t cap);
+int host_event_info(uint32_t handle, char *out, size_t cap) {
+    Obj *o = handle_get(handle, H_EVENT);
+    if (!o || !cap) return 0;
+    return snprintf(out, cap, "%#x: created by guest %#x, signalled %u time(s), last from guest %#x",
+                    handle, o->created_by, o->signals, o->last_set_by);
+}
+
 void host_io_totals(uint64_t *ns, uint64_t *bytes, uint32_t *calls);
 void host_io_totals(uint64_t *ns, uint64_t *bytes, uint32_t *calls) {
     if (ns) *ns = __atomic_load_n(&io_ns, __ATOMIC_RELAXED);
@@ -170,11 +194,16 @@ int host_wait_report(char *out, size_t cap) {
         if (w->longest_obj[k] && at < cap)
             at += (size_t)snprintf(out + at, cap - at, " (longest %.1f on %#x)",
                                    w->longest[k] / 1e6, w->longest_obj[k]);
+        if (k == WK_WAIT1) wait_hot_object = w->longest_obj[k];
         w->longest[k] = 0; w->longest_obj[k] = 0;
     }
     { static _Thread_local uint32_t prev_spin0;
       uint32_t n = w->spin0 - prev_spin0; prev_spin0 = w->spin0;
       if (n && at < cap) at += (size_t)snprintf(out + at, cap - at, "%sSleep(0) x%u", at ? ", " : "", n); }
+    if (wait_hot_object && at < cap) {
+        at += (size_t)snprintf(out + at, cap - at, " | event ");
+        at += (size_t)host_event_info(wait_hot_object, out + at, cap - at);
+    }
     return (int)at;
 }
 
@@ -359,8 +388,13 @@ SHIM(CreateEventA) {
     uint32_t ex = find_named(H_EVENT, nm);
     if (ex) { SETERR(183 /* ERROR_ALREADY_EXISTS */); RET(c, ex, 4); return; }
     Obj *o = obj_new(); o->manual = (int)ARG(c, 1); o->signaled = (int)ARG(c, 2);
+    o->created_by = G32(REG(c, R_ESP));
     uint32_t h = handle_new(H_EVENT, o);
     register_named(H_EVENT, nm, h);
+    // One line per event, and the game makes few of them. Without it an object in the frame
+    // report is a bare number with nothing on the other end of it.
+    fprintf(stderr, "[event] %#x created by guest %#x%s%s\n", h, o->created_by,
+            nm && nm[0] ? " name " : "", nm && nm[0] ? nm : "");
     SETERR(0);
     RET(c, h, 4);
 }
@@ -371,7 +405,12 @@ SHIM(OpenEventA) {
 }
 SHIM(SetEvent) {
     Obj *o = handle_get(ARG(c, 0), H_EVENT);
-    if (o) { pthread_mutex_lock(&o->m); o->signaled = 1; pthread_cond_broadcast(&o->cv); pthread_mutex_unlock(&o->m); }
+    if (o) {
+        uint32_t ra = G32(REG(c, R_ESP));
+        pthread_mutex_lock(&o->m);
+        o->signaled = 1; o->signals++; o->last_set_by = ra;
+        pthread_cond_broadcast(&o->cv); pthread_mutex_unlock(&o->m);
+    }
     RET(c, o != NULL, 1);
 }
 SHIM(ResetEvent) {

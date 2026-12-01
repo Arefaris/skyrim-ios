@@ -554,6 +554,7 @@ static struct {
     int same_thread;                     // whether that thread also presented the previous frame
     uint64_t io_ns, io_bytes; uint32_t io_calls;   // read() in this frame, across every thread
 } last_frame;
+static char frame_waits[384];                      // what the presenting thread waited in, this frame
 
 // Faults are the cheapest explanation to rule in or out. The guest owns a 4 GB mapping that is
 // only backed as it is touched, so a cell load that writes into a few hundred megabytes of
@@ -637,16 +638,19 @@ static void perf_report_slow_frame(uint64_t interval) {
                 (double)last_frame.io_bytes / 1024.0);
     // The frame thread was blocked rather than running: this says in what, and what the other
     // threads were inside at the same moment -- the other end of the wait.
-    extern int host_wait_report(char *, size_t) __attribute__((weak));
+    //
+    // The figures come from frame_waits, which Present fills on EVERY frame. They used to be
+    // read here, on the slow frame only, and the report resets its own deltas -- so a slow
+    // frame was handed everything its thread had waited in since the previous slow frame. That
+    // is how a 508 ms frame came to report 3602 ms of waiting over 6700 calls. Now a frame's
+    // line is that frame's.
     extern int host_wait_threads(char *, size_t) __attribute__((weak));
-    if (host_wait_report) {
-        char waits[320] = "", others[512] = "";
-        if (host_wait_report(waits, sizeof waits) > 0)
-            fprintf(stderr, "\n[slow]   this thread waited in: %s%s", waits,
-                    last_frame.same_thread ? "" : "  <- another thread presented the previous frame, so this covers more than this frame");
-        if (host_wait_threads && host_wait_threads(others, sizeof others) > 0)
-            fprintf(stderr, "\n[slow]   right now: %s", others);
-    }
+    if (frame_waits[0])
+        fprintf(stderr, "\n[slow]   this thread waited in: %s%s", frame_waits,
+                last_frame.same_thread ? "" : "  <- another thread presented the previous frame");
+    { char others[512] = "";
+      if (host_wait_threads && host_wait_threads(others, sizeof others) > 0)
+          fprintf(stderr, "\n[slow]   right now: %s", others); }
 #ifdef RT_CALLTRACE
     // Present runs on the guest's own thread, and the ring is per thread: when the frame ended
     // on a different thread than this one starts on, the difference is meaningless rather than
@@ -2731,6 +2735,11 @@ static void d3d_backend_present_impl(D3DState *s) {
           last_frame.compile = stall_ns - stall_prev;             stall_prev = stall_ns;
           last_frame.compile_bg = bg - bg_prev;                   bg_prev = bg;
           last_frame.skipped = pipe_draws_skipped - skipped_prev; skipped_prev = pipe_draws_skipped; }
+        // Same reasoning as the reads below: the wait report hands out deltas since its last
+        // call, so it has to be called every frame or a slow frame inherits the quiet ones.
+        { extern int host_wait_report(char *, size_t) __attribute__((weak));
+          frame_waits[0] = 0;
+          if (host_wait_report) host_wait_report(frame_waits, sizeof frame_waits); }
         // Reads are counted in any thread, so this has to be sampled every frame rather than
         // only when one turns out to be slow: otherwise a slow frame is handed every read since
         // the last slow frame and the attribution is worthless.

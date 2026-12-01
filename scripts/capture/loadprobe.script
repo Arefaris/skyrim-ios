@@ -1,0 +1,243 @@
+# loadprobe -- the save load, the cell load, and two first sights. Nothing else.
+# The short run. Everything here is already in every scenario's preamble except the two
+# spawns at the end, which are there so the log holds at least one first-sight frame
+# beside the two loading frames.
+#
+# Load the save. Without these two presses the game sits in its menu and
+#
+# nothing below means anything.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+#
+# Same ground, same sky, same hour, same rules, in all three scenarios.
+#   console: coc riverwood
+2800 key 41 down   # open console
+2802 key 41 up
+2834 key 46 down   # c
+2836 key 46 up
+2838 key 24 down   # o
+2840 key 24 up
+2842 key 46 down   # c
+2844 key 46 up
+2846 key 57 down   #  
+2848 key 57 up
+2850 key 19 down   # r
+2852 key 19 up
+2854 key 23 down   # i
+2856 key 23 up
+2858 key 47 down   # v
+2860 key 47 up
+2862 key 18 down   # e
+2864 key 18 up
+2866 key 19 down   # r
+2868 key 19 up
+2870 key 17 down   # w
+2872 key 17 up
+2874 key 24 down   # o
+2876 key 24 up
+2878 key 24 down   # o
+2880 key 24 up
+2882 key 32 down   # d
+2884 key 32 up
+2886 key 28 down   # run
+2888 key 28 up
+2910 key 41 down   # close console
+2912 key 41 up
+#   console: tgm
+3614 key 41 down   # open console
+3616 key 41 up
+3648 key 20 down   # t
+3650 key 20 up
+3652 key 34 down   # g
+3654 key 34 up
+3656 key 50 down   # m
+3658 key 50 up
+3660 key 28 down   # run
+3662 key 28 up
+3684 key 41 down   # close console
+3686 key 41 up
+#   console: fw 81a
+3728 key 41 down   # open console
+3730 key 41 up
+3762 key 33 down   # f
+3764 key 33 up
+3766 key 17 down   # w
+3768 key 17 up
+3770 key 57 down   #  
+3772 key 57 up
+3774 key 9 down   # 8
+3776 key 9 up
+3778 key 2 down   # 1
+3780 key 2 up
+3782 key 30 down   # a
+3784 key 30 up
+3786 key 28 down   # run
+3788 key 28 up
+3810 key 41 down   # close console
+3812 key 41 up
+#   console: set timescale to 0
+3854 key 41 down   # open console
+3856 key 41 up
+3888 key 31 down   # s
+3890 key 31 up
+3892 key 18 down   # e
+3894 key 18 up
+3896 key 20 down   # t
+3898 key 20 up
+3900 key 57 down   #  
+3902 key 57 up
+3904 key 20 down   # t
+3906 key 20 up
+3908 key 23 down   # i
+3910 key 23 up
+3912 key 50 down   # m
+3914 key 50 up
+3916 key 18 down   # e
+3918 key 18 up
+3920 key 31 down   # s
+3922 key 31 up
+3924 key 46 down   # c
+3926 key 46 up
+3928 key 30 down   # a
+3930 key 30 up
+3932 key 38 down   # l
+3934 key 38 up
+3936 key 18 down   # e
+3938 key 18 up
+3940 key 57 down   #  
+3942 key 57 up
+3944 key 20 down   # t
+3946 key 20 up
+3948 key 24 down   # o
+3950 key 24 up
+3952 key 57 down   #  
+3954 key 57 up
+3956 key 11 down   # 0
+3958 key 11 up
+3960 key 28 down   # run
+3962 key 28 up
+3984 key 41 down   # close console
+3986 key 41 up
+#
+# Two kinds only, each with its own gap, so one first attack is isolated.
+#
+# EncBandit04Melee1HKhajiitM -- closes to melee; no magic at all
+#   console: player.placeatme c3ca6 1
+4028 key 41 down   # open console
+4030 key 41 up
+4062 key 25 down   # p
+4064 key 25 up
+4066 key 38 down   # l
+4068 key 38 up
+4070 key 30 down   # a
+4072 key 30 up
+4074 key 21 down   # y
+4076 key 21 up
+4078 key 18 down   # e
+4080 key 18 up
+4082 key 19 down   # r
+4084 key 19 up
+4086 key 52 down   # .
+4088 key 52 up
+4090 key 25 down   # p
+4092 key 25 up
+4094 key 38 down   # l
+4096 key 38 up
+4098 key 30 down   # a
+4100 key 30 up
+4102 key 46 down   # c
+4104 key 46 up
+4106 key 18 down   # e
+4108 key 18 up
+4110 key 30 down   # a
+4112 key 30 up
+4114 key 20 down   # t
+4116 key 20 up
+4118 key 50 down   # m
+4120 key 50 up
+4122 key 18 down   # e
+4124 key 18 up
+4126 key 57 down   #  
+4128 key 57 up
+4130 key 46 down   # c
+4132 key 46 up
+4134 key 4 down   # 3
+4136 key 4 up
+4138 key 46 down   # c
+4140 key 46 up
+4142 key 30 down   # a
+4144 key 30 up
+4146 key 7 down   # 6
+4148 key 7 up
+4150 key 57 down   #  
+4152 key 57 up
+4154 key 2 down   # 1
+4156 key 2 up
+4158 key 28 down   # run
+4160 key 28 up
+4182 key 41 down   # close console
+4184 key 41 up
+#
+# EncWarlockFire07HighElfM -- firebolt, fireball, incinerate
+#   console: player.placeatme 1091b3 1
+4606 key 41 down   # open console
+4608 key 41 up
+4640 key 25 down   # p
+4642 key 25 up
+4644 key 38 down   # l
+4646 key 38 up
+4648 key 30 down   # a
+4650 key 30 up
+4652 key 21 down   # y
+4654 key 21 up
+4656 key 18 down   # e
+4658 key 18 up
+4660 key 19 down   # r
+4662 key 19 up
+4664 key 52 down   # .
+4666 key 52 up
+4668 key 25 down   # p
+4670 key 25 up
+4672 key 38 down   # l
+4674 key 38 up
+4676 key 30 down   # a
+4678 key 30 up
+4680 key 46 down   # c
+4682 key 46 up
+4684 key 18 down   # e
+4686 key 18 up
+4688 key 30 down   # a
+4690 key 30 up
+4692 key 20 down   # t
+4694 key 20 up
+4696 key 50 down   # m
+4698 key 50 up
+4700 key 18 down   # e
+4702 key 18 up
+4704 key 57 down   #  
+4706 key 57 up
+4708 key 2 down   # 1
+4710 key 2 up
+4712 key 11 down   # 0
+4714 key 11 up
+4716 key 10 down   # 9
+4718 key 10 up
+4720 key 2 down   # 1
+4722 key 2 up
+4724 key 48 down   # b
+4726 key 48 up
+4728 key 4 down   # 3
+4730 key 4 up
+4732 key 57 down   #  
+4734 key 57 up
+4736 key 2 down   # 1
+4738 key 2 up
+4740 key 28 down   # run
+4742 key 28 up
+4764 key 41 down   # close console
+4766 key 41 up
+5188 look 0 0
+5308 quit
