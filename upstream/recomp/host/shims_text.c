@@ -184,7 +184,14 @@ SHIM(GetTimeZoneInformation) { memset(MEM + ARG(c, 0), 0, 172); RET(c, 0, 1); }
 SHIM(GetSystemInfo) {
     uint32_t p = ARG(c, 0); memset(MEM + p, 0, 36);
     P32(p + 4, 4096); P32(p + 8, 0x10000); P32(p + 12, 0x7FFEFFFF); P32(p + 16, 0xFF);
-    P32(p + 20, 8);            // processors visible to the game (it sizes its job threads from this)
+    // Processors visible to the game, which is what it sizes its job threads from. Eight was
+    // chosen when nothing measured it. It is not obviously right: this is a 2+4 machine and the
+    // device is 2+4 as well, so eight job threads contend for two fast cores -- and the profile
+    // is 95% threads waiting, with tens of thousands of Sleep(0) spins a frame, while one thread
+    // does the work everyone is waiting for. FNV_CPU_COUNT overrides it for a measured run.
+    uint32_t cpus = 8;
+    { const char *e = getenv("FNV_CPU_COUNT"); if (e) { long v = atol(e); if (v >= 1 && v <= 64) cpus = (uint32_t)v; } }
+    P32(p + 20, cpus);
     P32(p + 24, 586); P32(p + 28, 0x10000); MEM[p + 32] = 6;
     RET(c, 0, 1);
 }
