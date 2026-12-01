@@ -146,10 +146,29 @@ static int bc_ok = 1;   // MTLDevice.supportsBCTextureCompression, resolved at d
 static id<MTLBinaryArchive> bin_archive;
 static NSURL *bin_url;
 static int bin_pending;                       // pipelines added since the last write
+// The archive has a lock of its own, and this is the whole reason for it. Adding a pipeline and
+// serialising the archive used to happen under pipe_lock, and pipe_lock is what the frame's
+// thread takes when a draw meets a pipeline the session has never built -- shader_var_find twice
+// and pipe_post once, in setup_draw. So the two ends met exactly at first sight: a new effect
+// asks for a pipeline, and the frame's thread stops on the lock for as long as the archiver
+// takes. Nothing reported it, because the serialising runs inside MTLCompilerService -- another
+// process -- so the frame burned no CPU here, waited in no shim, read no file and compiled
+// nothing on its own thread. That is the hitch the device logs have been showing all along.
+static pthread_mutex_t bin_lock = PTHREAD_MUTEX_INITIALIZER;
+static int bin_batch;                         // FNV_PIPELINE_CACHE_BATCH: write every n, 0 = never in play
 
 static void pipeline_cache_open(void) {
     const char *root = getenv("SKYRIM_ROOT");
     if (!root) return;
+    const char *mode = getenv("FNV_PIPELINE_CACHE");
+    if (mode && !strcmp(mode, "off")) {
+        fprintf(stderr, "[metal] pipeline cache off (FNV_PIPELINE_CACHE=off)\n");
+        return;
+    }
+    // Writing every 25 pipelines was the old behaviour and it is what froze the frame. 0 means
+    // the archive is only written when the game is leaving the screen; a number restores the
+    // old batching so the two can be compared inside one installation.
+    { const char *b = getenv("FNV_PIPELINE_CACHE_BATCH"); if (b) bin_batch = atoi(b); }
     NSString *dir = [NSString stringWithUTF8String:root];
     dir = [dir stringByAppendingPathComponent:@"UserDocuments"];
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -168,11 +187,31 @@ static void pipeline_cache_open(void) {
             bin_archive ? bin_url.path.UTF8String : (e.localizedDescription.UTF8String ?: "?"));
 }
 
-// Writing is not reliable, and this is as far as it has been chased. In a session the first
-// three serialisations succeed and every one after that fails -- on macOS with "cannot create
-// temporary file", on iOS with "expecting 'fragment' stage in pipeline no. N" -- both from
-// inside the GPU archiver as it writes its own temporary metallib. Each failure loses the 25
-// pipelines that batch was for, so they are compiled again next launch.
+// IT IS ALSO THE IN-PLAY HITCH, and that is now measured rather than suspected.
+// serializeToURL rewrites the whole archive, so it costs what the archive holds. Measured
+// against a real MTLBinaryArchive on an M-series Mac, which is faster than the iPad: 52 ms at
+// 25 pipelines, 119 ms at 100, 330 ms at 360, 491 ms at 500, growing in a straight line -- and
+// addRenderPipelineFunctions is another 1.6-3 ms per pipeline on top. The device reaches 360
+// pipelines in a two-minute run and its archive file, carried over from earlier sessions, is
+// 5.4 MB.
+//
+// Against the frame reports from the iPad: every in-play hitch in every effect and combat run
+// sits in the same frame as one of these writes. In effectprobe, 13 hitches totalling 4582 ms
+// are paired with a write and the only three left over are the boot frame, the save load and
+// the cell load. Across the earlier runs the number of write attempts matches the number of
+// hitches to within one (12/13, 12/12, 28/27, 23/22) -- including the pair of runs that was
+// read as proving the hitch is the asset load, where compiling got thirteen times cheaper and
+// the hitches did not move. They did not move because the write count did not move: a write
+// happens per 25 new pipelines whatever the shader cache holds.
+//
+// So the archive is not written during play any more. It is written when the game leaves the
+// screen, and FNV_PIPELINE_CACHE_BATCH restores the old behaviour for a comparison.
+//
+// Writing is not reliable either, and this is as far as that has been chased. In a session the
+// first three serialisations succeed and every one after that fails -- on macOS with "cannot
+// create temporary file", on iOS with "expecting 'fragment' stage in pipeline no. N" -- both
+// from inside the GPU archiver as it writes its own temporary metallib. A failed attempt costs
+// the frame the same as a successful one and loses the pipelines the batch was for.
 //
 // Tested and rejected: that the descriptor handed to addRenderPipelineFunctions still points
 // at this archive (pd.binaryArchives is set before the pipeline is created and never cleared),
@@ -188,20 +227,29 @@ static void pipeline_cache_open(void) {
 // cache is what makes that fast on the second launch, and it is per installation, which is why
 // reinstalling the IPA brings the hitches back. The archive is worth keeping and worth fixing, but
 // it was never going to be the fix.
-static void pipeline_cache_write(void);                  // caller holds pipe_lock
+static void pipeline_cache_write(void);                  // caller holds bin_lock
 static void pipeline_cache_write(void) {
     if (!bin_archive || !bin_url || !bin_pending) return;
     NSError *e = nil;
-    if ([bin_archive serializeToURL:bin_url error:&e])
-        fprintf(stderr, "[metal] pipeline cache written (+%d)\n", bin_pending);
+    // Timed, and the time is printed whether it worked or not. This is the number that was
+    // missing: nothing in the frame report could see it, because the work happens in another
+    // process and the frame was only ever waiting for a mutex.
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    BOOL ok = [bin_archive serializeToURL:bin_url error:&e];
+    double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6;
+    if (ok)
+        fprintf(stderr, "[metal] pipeline cache written (+%d) in %.1f ms\n", bin_pending, ms);
     else
-        fprintf(stderr, "[metal] pipeline cache write failed: %s\n", e.localizedDescription.UTF8String);
+        fprintf(stderr, "[metal] pipeline cache write failed after %.1f ms: %s\n", ms,
+                e.localizedDescription.UTF8String);
     bin_pending = 0;
 }
+// Called when the app leaves the screen: sceneWillResignActive on iOS, applicationWillResignActive
+// on the Mac. A pause there is invisible, which is the only moment this is worth paying for.
 void d3d_save_pipeline_cache(void) {
-    pthread_mutex_lock(&pipe_lock);
+    pthread_mutex_lock(&bin_lock);
     pipeline_cache_write();
-    pthread_mutex_unlock(&pipe_lock);
+    pthread_mutex_unlock(&bin_lock);
 }
 static Fmt fmt_map(uint32_t f) {
     Fmt r = {MTLPixelFormatInvalid, MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue, MTLTextureSwizzleAlpha), 0, 0};
@@ -1271,9 +1319,9 @@ static void pipe_publish(PipeEnt *pe, id<MTLRenderPipelineState> pso) {
 }
 static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd, int frame_thread) __attribute__((ns_returns_not_retained));
 static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd, int frame_thread) {
-    pthread_mutex_lock(&pipe_lock);
+    pthread_mutex_lock(&bin_lock);
     if (bin_archive) pd.binaryArchives = @[bin_archive];      // a hit skips the back-end compile
-    pthread_mutex_unlock(&pipe_lock);
+    pthread_mutex_unlock(&bin_lock);
     NSError *e = nil;
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     id<MTLRenderPipelineState> pso = [dev newRenderPipelineStateWithDescriptor:pd error:&e];
@@ -1283,12 +1331,14 @@ static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd, in
         fprintf(stderr, "[metal] pipeline build %.1f ms on %s\n", (double)dt / 1e6,
                 frame_thread ? "THE FRAME'S THREAD" : "a pipeline thread");
     if (!pso) { fprintf(stderr, "[metal] pipeline failed: %s\n", e.localizedDescription.UTF8String); return nil; }
-    pthread_mutex_lock(&pipe_lock);
+    pthread_mutex_lock(&bin_lock);
     if (bin_archive && [bin_archive addRenderPipelineFunctionsWithDescriptor:pd error:NULL]) {
-        // Writing costs milliseconds, so batch it rather than serialising on every miss.
-        if (++bin_pending >= 25) pipeline_cache_write();
+        // The write is deferred to d3d_save_pipeline_cache. bin_batch restores the old
+        // every-n-pipelines behaviour, for the before and after.
+        bin_pending++;
+        if (bin_batch && bin_pending >= bin_batch) pipeline_cache_write();
     }
-    pthread_mutex_unlock(&pipe_lock);
+    pthread_mutex_unlock(&bin_lock);
     return pso;
 }
 
@@ -2694,6 +2744,10 @@ void d3d_backend_init(D3DState *s) {
     fprintf(stderr, "[metal] pipelines built %s, deadline %llu frames\n",
             pipe_sync_mode ? "on the frame's thread (FNV_PIPELINE_SYNC)" : "on background threads",
             (unsigned long long)pipe_deadline_frames);
+    if (bin_archive)
+        fprintf(stderr, "[metal] pipeline cache written %s\n",
+                bin_batch ? "every pipeline batch (FNV_PIPELINE_CACHE_BATCH)"
+                          : "when the game leaves the screen");
 
     pipe_tab = calloc(PIPE_TAB, sizeof *pipe_tab); pipe_keep = [NSMutableArray array];
     samp_keep = [NSMutableArray array]; dss_keep = [NSMutableArray array];

@@ -32,6 +32,9 @@ void host_import_tick(void){}
 int host_import_frame_report(char *out,size_t cap){if(cap)out[0]=0;return 0;}
 int host_wait_report(char *out,size_t cap){(void)out;(void)cap;return 0;}
 int host_wait_threads(char *out,size_t cap){(void)out;(void)cap;return 0;}
+// host_io_totals is the fifth blocking kind, counted in shims_sync.c, which this fixture does
+// not link either. Same story as the four above: added to the present path, noticed here.
+void host_io_totals(uint64_t *ns,uint64_t *bytes,uint32_t *calls){if(ns)*ns=0;if(bytes)*bytes=0;if(calls)*calls=0;}
 
 static void check(const char *name,int ok){printf("%s: %s\n",ok?"PASS":"FAIL",name);failures+=!ok;}
 static uint32_t invoke(ShimFn fn,const uint32_t *args,unsigned n){

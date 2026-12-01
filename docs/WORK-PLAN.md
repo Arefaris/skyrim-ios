@@ -186,6 +186,15 @@ And zlib is about a fifth of the loading CPU, so replacing it **shrinks the load
 most a fifth — it does not remove it**. The rest is spread over dozens of functions at 1-5% each
 and has no single fix. Worth doing; worth not expecting a cure from.
 
+**Corrected 1 December 2026 -- it was neither the asset nor the shader.** The in-play hitch is
+our own Metal binary archive being serialised: every 25 new pipelines, on a pipeline thread,
+holding the lock the frame's thread takes when a draw meets a pipeline the session has never
+built. One hitch per write attempt, in every run on the device, and the write count is what did
+not change between the two combat2 runs that this item reads as proof of the asset load. See
+PERFORMANCE-INVESTIGATION.md, "The in-play hitch is our own pipeline cache being written". The
+archive now has its own lock and is written only when the game leaves the screen; what is below
+still stands for the save and cell loads.
+
 **The thing that would actually remove the in-play hitch** is the one pass 2 demonstrates
 twenty-one times over: touch the asset once before the player can see it. The hitch is not
 recurring and not avoidable work — it is work landing at the worst moment. Paying it during the

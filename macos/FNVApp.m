@@ -22,6 +22,8 @@ extern unsigned fnv_output_width(void);
 extern unsigned fnv_output_height(void);
 extern void fnv_display_set_refresh(int hz);
 extern void fnv_graphics_configure(int upscaler, int aa);
+// d3d9_metal.m: the Metal pipeline archive, written only when the app leaves the screen.
+extern void d3d_save_pipeline_cache(void);
 
 static CAMetalLayer *screenLayer;
 static CGSize lockedDrawableSize;
@@ -1576,6 +1578,7 @@ static NSString *exeHash(NSURL *url) {
 #ifndef FNV_PROBE
     fnv_media_active(0);
 #endif
+    d3d_save_pipeline_cache();   // d3d9_metal.m: never during play, it costs hundreds of ms
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)notification {

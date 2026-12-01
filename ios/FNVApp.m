@@ -14,6 +14,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// upstream/recomp/host/d3d9_metal.m: serialising the Metal pipeline archive costs hundreds of
+// milliseconds and it used to happen during play -- every 25 pipelines, holding the lock the
+// frame's thread takes when a new effect asks for a pipeline, which is what the player felt as
+// the hitch on a new spell. It is written when the game is off the screen instead.
+void d3d_save_pipeline_cache(void);
+
 @interface MetalView : UIView
 @end
 // Documents/fnv.env: one KEY=VALUE per line, applied before the game starts.
@@ -349,6 +355,10 @@ static uint16_t fnv_key_button(long code) {
     for (unsigned i=0; i<sizeof keys/sizeof keys[0]; ++i) input_key(keys[i],0);
 #endif
     setActive(NO); }
+// Off the screen, so a second spent writing the pipeline archive costs the player nothing.
+// Resign-active would be too early: it also fires for a notification banner or a swipe at
+// Control Centre, and those are moments the game is still visible in.
+- (void)sceneDidEnterBackground:(UIScene *)scene { (void)scene; d3d_save_pipeline_cache(); }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
 #ifndef FNV_PROBE
     fnv_media_active(1);

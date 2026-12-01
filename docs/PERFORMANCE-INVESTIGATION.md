@@ -698,3 +698,110 @@ and 77 MiB of heap growth -- the save load, doing real serial work, with no shad
 
 So on the device the change removes the compile-on-the-frame's-thread hitch completely, and what
 it leaves behind is the loading, which it was never meant to touch.
+
+## The in-play hitch is our own pipeline cache being written (1 December 2026)
+
+The user's complaint stayed the same through all of the above: casting a spell the process has
+not produced before drops the frame. The asset load was the standing answer and it is wrong.
+**It is `serializeToURL` on the Metal binary archive, under `pipe_lock`, on a pipeline thread.**
+
+### The pairing
+
+Every `[slow]` frame of every device run was matched against the lines printed just before it.
+In the effect probe and the three combat scenarios, the only hitches that are *not* in the same
+frame as a pipeline-cache write are the boot frame, the save load (f1476/1477) and the
+`coc riverwood` cell load (f2948):
+
+| run | hitches in a frame with a cache write | everything else |
+|---|---|---|
+| effectprobe (eff1) | 13, together 4582 ms | 3, together 831 ms |
+| effectprobe, FNV_CPU_COUNT=4 | 13, together 4604 ms | 3, 837 ms |
+| combat1 | 18, together 5765 ms | 4, 955 ms |
+| combat2 | 10, together 3536 ms | 3, 820 ms |
+| combat3 | 24, together 8088 ms | 3, 825 ms |
+
+The counts are the part that convinces. Write attempts against hitches, per run: 12/13, 12/12,
+13/12, 23/22, 28/27. A write happens once per 25 new pipelines, and there is one hitch per write.
+
+**That also explains the experiment that produced the asset-load conclusion.** combat2 run twice
+gave "compiling thirteen times cheaper, hitches unmoved" -- because the write count did not
+move either: 12 attempts in run A and 12 in run B. A write is triggered by new *pipelines*, not
+by the state of Metal's shader cache, so warming the cache could never have changed it.
+
+### What a write costs, measured
+
+A standalone fixture against a real `MTLBinaryArchive` on this Mac -- faster than the iPad --
+adds 25 pipelines at a time and times the serialisation:
+
+| pipelines in the archive | add (25) | serializeToURL | file |
+|---|---|---|---|
+| 25 | 174 ms | **52 ms** | 119 KiB |
+| 100 | 85 ms | **119 ms** | 409 KiB |
+| 250 | 41 ms | **226 ms** | 756 KiB |
+| 360 | ~43 ms | **~330 ms** | ~990 KiB |
+| 500 | 49 ms | **491 ms** | 1298 KiB |
+
+It rewrites the whole archive, so the cost grows with what the archive holds -- straight line,
+about a millisecond per pipeline. eff1 reaches 360 pipelines by frame 7677 and its two hitches
+there are 364 and 369 ms. The archive is also *loaded from disk at startup*, so it carries every
+pipeline from every earlier session: the file on the device is 5.4 MB, and the longer an
+installation is played the longer the hitch. Which is exactly the shape of the original report --
+the first fire spell hitches every time.
+
+### Why nothing in the frame report could see it
+
+`serializeToURL` does its work in **MTLCompilerService**, another process. So the hitching frame
+burned no CPU of its own, waited in no shim, read no file, compiled nothing on its thread and
+grew no heap -- the one combination the report had no name for:
+
+```
+[slow] frame 4969 285 ms = present 0.1 compile 0.2 (elsewhere 4.5, skipped 26 draws)
+       + guest 284.5 (this thread ran 25.9, every thread together 98.9)
+       this thread waited in: WaitForSingleObject 4.2 ms over 5 call(s)
+```
+
+The other end is the lock. `setup_draw` takes `pipe_lock` three times when a draw meets a
+pipeline the session has never built -- `shader_var_find` for each stage and `pipe_post` -- and
+the archive was being added to and serialised under that same lock. A new effect asks for a new
+pipeline at the same moment the archiver is writing, so the two met by construction. It looked
+like first sight because it *is* triggered by first sight; it was never the asset load. A real
+load hitch looks nothing like it: combat2's frame 1476 ran 498.8 ms of CPU across its threads
+out of 502 ms of wall time, with 59,508 page faults.
+
+### What was changed
+
+- **The archive has its own mutex.** Adding and serialising no longer touch `pipe_lock`, so
+  neither can stop a draw even if it happens during play.
+- **It is not written during play at all.** `d3d_save_pipeline_cache` is called from
+  `sceneDidEnterBackground` on iOS and `applicationWillResignActive` on the Mac. It existed and
+  had never been called from anywhere.
+- **`FNV_PIPELINE_CACHE_BATCH=25` restores the old behaviour** inside the same binary, and
+  `FNV_PIPELINE_CACHE=off` drops the archive entirely, so the before and after need one install.
+- **The write is timed and says so**: `pipeline cache written (+n) in N ms`, and a failure
+  reports what the failed attempt cost. Half of them fail on iOS with
+  `expecting 'fragment' stage in pipeline no. N`, and a failed attempt costs the frame the same.
+
+`tests/async_pipeline_test.py` (19 checks) and `tests/movie_draw_test.py` pass. The latter had
+not linked since `b9ab11b` -- `host_io_totals` in the present path, same story as the four stubs
+above it -- and has one more stub now. `tests/texture_residency_test.py` does not link for its
+own unrelated reason (`host_path`, from `d3dx9.c`), before this change as after it.
+
+### What to look for on the device
+
+A fresh install, then play until magic, an explosion and a shout have each been seen once:
+
+- `[metal] pipeline cache written ... in N ms` should appear only after backgrounding the app,
+  never between two gameplay frames.
+- the in-play `[slow]` frames should be gone, leaving the save load and the cell load. Expected
+  from eff1: 16 hitches and 5413 ms become 3 and about 830 ms.
+- the comparison in one install: `FNV_PIPELINE_CACHE_BATCH=25` is the old behaviour,
+  no variable is the new one, `FNV_PIPELINE_CACHE=off` is neither.
+
+### What this does not touch
+
+The frame rate *while* an effect is on screen. From eff1's windows, the same scene quiet and
+then casting: 17.2 ms (58 fps) against 23.8-25.4 ms (39-42 fps), main-thread CPU 16.8 -> 22.5 ms
+and GPU 15.6 -> 20.5 ms, with **the draw count unchanged** (1674-1739 either way) and present,
+drawable and upload flat. So it is not draw submission and not our renderer: it is the game's
+own per-frame work plus the fill of a screenful of blended particles, in both halves at once.
+That is a separate question from the hitch and nothing here addresses it.
