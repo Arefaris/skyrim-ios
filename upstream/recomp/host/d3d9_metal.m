@@ -913,6 +913,7 @@ static id<MTLFunction> shader_compile(HShader *h, const uint32_t *tok, uint32_t 
 // The draw diagnostics are read once. They sit in setup_draw, which runs for every draw of
 // every frame, and getenv walks the environment each call -- cheap on its own, ruinous there.
 static int diag_draw, diag_palette, diag_decl, diag_find;
+static int diag_rt;
 static float find_x, find_y;
 static void diag_init_once(void) {
     static int done;
@@ -922,6 +923,7 @@ static void diag_init_once(void) {
     diag_palette = getenv("FNV_DUMP_PALETTE") != NULL;
     const char *d = getenv("FNV_DECL_DIAG");
     diag_decl = d ? atoi(d) : 0;
+    diag_rt = getenv("FNV_RT_DIAG") != NULL;
     const char *f = getenv("FNV_FIND_DRAW");
     diag_find = f && sscanf(f, "%f,%f", &find_x, &find_y) == 2;
 }
@@ -1053,7 +1055,33 @@ static MTLStencilOperation stencilop(uint32_t o) {
 }
 
 // ---- render passes ----------------------------------------------------------------------------------
-static void end_pass(void) { if (enc) { [enc endEncoding]; enc = nil; } }
+
+// FNV_RT_DIAG=1: what gets rendered INTO A TEXTURE rather than to the screen, and how much.
+//
+// The player's own face is the one thing Skyrim composites at run time -- it renders tint layers
+// into a texture and the head samples the result -- while an NPC's face is a DDS out of the BSA.
+// A black player face with correct NPC faces therefore points at exactly these passes, and the
+// first question is the cheapest: does the pass happen, and does anything get drawn in it?
+//
+// A surface that belongs to a texture (S_CONT) is one that will be sampled later; the back buffer
+// has no container, so it filters itself out. One line per distinct target shape, at most 32, so
+// shadow maps and water reflections cannot drown the one that matters. The two outcomes that
+// settle the question: a pass that clears to black and draws nothing is the bug itself, and a pass
+// full of draws moves the hunt to whatever samples the result afterwards.
+static uint32_t rt_sig[32]; static int rt_sigs;
+static D3DState *rt_state; static uint64_t rt_draws0;
+static uint32_t rt_w, rt_h, rt_fmt, rt_lv, rt_clear, rt_color; static int rt_live;
+
+static void rt_diag_end(void) {
+    if (!rt_live) return;
+    rt_live = 0;
+    unsigned long long n = rt_state ? rt_state->draws - rt_draws0 : 0;
+    fprintf(stderr, "[rt] into a texture: %ux%u fmt=%u level=%u, cleared=%u colour=%#08x, %llu draw(s)%s\n",
+            rt_w, rt_h, rt_fmt, rt_lv, rt_clear, rt_color, n,
+            n ? "" : "  <- nothing was drawn into it");
+}
+
+static void end_pass(void) { if (enc) { [enc endEncoding]; enc = nil; } rt_diag_end(); }
 
 static void ensure_cmd(void) { if (!cmd) cmd = [queue commandBuffer]; }
 
@@ -1086,6 +1114,19 @@ static void begin_pass(D3DState *s, uint32_t clear_flags, uint32_t color, float 
     enc = [cmd renderCommandEncoderWithDescriptor:rp];
     ec_reset();
     memcpy(enc_rt, s->rt, sizeof enc_rt); enc_ds = s->ds;
+    if (diag_rt && s->rt[0] && OBJ_KIND(s->rt[0]) == K_SURF && G32(OBJ_F(s->rt[0], S_CONT))) {
+        uint32_t w = G32(OBJ_F(s->rt[0], S_W)), h = G32(OBJ_F(s->rt[0], S_H)), fmt = G32(OBJ_F(s->rt[0], S_FMT));
+        uint32_t lv = G32(OBJ_F(s->rt[0], S_LEVEL)) & 0xFFFF;
+        uint32_t sig = w * 31u + h * 131u + fmt * 7919u + lv;
+        int seen = 0;
+        for (int i = 0; i < rt_sigs; i++) if (rt_sig[i] == sig) { seen = 1; break; }
+        if (!seen && rt_sigs < 32) {
+            rt_sig[rt_sigs++] = sig;
+            rt_w = w; rt_h = h; rt_fmt = fmt; rt_lv = lv;
+            rt_clear = (clear_flags & 1) ? 1 : 0; rt_color = color;
+            rt_state = s; rt_draws0 = s->draws; rt_live = 1;
+        }
+    }
 }
 static void ensure_pass(D3DState *s) {
     if (enc && !memcmp(enc_rt, s->rt, sizeof enc_rt) && enc_ds == s->ds) return;

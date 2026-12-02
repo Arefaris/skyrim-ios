@@ -676,6 +676,16 @@ So NPCs black too points at the shared end -- the skin shader itself, or the ver
 mesh carries, which is the one place in the game that depends on per-vertex colour and exactly the
 element the interface-colour bug turned on. Only the player black points at the runtime composite.
 
+**Answered on the device, 2 December: NPC faces are correct and only the player's is black.** So it
+is the runtime composite, which is our render targets, our shaders and our state -- and the first
+question about it is whether that pass happens at all. `FNV_RT_DIAG=1` was added for it: every pass
+whose colour target is a surface that belongs to a texture -- that is, something that will be
+sampled afterwards, which the back buffer is not -- prints its size, format, level, whether it was
+cleared and to what, and how many draws it contained. One line per distinct target shape, at most
+32, so shadow maps and water reflections cannot drown it. The two answers that end the question: a
+pass that clears to black and draws nothing is the bug itself, and a pass full of draws moves the
+hunt to whatever samples the result.
+
 The device is armed for the next run with `FNV_DECL_DIAG=2` and `FNV_DRAW_DIAG=1`: the first lists
 every vertex attribute binding once -- which register carries COLOR, under which usage, declared as
 D3DCOLOR (read BGRA) or UBYTE4N (read in memory order) -- and the second lists each distinct
