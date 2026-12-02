@@ -346,8 +346,13 @@ INI is a next-launch setting and the screen says so, including what the running 
   `bTreesReceiveShadows=0` are the shipped default file's own values, and `bTreesReceiveShadows` is in none of the
   four preset files (the "low: 0" above is the default's, not Low's). Going by the table, what someone chose
   is `iTexMipMapSkip=1` and `iMaxAnisotropy=4`. The file is still Custom, and not near any preset: the default
-  file lacks 15 of the 40 settings a preset states, so it is 24 to 39 settings from each of the four. (The
-  iPad's file was not read; this is the table's five rows laid over the shipped default.)
+  file lacks 15 of the 40 settings a preset states, so it is 24 to 39 settings from each of the four. **The
+  iPad's own file has since been read** -- pulled off the device with `afcclient` rather than reconstructed --
+  and it agrees: its nearest preset is Medium and it is 27 of Medium's 43 keys away from it (15 hold another
+  value, 12 are absent from the file altogether), so the screen will say Custom and name no nearest preset.
+  The five rows of the table are as the table has them: `iTexMipMapSkip=1`, `iMaxAnisotropy=4`,
+  `iBlurDeferredShadowMask=5`, `fShadowDistance=2500`, `bTreesReceiveShadows=0`, with `iSize W/H` at
+  1416x984 -- the 60 % render scale.
 * **The macOS launcher's presets are not these presets.** Its table is hand-tuned and benchmarked and
   differs from the shipped files (its Low: anisotropy 0, shadow distance 1500; `low.ini`: 1 and 2000). The screen follows
   the shipped files. Whether the Mac should too is open.
@@ -357,8 +362,11 @@ INI is a next-launch setting and the screen says so, including what the running 
   app's own setting.
 * **A file with Primary/Secondary shadow resolution but no `iShadowMapResolution` crashed the Mac**
   (SESSION-REPORT-2026-11-19, section 8), and the shipped default is exactly that file. Every preset and every
-  shadow-resolution change now writes all three keys. The launch code does not add the key to a fresh seed;
-  whether the iPad's own file has it is the first thing to look at in the device check.
+  shadow-resolution change now writes all three keys. The launch code does not add the key to a fresh seed.
+  The iPad's own file does have all three (`iShadowMapResolution`, Primary and Secondary, each 1024), so this
+  device is not in the crashing state; a fresh install seeded from the shipped default still would be, and
+  that is the case to watch rather than this one. That file also ends in a newline, so the Mac's missing-newline
+  bug below has not touched it.
 
 **Still open in this item.** Seeing it on the iPad (the checklist is in `TOUCH-SETTINGS.md`), above all whether the
 game writes its own graphics values back over a change made while it runs, which would make the screen look
