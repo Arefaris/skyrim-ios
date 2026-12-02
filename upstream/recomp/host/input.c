@@ -201,7 +201,11 @@ static int64_t shift;
 static volatile int dump_req;
 int input_take_dump_request(void) { int r = dump_req; dump_req = 0; return r; }               // added to step frames once a waitdraws has been satisfied
 static uint64_t last_draws, stable_run, steady_draws, steady_run;
-void input_frame_draws(uint64_t draws_this_frame) { last_draws = draws_this_frame; }
+static int draws_fed;      // a frame has been presented, so last_draws means something (the overlay's thread reads both)
+void input_frame_draws(uint64_t draws_this_frame) {
+    __atomic_store_n(&last_draws, draws_this_frame, __ATOMIC_RELAXED);
+    __atomic_store_n(&draws_fed, 1, __ATOMIC_RELAXED);
+}
 static void load_script(void) {
     static int loaded;
     if (loaded) return;
@@ -274,7 +278,8 @@ int fnv_menu_open(void) { int d = fnv_menu_depth(); return d > 0; }
 // count dip to zero for a moment between the intro videos ending and the menu being built,
 // which would otherwise flash the gameplay layout before the player has even loaded a game.
 // fnv_world_loaded() below therefore does not return the flag but world_state.h's reading of
-// it together with the menu count, and logs what it saw in the [overlay] style.
+// it together with the frame's draw count and the menu count, and logs what it saw in the
+// [overlay] style.
 #define FNV_WORLD_FLAG_DEFAULT 0x012de6b4u
 
 // Bit 0 is set while the journal is up. The rest of the dword is a busy bitfield -- other
@@ -348,11 +353,18 @@ int fnv_dialogue_open(void) {
     return v <= 1u ? (int)v : -1;
 }
 
-// How long the menu count has to sit at 0, after a menu has been seen, before a world is taken
-// to be up without the flag saying so. See world_state.h for why it is needed and what it
-// risks. FNV_WORLD_INFER_MS=<ms> overrides it; 0 turns the inference off, which is the flag
-// alone and so the behaviour before it existed -- the A/B for a device run.
-#define FNV_WORLD_INFER_MS_DEFAULT 1500u
+// The thresholds of world_state.h's inference, each overridable the way the addresses above are:
+//   FNV_WORLD_INFER_MS   how long the draw count must stay high to take a world as up (default 100);
+//                        0 turns the inference off, which is the flag alone and so the behaviour
+//                        before it existed -- the A/B for a device run
+//   FNV_WORLD_DRAWS_UP   draws a frame at or above which a frame looks like a world (100)
+//   FNV_WORLD_DRAWS_DOWN draws a frame under which a frame looks like the main menu (20)
+//   FNV_WORLD_DROP_MS    how long it must stay under that, with a menu up, to give the world up (2000)
+// The reasoning behind each number is in world_state.h; none of them has been tuned on the device.
+static uint32_t env_u32(const char *name, uint32_t def) {
+    const char *e = getenv(name);
+    return e && *e ? (uint32_t)strtoul(e, NULL, 0) : def;
+}
 
 // The guest frame the last input_script_tick() saw, so a line logged from the overlay's thread
 // can be laid beside the [slow], [metal] and [probe] lines, which all count frames.
@@ -374,45 +386,54 @@ static int overlay_log_ok(uint64_t now_ms) {
 // Called once per display tick from the overlay's thread, and from nowhere else: the state in
 // here is not locked.
 int fnv_world_loaded(void) {
-    static uint32_t addr = 0, hold_ms;
+    static uint32_t addr = 0;
+    static FNVWorldCfg cfg = FNV_WORLD_CFG_DEFAULT;
     static FNVWorldState st;
     static int seen; static int seen_depth; static uint32_t seen_flag;
     if (!addr) {
-        const char *e = getenv("FNV_WORLD_FLAG");
-        addr = e && *e ? (uint32_t)strtoul(e, NULL, 0) : FNV_WORLD_FLAG_DEFAULT;
-        e = getenv("FNV_WORLD_INFER_MS");
-        hold_ms = e && *e ? (uint32_t)strtoul(e, NULL, 0) : FNV_WORLD_INFER_MS_DEFAULT;
+        addr = env_u32("FNV_WORLD_FLAG", FNV_WORLD_FLAG_DEFAULT);
+        cfg.hold_ms = env_u32("FNV_WORLD_INFER_MS", cfg.hold_ms);
+        cfg.drop_ms = env_u32("FNV_WORLD_DROP_MS", cfg.drop_ms);
+        cfg.up_draws = env_u32("FNV_WORLD_DRAWS_UP", cfg.up_draws);
+        cfg.down_draws = env_u32("FNV_WORLD_DRAWS_DOWN", cfg.down_draws);
     }
     if (!MEM || !addr) return -1;
     uint32_t v;
     memcpy(&v, MEM + host_image_base + (addr - 0x400000u), 4);
     int depth = fnv_menu_depth();
+    // -1 until a frame has been presented: the draw count of a game that has not drawn is not 0.
+    int64_t draws = __atomic_load_n(&draws_fed, __ATOMIC_RELAXED)
+                  ? (int64_t)__atomic_load_n(&last_draws, __ATOMIC_RELAXED) : -1;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-    int world = fnv_world_step(&st, depth, v <= 1u ? (int)v : -1, now, hold_ms);
+    int world = fnv_world_step(&st, depth, v <= 1u ? (int)v : -1, draws, now, &cfg);
 
     unsigned long long f = (unsigned long long)__atomic_load_n(&overlay_frame, __ATOMIC_RELAXED);
     if ((!seen || depth != seen_depth || v != seen_flag) && overlay_log_ok(now)) {
         // Both readings, each with where it came from when it moved, so a load reads off as
-        // "menu depth 1 -> 0, world flag 0" and later "menu depth 0, world flag 0 -> 1".
+        // "menu depth 1 -> 0, world flag 0" and later "menu depth 0, world flag 0 -> 1". The draw
+        // count is the last frame's, to see what the thresholds were up against.
         char d[24], w[24];
         if (seen && depth != seen_depth) snprintf(d, sizeof d, "%d -> %d", seen_depth, depth);
         else snprintf(d, sizeof d, "%d", depth);
         if (seen && v != seen_flag) snprintf(w, sizeof w, "%u -> %u", seen_flag, v);
         else snprintf(w, sizeof w, "%u", v);
-        fprintf(stderr, "[overlay] f=%llu menu depth %s, world flag %s%s\n", f, d, w,
+        fprintf(stderr, "[overlay] f=%llu menu depth %s, world flag %s, draws %lld%s\n", f, d, w, (long long)draws,
                 depth < 0 || v > 1u ? " (not a plausible value: the overlay keeps its layout)" : "");
     }
     seen = 1; seen_depth = depth; seen_flag = v;
-    if (st.ev_inferred)
-        fprintf(stderr, "[overlay] f=%llu world taken as up: menu depth 0 for %.1f s and the world flag still 0\n",
-                f, (double)hold_ms / 1000.0);
+    if (st.ev_up)
+        fprintf(stderr, "[overlay] f=%llu world taken as up: %lld draws a frame (>= %u) for %.1f s and the world flag still 0\n",
+                f, (long long)draws, cfg.up_draws, (double)cfg.hold_ms / 1000.0);
+    if (st.ev_down)
+        fprintf(stderr, "[overlay] f=%llu world given up: %lld draws a frame (< %u) for %.1f s with a menu up and the world flag still 0\n",
+                f, (long long)draws, cfg.down_draws, (double)cfg.drop_ms / 1000.0);
     if (st.ev_rose) {
-        if (st.ev_lag_known)
-            fprintf(stderr, "[overlay] f=%llu world flag rose %.1f s after the menu depth reached 0%s\n",
-                    f, (double)st.ev_lag_ms / 1000.0, st.ev_rose_assumed ? " (the world had been taken as up since)" : "");
+        if (st.ev_rose_assumed)
+            fprintf(stderr, "[overlay] f=%llu world flag rose %.1f s after the world was taken as up\n",
+                    f, (double)st.ev_lag_ms / 1000.0);
         else
-            fprintf(stderr, "[overlay] f=%llu world flag rose with no menu depth 0 before it\n", f);
+            fprintf(stderr, "[overlay] f=%llu world flag rose with no world taken as up before it\n", f);
     }
     return world;
 }

@@ -7,7 +7,7 @@ live, frame by frame:
 | value | guest address | meaning |
 |---|---|---|
 | menu depth | `0x01b3e428` | count of menus holding input; 0 during normal play |
-| world flag | `0x012de6b4` | 0 on the main menu, 1 for a world that has been up a while -- **not** the moment a save finishes loading: it rises 10-26 s after it (WORK-PLAN item 2), so the overlay asks `fnv_world_loaded()`, which adds the menu count |
+| world flag | `0x012de6b4` | 0 on the main menu, 1 for a world that has been up a while -- **not** the moment a save finishes loading: it rises 10-26 s after it (WORK-PLAN item 2), so the overlay asks `fnv_world_loaded()`, which adds the frame's draw count |
 | journal open | `0x01b3911c` | bit 0; the rest of the dword is a busy bitfield |
 | weapon away | `0x01b39a72` | one byte: 0 with a weapon or spell out, 1 with it away |
 | in conversation | `0x01b3e438` | one byte: 1 while a dialogue is on screen (also 1 on the main menu) |
