@@ -254,7 +254,9 @@ so. When the GameController wiring lands Automatic starts working with no change
 `FNVSettingsControllerDetectionWired` so the wording follows.
 
 With the overlay hidden the three-finger keyboard gesture is gone too (it lives on the
-overlay). A hardware keyboard is unaffected.
+overlay), and the keyboard that comes up by itself for a text field probably is as well: a hidden
+view is not given focus, which is how UIKit treats a hidden text field and has not been tried
+here. See "System keyboard" in `TOUCH-CONTROLS.md`. A hardware keyboard is unaffected.
 
 ## Layout overrides
 

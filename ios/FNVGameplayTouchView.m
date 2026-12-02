@@ -2,6 +2,7 @@
 #import "FNVTouchMath.h"
 #import "FNVTouchLayout.h"
 #import "FNVLayoutStore.h"
+#import "FNVTextEntry.h"
 #include "input.h"
 #include "FNVPad.h"
 #include "FNVDisplay.h"
@@ -29,7 +30,9 @@
     NSMutableArray<FNVControlView *> *_controls;
     UIView *_stickRing, *_stickThumb;
     CADisplayLink *_tick;
-    BOOL _keyboardUp;
+    FNVTextEntry _textEntry;  // follows the game's text-field count; see -followTextField
+    int _textSeen;            // the last reading of that count, 2 until there has been one: for the log
+    BOOL _raiseFailLogged;    // one line per field that could not get the keyboard, not one per retry
     BOOL _weaponDrawn;
     uint8_t _gameMode;        // 0 while playing; otherwise FNVModeMenu or FNVModeFrontend
     uint32_t _latched;        // bit per control: toggle buttons that are currently on
@@ -54,6 +57,7 @@ static const CGFloat kLookDeadZone = 7.0;
     _controlOpacity = 1.0;
     _pressed = [NSMapTable strongToStrongObjectsMapTable];
     _controls = [NSMutableArray array];
+    _textSeen = 2;
 
 #ifndef FNV_PROBE
     for (NSUInteger i = 0; i < kFNVControlCount; i++) {
@@ -100,7 +104,7 @@ static const CGFloat kLookDeadZone = 7.0;
     }
 
     // One tick per displayed frame: resends the camera deflection while a finger is held
-    // (a still finger produces no touch events) and raises the keyboard when the game asks.
+    // (a still finger produces no touch events) and raises the keyboard when a text field opens.
     _tick = [CADisplayLink displayLinkWithTarget:self selector:@selector(onTick)];
     [_tick addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 
@@ -264,10 +268,11 @@ static const CGFloat kLookDeadZone = 7.0;
 
 // ---- touches -----------------------------------------------------------------------------
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    // The keyboard has no button of its own: it is only wanted for the console and for
-    // renaming, so a three-finger tap raises it and another puts it away.
+    // The manual way to the keyboard, kept for when the automatic one (-followTextField) is
+    // wrong or the field is not one the game counts: a three-finger tap raises it and another
+    // puts it away. It does not depend on that signal at all.
     if (event.allTouches.count == 3) {
-        if (self.isFirstResponder) [self resignFirstResponder]; else [self becomeFirstResponder];
+        if (self.isFirstResponder) [self putKeyboardAway]; else [self becomeFirstResponder];
         return;
     }
     for (UITouch *touch in touches) {
@@ -428,11 +433,74 @@ static const CGFloat kLookDeadZone = 7.0;
             [self setNeedsLayout];
         }
     }
+    [self followTextField];
 }
 
 // ---- system keyboard ---------------------------------------------------------------------
-// Raised automatically: Skyrim reads the keyboard buffered only while a text field is open,
-// which the host reports through input_text_wanted().
+// Raised when the game opens a text field and put away when it closes it. The signal is the
+// game's own count of open fields, fnv_text_input_wanted(): 1 for the console, an item rename
+// and the race menu's name box, 0 for every other menu, so the keyboard cannot come up over
+// the inventory and has no way to come up in play. It is NOT "the game read the keyboard
+// buffered": Skyrim does that every frame, in every state, and a keyboard that followed it
+// would be up all the time. What the count is, and the run that measured it, are in input.c.
+//
+// The rules for acting on it -- edges rather than levels, a short hold, and leaving the
+// player's own three-finger tap alone in between -- are FNVTextEntry.h's, where a test replays
+// the recorded readings.
+- (void)followTextField {
+    int wanted = fnv_text_input_wanted();
+    if (wanted != _textSeen) {
+        // Change only, so the iPad log says whether the signal reads at all (-1 for ever means
+        // the pointer is wrong for this build) and when the name box opened and closed.
+        fprintf(stderr, "[overlay] text field %s (keyboard %s)\n",
+                wanted < 0 ? "state unreadable" : wanted ? "open" : "closed",
+                self.isFirstResponder ? "up" : "down");
+        _textSeen = wanted;
+    }
+    if (wanted == 0) _raiseFailLogged = NO;
+    switch (fnv_text_entry_step(&_textEntry, wanted, self.isFirstResponder)) {
+    case FNVTextRaise:
+        if (![self becomeFirstResponder]) {
+            // A hidden view cannot take focus (that is the rule for a text field, and this is
+            // the same machinery), so with the controls set to Never the field opens and the
+            // keyboard does not. Ask again on the next hold rather than giving up: it costs
+            // one call every 50 ms, and the overlay may be shown again meanwhile.
+            fnv_text_entry_raise_failed(&_textEntry);
+            if (!_raiseFailLogged) {
+                _raiseFailLogged = YES;
+                fprintf(stderr, "[overlay] text field open but the overlay could not take the keyboard (hidden %d, window %d)\n",
+                        self.hidden, self.window != nil);
+            }
+        } else {
+            fprintf(stderr, "[overlay] keyboard raised for the text field\n");
+        }
+        break;
+    case FNVTextLower:
+        [self putKeyboardAway];
+        fprintf(stderr, "[overlay] keyboard put away, the text field closed\n");
+        break;
+    case FNVTextKeep:
+        break;
+    }
+}
+
+// Down, and focus back where it was. The Mac debug build takes its hardware keyboard through
+// the game's view controller (GameViewController in FNVApp.m: WASD, Return, Tab and the rest
+// reach it as presses), and presses go to the first responder. Whether UIKit gives the controller
+// focus back by itself when this view lets go was not tested -- there was no way to put the
+// keyboard up on the Mac before -- so it is handed back explicitly, which does nothing if it
+// already has it. On the iPad it is harmless: the controller is not a text input, so no keyboard
+// shows.
+- (void)putKeyboardAway {
+    [self resignFirstResponder];
+    for (UIResponder *r = self.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class]) {
+            if (r.canBecomeFirstResponder) [r becomeFirstResponder];
+            break;
+        }
+    }
+}
+
 static const uint8_t kLetterDIK[26] = {
     0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
     0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C };
