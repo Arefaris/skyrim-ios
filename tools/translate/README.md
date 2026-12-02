@@ -35,6 +35,15 @@ Work on a separate analysis project so earlier evidence remains available.
    python3 tools/game_inputs.py pack --generated /private/generated --exe /private/FalloutNV.exe --generator tools/translate/emit.py --out /private/fnv-game-inputs.zip
    ```
 
+   For Skyrim on this port, add `--native a48d60,a487b0` and `--exe <TESV.exe>`.
+   Neither is optional although both read like choices. `shims_gamealloc.c` is
+   compiled into every build and always declares `g_orig_a48d60` and
+   `g_orig_a487b0`, so a translation emitted without the flag names those two
+   functions `g_*` and the link fails on two undefined symbols -- after every
+   translation unit has been compiled, which is an hour spent to find out. The
+   shim itself stays off unless `FNV_GAME_ALLOC=1`; the flag is about the naming.
+   `--exe` is what lets the interlocked imports be inlined (11,011 call sites).
+
 4. Use `startup.yml` for strict native execution, a separate optional Mac
    discovery reference and selected original-x86 differential comparisons.
    Optional `--fixtures` on the pack command adds a small diagnostic caller-state

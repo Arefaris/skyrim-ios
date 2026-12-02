@@ -766,9 +766,15 @@ else
 			-postScript ApplyMetadataAndDump.java "$SYM_DIR" "$JSONL" \
 			-log "$GHIDRA_LOG" -scriptlog "$TRANS_WORK/script.log"
 
+		# --native is not optional, although it reads like a choice: shims_gamealloc.c is always
+		# compiled and always declares g_orig_a48d60 / g_orig_a487b0, so a translation emitted
+		# without the flag names those two functions g_* instead and the link fails on two
+		# undefined symbols after everything has been compiled. The shim itself stays off unless
+		# FNV_GAME_ALLOC=1 (see PERFORMANCE-INVESTIGATION.md); the naming is what is needed here.
 		run_task "Emitting C translation units" \
 			python3 "$SCRIPT_DIR/tools/translate/emit.py" "$JSONL" "$GEN_DIR" \
-			--extra "$SYM_DIR/extra_entries.json" --exe "$EXE_PATH"
+			--extra "$SYM_DIR/extra_entries.json" --exe "$EXE_PATH" \
+			--native a48d60,a487b0
 	else
 		if [ -z "${GHIDRA_HEADLESS_MAXMEM:-}" ]; then
 			MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
@@ -828,7 +834,8 @@ PY
 
 		run_task "Emitting C translation units" \
 			python3 "$SCRIPT_DIR/tools/translate/emit.py" "$JSONL" "$GEN_DIR" \
-			--extra "$PASS_OUT/merged-extra-entries.json" --exe "$EXE_PATH"
+			--extra "$PASS_OUT/merged-extra-entries.json" --exe "$EXE_PATH" \
+			--native a48d60,a487b0      # required, see the note on the other branch
 	fi
 
 	if [ "$KEEP_GHIDRA" = no ]; then

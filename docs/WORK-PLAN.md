@@ -558,6 +558,15 @@ step to forget, because it never writes a value temporarily; every change is one
 atomically, read back, idempotent, with a copy of the original taken once before the first change and never
 replaced (`TOUCH-SETTINGS.md`, "Where it is written, and why it cannot leave the file wrong"). The
 scripts under `scripts/` and `tools/` were not audited.
+**Found by re-emitting the translation, and fixed: `quick-install.sh` could not have linked a fresh
+install.** `shims_gamealloc.c` is compiled into every build and always declares `g_orig_a48d60` and
+`g_orig_a487b0`, which only exist when `emit.py` is given `--native a48d60,a487b0` -- and neither of the
+installer's two emit invocations passed it. Whoever ran the allocator experiment re-emitted by hand and
+never put the flag back. The failure is as late as it can be: every translation unit compiles, then the
+link fails on two undefined symbols, which is an hour of CPU to find out. Both invocations now pass it,
+with the reason beside them, and `tools/translate/README.md` says it too. The shim stays off unless
+`FNV_GAME_ALLOC=1`; the flag is about how the two functions are named, not about using it.
+
 **Found there while looking, not fixed:** `macos/FNVApp.m`'s `applyIniSettings` writes the last section
 without a final newline and splits CRLF text on both characters, and the host's `WritePrivateProfileStringA`
 appends to an unterminated last line without a terminator. The Mac's own `SkyrimPrefs.ini` shows both: a blank
