@@ -61,13 +61,13 @@ static void Dev_GetDeviceState(CPU *c) {
 }
 // GetDeviceData(cbObjectData, rgdod, pdwInOut, dwFlags): DIDEVICEOBJECTDATA = ofs, data, time, seq, appdata
 static void Dev_GetDeviceData(CPU *c) {
-    // Buffered keyboard reads mean a text field is open; the iOS layer uses this to raise
-    // the system keyboard without the player having to ask for it.
-
+    // Not a sign that a text field is open. Skyrim's keyboard Poll (guest 0x00a6b110) takes the
+    // buffered data on every call, every frame, in play as much as in a menu: it is how it sees
+    // every key, and how it turns each one into a character with ToUnicode. Whether a field wants
+    // those characters is the game's own counter, which fnv_text_input_wanted() reads.
     fnv_sample_game_context();
     uint32_t sz = ARG(c, 1), arr = ARG(c, 2), inout = ARG(c, 3), flags = ARG(c, 4), cap = G32(inout), n = 0;
     int dev = dev_kind(c), peek = (flags & 1) != 0;
-    if (dev == 0) input_note_text_read();
     static uint32_t seq;
     n_data[dev & 1]++; report();
     if (!arr) { P32(inout, (uint32_t)input_pending(dev)); if (!peek) { uint32_t o, d; while (input_pop_event(dev, &o, &d, -1)) {} } RET(c, 0, 5); return; }

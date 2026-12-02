@@ -138,6 +138,34 @@ takeover clear this overlay's transient inputs. Maximum-turn-rate, dead-zone and
 response calibration account for the game's controller camera behavior; actual
 touch and gyro feel still needs a phone test.
 
+## System keyboard
+
+Skyrim has three places that take typed text: the console, an item rename, and the race menu's
+name box at the end of character creation (X for Done, Ok on "Finish and name your character?",
+and the box opens). The iOS keyboard comes up by itself for each of them and goes away when the
+field does. It does not come up for anything else, and not in play.
+
+The signal is the game's own count of open text fields (`fnv_text_input_wanted()`,
+`upstream/recomp/host/input.c`), which those three raise and no other menu does, so the inventory,
+the map and the journal leave the keyboard alone. It is not "a menu is open", and it is not "the
+game read the keyboard": Skyrim does that every frame, in play too.
+
+**A third finger landing on the glass** while two are down (there is no hold: it acts the moment
+the third touch begins) raises the keyboard by hand, and the same again puts it away. It does not
+depend on the signal, so it is there for a field the game does not count and for the signal being
+wrong. In play it is also what the stick, the camera and one button make, so a fight can trigger
+it; that is as it was before the automatic keyboard, and has not been changed. The automatic keyboard acts only when a field opens or closes, never in
+between: a keyboard put away by hand stays away until the next field, and one raised by hand is
+taken down only when a field closes or by another tap.
+
+Typed characters are fed to the game as the DirectInput keys a hardware keyboard would press, with
+Shift held for a capital, so what the field receives is what a PC would send it. Return accepts;
+the on-screen keyboard's delete key is Backspace.
+
+With the on-screen controls set to Never the overlay is hidden and cannot take the keyboard, by hand
+or automatically -- stated as how a hidden text field behaves in UIKit, not tested here. The
+overlay says so in `fnv.log` ("could not take the keyboard") when a field opens and it cannot.
+
 ## Validation boundary
 
 `tests/touch_controls_test.py` runs production input ownership and gesture/math

@@ -17,10 +17,6 @@ void input_mouse_state(int32_t *dx, int32_t *dy, int32_t *dz, uint8_t buttons[8]
 int input_pop_event(int device, uint32_t *ofs, uint32_t *data, int peek_index);
 int input_pending(int device);
 int input_take_dump_request(void);
-// Skyrim reads the keyboard buffered only while a text field is open, so a recent buffered
-// read is a reliable signal that the player is expected to type.
-void input_note_text_read(void);
-int input_text_wanted(void);
 uint32_t input_map_vk(uint32_t code, uint32_t map_type);
 int input_vk_down(int vk);
 int input_vk_to_char(int vk, int shift);
@@ -28,6 +24,11 @@ int input_vk_to_char(int vk, int shift);
 // Number of Skyrim menus that are holding input, 0 during normal play, -1 if unknown.
 int fnv_menu_depth(void);
 int fnv_menu_open(void);
+// 1 while a text field wants characters (the console, an item rename, the race menu's name box),
+// 0 while none does, -1 if unknown. The game's own count of open fields, not a guess from which
+// menu is up: the inventory and the map read 0. input.c has what it is and how it was measured.
+// Not derivable from the keyboard device: Skyrim reads that buffered every frame, in play too.
+int fnv_text_input_wanted(void);
 // 1 with a weapon or spell out, 0 with it away, -1 if unknown.
 int fnv_weapon_drawn(void);
 // 1 while the journal is open, -1 if unknown.

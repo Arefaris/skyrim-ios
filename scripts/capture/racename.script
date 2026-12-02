@@ -1,0 +1,59 @@
+# racename -- load a save, showracemenu, Done, Ok, type a name, Enter. See mkracename.py.
+0 waitsteady 60
+1020 pad 4096 down   # A: Continue
+1026 pad 4096 up
+1400 pad 4096 down   # A: load the save
+1406 pad 4096 up
+2580 dump
+2600 key 41 down   # open console
+2603 key 41 up
+2640 key 31 down   # s
+2643 key 31 up
+2648 key 35 down   # h
+2651 key 35 up
+2656 key 24 down   # o
+2659 key 24 up
+2664 key 17 down   # w
+2667 key 17 up
+2672 key 19 down   # r
+2675 key 19 up
+2680 key 30 down   # a
+2683 key 30 up
+2688 key 46 down   # c
+2691 key 46 up
+2696 key 18 down   # e
+2699 key 18 up
+2704 key 50 down   # m
+2707 key 50 up
+2712 key 18 down   # e
+2715 key 18 up
+2720 key 49 down   # n
+2723 key 49 up
+2728 key 22 down   # u
+2731 key 22 up
+2736 key 28 down   # run
+2739 key 28 up
+2766 key 41 down   # close console
+2769 key 41 up
+3096 dump
+3196 pad 16384 down   # X: Done
+3202 pad 16384 up
+3316 dump
+3336 pad 4096 down   # A: Ok
+3342 pad 4096 up
+3476 dump
+3516 key 42 down   # shift
+3518 key 30 down   # A
+3521 key 30 up
+3522 key 42 up
+3524 key 19 down   # r
+3527 key 19 up
+3532 key 23 down   # i
+3535 key 23 up
+3540 key 30 down   # a
+3543 key 30 up
+3588 dump
+3628 key 28 down   # accept the name
+3631 key 28 up
+3748 dump
+3808 quit

@@ -100,10 +100,15 @@ has no profile entry for the Menus layout and starts at the table's offset.
    been watched rising for a save load, never for a new game. If the log says
    `frontend layout (menu depth 0, world 0)` while the race menu is up, nothing in this change
    reaches it: the pair and X would have to be offered in the frontend too, which puts X on
-   the Load list (Delete on the console) -- or the real flag found.
+   the Load list (Delete on the console) -- or the real flag found. Seen on the Mac while doing
+   item 11: with the race menu opened by `showracemenu` over a loaded save, the log read
+   `menu layout (menu depth 1, world 1)` (depth 2 under its confirmation box), alternating with
+   `journal layout` at the same depth -- the journal bit's known flicker, harmless to L, R and X,
+   which are keyed to every menu. That is the console route, not a new game; a new game is still
+   unseen.
 3. **That the header fractions land on the glyphs** (above), and where X is comfortable.
-4. **Name entry.** The menu has a name field; whether selecting it raises the keyboard through
-   the existing `input_text_wanted` path was not looked at.
+4. **Name entry.** Looked at in item 11: there was no `input_text_wanted` path to reach -- nothing
+   on the iOS side read it -- and the keyboard now follows the game's own text-field count.
 
 **The check.** On the iPad, from the main menu: New. When the race menu is up, the `[overlay]`
 line in `fnv.log` must read `menu layout (menu depth 1, world 1)` (or a deeper depth, world 1);
@@ -646,16 +651,141 @@ is the other half of that item.
 ## 11. The keyboard does not come up for the character's name
 
 Character creation cannot be finished even with item 1's L, R and X in place, because the name
-cannot be typed. The system keyboard is raised from `input_text_wanted()`, which is set when Skyrim
-reads the keyboard **buffered** (`input_note_text_read()` in `upstream/recomp/host/input.c`) -- that
-is how the console and the save-name field raise it. The race menu's name box evidently does not
-read that way, or does not reach that path at all.
+cannot be typed: the system keyboard does not come up for it.
 
-Worth knowing while diagnosing: the overlay also has a manual way up, the three-finger hold, so the
-first question is whether that works in this menu and only the automatic signal is missing, or
-whether nothing reaches the field at all.
+**Done in the code on 2 December 2026. Not yet seen on the iPad -- read "Not verified" below
+before calling it fixed.**
 
-**Delegated 2 December.**
+**Which half was missing: the signal. The characters were never the problem.** Run on the Mac
+build (`scripts/capture/racename.script`: load a save, `showracemenu` from the console, X for Done,
+A on "Finish and name your character?", then `key` events for `Aria` and Enter -- the same
+`input_key()` the overlay's `tapKey:` calls, with the game in gamepad mode, its hints reading A and
+B), the name box shows `Aria` (frame 3650 of the run) and Enter accepts it. So a typed character
+reaches the field by the path the console already used: `input_key()` queues a DirectInput event,
+the keyboard's `Poll` (guest `0x00a6b110`) takes it from `GetDeviceData`, turns it into a character
+with `MapVirtualKeyA` and `ToUnicode`, and posts a character event. `GetAsyncKeyState` is not on the
+path (its one caller, `0x0069cbd0`, is Alt+Tab in the main loop). Whether the `WM_CHAR` that
+`input_key()` also posts to the window procedure does anything was not looked at.
+
+**What this item said, and where it was wrong.** It said the keyboard is raised from
+`input_text_wanted()` and that this is how the console and the save-name field raise it. Neither is
+true:
+
+- **Nothing on the iOS side ever called it.** `_keyboardUp` was declared in `FNVGameplayTouchView.m`
+  and never used, in the first commit as in this one, and `input_text_wanted()` appears nowhere in
+  `ios/`. The three-finger tap was the only way the keyboard has ever come up, for the console too.
+  (There is no save-name field either: Skyrim names saves itself, and no caller of the count
+  below is one. That was Fallout's.)
+- **It could not have worked if it had been called.** The premise, that Skyrim reads the keyboard
+  buffered only while a text field is open, is false here. `Poll` takes the buffered data every
+  frame, in every state; `FNV_TRACE_INPUT` counts `kbd data` going up by one a frame on the main
+  menu (1,308 reads in the first 22 s) and in play (3,495, then 3,600 and 3,669 across the end of
+  the race menu). `input_text_wanted()` was true all the time, and a keyboard raised from it would
+  have sat over every fight. That is also what the comment in `onTick` about an earlier attempt
+  flipping the whole overlay mid-stride was recording.
+
+**How the name box opens, from the translated code and `racesex_menu.gfx`.** Done (X) is the
+native `ConfirmDone` (`0x00881440`), which does nothing while a field is already open and otherwise
+queues the message box "Finish and name your character?". Its Ok callback (`0x00885cf0`, inferred
+from the disassembly, and borne out by the run) invokes the menu script's `ShowTextEntry(true)` and
+`ShowTextEntryField()`; the script, with `bShowTextEntry` true, clears and focuses
+`NameEntryInstance.TextInputInstance` and calls the native `SetAllowTextInput`. The other branch,
+`ShowVirtualKeyboard`, lands on a bare `ret` (`0x006c50e0`), and the engine only ever sends
+`ShowTextEntry(true)`, so a gamepad does not change this. `SetAllowTextInput` is
+`InputManager::AllowTextInput(true)` (`0x00a66b40`): a counter in the byte at offset `0x98` of the
+InputManager (global `0x012e7458`, the object at `0x01b37fb0`, so the byte is `0x01b38048`). The
+console (`Console.Show`/`Console.Hide`) and the item rename (`EditItemName`/`EndItemRename`) are its
+only other callers, and the race menu's `ChangeName` (`0x008873d0`) takes it off again. While it is
+above zero the input dispatcher (`0x00a66ec0`) stops binding keyboard buttons to game actions, so
+it is the engine's own "the keys are text now".
+
+**What was done.**
+
+- **`fnv_text_input_wanted()` in `upstream/recomp/host/input.c`** reads that counter: 1 while any
+  field is open, 0 while none is, -1 if the pointer or the value is not what it should be.
+  `input_text_wanted()` and `input_note_text_read()` are gone. On the Mac run (the dword at
+  `0x01b38048` under `FNV_MENU_PROBE`, low byte) it went 0 to 1 when the console opened (frame
+  2662), back at 2800, 0 to 1 when the name box opened (3399) and back on Enter (3691), and read 0 on
+  the main menu, through the load, in play, in the race menu's lists and under its confirmation box.
+  It is the game's count of text fields, not "a menu is open": nothing else adds to it, so the
+  inventory, the map and the journal have no way to raise the keyboard. They were not opened in that
+  run; that is argued from the callers, not measured. `FNV_TEXT_FLAG=<address>` names the byte for a
+  differently patched executable.
+- **`ios/FNVTextEntry.h`** is the rule that turns the reading into raising and lowering the
+  keyboard, free of UIKit so it can be tested. It follows edges, not levels: rising raises, falling
+  puts it away, and in between the three-finger tap is left alone -- so a keyboard dismissed by hand
+  stays dismissed over an open field, a counter stuck at 1 raises it once, and one stuck at 0 leaves
+  the tap in charge. A reading must hold three ticks (50 ms, the figure the layout switch uses), and
+  an unreadable one changes nothing.
+- **`FNVGameplayTouchView.m`** calls it from the display-link tick, logs every change of the reading
+  and every raise and lower in the `[overlay]` style, and keeps the three-finger tap as it was. The
+  tap's lowering and the automatic one now hand focus back to the view controller (see the code for
+  why: the Mac's hardware-keyboard path lives there). **Seen working end to end on the Mac:** a
+  Catalyst build of this branch, driven by the same script, logged `text field open (keyboard
+  down)` and `keyboard raised for the text field` at frames 2662 and 3399, and `text field closed
+  (keyboard up)` and `keyboard put away` at 2800 and 3691, with `Aria` in the box as before, no
+  `could not take the keyboard`, and no other line of either kind in the whole run -- so
+  `becomeFirstResponder` is accepted by the view there, and nothing opened the keyboard in play.
+- **`tests/text_entry_test.c`** replays the recorded readings (the keyboard goes up at frame 2664,
+  down at 2802, up at 3401 and down at 3693, and is never up otherwise), the cases it must not break
+  (one- and two-tick blips, flicker, unreadable readings, a manual dismissal, a manual raise, a stuck
+  counter, a raise the view could not take), and the host reading against a fake image, including
+  the pointer being zero or out of the image. `FNV_TEXT_ENTRY_HOLD` set to 1 turns three of them red.
+
+**Not verified.** None of this has been on the iPad.
+
+1. **That the soft keyboard shows and its keys land.** Everything from `insertText:` on is the path
+   the Mac run took with scripted keys, but `insertText:` itself, the on-screen keyboard's Shift for
+   a capital and its delete key are the iPad's own and were not exercised.
+2. **That the signal reads on the device.** The address is a build property, found in the
+   `TESV.exe` the Mac runs; it is the same executable the iPad is checked against at launch, so it
+   should, but the iPad log is the proof (below). A reading of -1 for ever would show as
+   `text field state unreadable`.
+3. **That a new game reaches it the same way.** The run opened the race menu from the console over
+   an existing save. A new game opens it from a script (`TriggerRaceMenuScript`), and `ConfirmDone`
+   picks one of two message-box callbacks on a flag at `0x01b3fd2c` (0 in every reading of the run;
+   what sets it was not worked out); the other callback, `0x008873a0`, calls `0x00886e20` instead
+   of showing the box.
+4. **The controls set to Never.** The overlay is hidden then, and a hidden view is probably not
+   given focus, as for a text field. If so the field opens and no keyboard comes up; the log says
+   `could not take the keyboard` and the three-finger tap is gone with the overlay. Untested.
+5. **The Mac debug build with a hardware keyboard.** Taking focus for the field means keys the view
+   controller maps to the pad (WASD, E, R, F, C, V, Q, X, Space, Tab, Return, Escape) never reach
+   `insertText:`, so on the Mac those letters cannot be typed into a field. They never could.
+6. **Whether the race menu's overlay layout is what item 1 assumed, on a new game.** On the Mac run
+   it was `menu layout (menu depth 1, world 1)` for the whole menu, so L, R and X were in place --
+   with the layout flapping between that and `journal layout` a dozen times, the journal bit's
+   known flicker; harmless here, as all three are keyed to every menu.
+7. **The manual gesture can fire in a fight.** It is `touchesBegan` with three touches in the
+   event, so a third finger landing while two are down: the movement stick, a camera swipe and one
+   button are three contacts. It was like that before this item, the task kept it as the manual
+   way up, and it was not changed -- but it is the one route by which the keyboard can still come up
+   over play, and putting a hold time on it (or asking for a menu) is the fix if a fight ever does.
+
+**The check.** On the iPad, from the main menu: New, and through to the race menu. Pick a race, press
+X (Done) and Accept on "Finish and name your character?". `fnv.log` must then read, in order,
+
+```
+[overlay] text field open (keyboard down)
+[overlay] keyboard raised for the text field
+```
+
+with the system keyboard up over the name box. (At launch the log carries one `text field state
+unreadable` line, then `text field closed`, before the guest is mapped; that is normal and, on the
+Mac, was the only such pair.) Type a name with a capital: it must appear in the box
+as typed; delete must remove a character; Return must accept it, and the log must then read
+
+```
+[overlay] text field closed (keyboard up)
+[overlay] keyboard put away, the text field closed
+```
+
+with the keyboard gone. Then check that it stays gone: the rest of character creation and the first
+minutes of play must produce no further `text field open` line. The console is the second test:
+three-finger tap, type a backtick, and the keyboard stays up through the console and is put away when
+the console closes. If the name box opens and the log has no `text field open`, the signal is wrong
+for the device: read `[overlay] text field state unreadable` and set `FNV_TEXT_FLAG`; the
+three-finger tap raises the keyboard regardless.
 
 ## 12. The control layout changes during a load between locations
 

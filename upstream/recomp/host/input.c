@@ -152,17 +152,6 @@ void input_mouse_state(int32_t *dx, int32_t *dy, int32_t *dz, uint8_t b[8]) {
     pthread_mutex_unlock(&lk);
 }
 int input_pending(int dev) { pthread_mutex_lock(&lk); int n = (qt[dev] - qh[dev] + QN) % QN; pthread_mutex_unlock(&lk); return n; }
-static uint64_t text_read_ns;
-void input_note_text_read(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    text_read_ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-int input_text_wanted(void) {
-    if (!text_read_ns) return 0;
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-    return (now - text_read_ns) < 500000000ull;   /* 500 ms */
-}
 
 int input_pop_event(int dev, uint32_t *ofs, uint32_t *data, int peek_index) {
     pthread_mutex_lock(&lk);
@@ -351,6 +340,72 @@ int fnv_dialogue_open(void) {
     if (!MEM || !addr) return -1;
     uint8_t v = MEM[host_image_base + (addr - 0x400000u)];
     return v <= 1u ? (int)v : -1;
+}
+
+// Whether a text field is open, which is what the system keyboard has to follow.
+//
+// The game keeps a counter of the text fields that want characters: InputManager::AllowTextInput(bool)
+// at guest 0x00a66b40 adds one for true and takes one off for false, never below zero, in the byte at
+// offset 0x98 of the InputManager (the pointer to it is the global at 0x012e7458; the object itself
+// is in .data, at 0x01b37fb0 in the run it was read from). The only callers, read out of the
+// translated code, are the console (Console.Show adds one and Console.Hide takes it off, both in
+// 0x00848230), the item rename (0x00852040 adds one and calls the menu script's EditItemName; the
+// script's EndItemRename lands on 0x00852260, which takes it off) and the race menu's name box: the
+// menu's own script calls its native SetAllowTextInput (0x0087ede0, +1) when the box opens and
+// ChangeName (0x008873d0, -1) when it is accepted. While the counter is above zero the input
+// dispatcher (0x00a66ec0) also stops binding keyboard buttons to game actions, so it is the
+// engine's own "the keys are text now", not something inferred from outside. No other menu calls
+// it, which is why this does not need to know which menu is open.
+//
+// Measured on the Mac build, loading a save and running showracemenu from the console, with the
+// dword at 0x01b38048 watched by FNV_MENU_PROBE (its low byte is this counter): 0 -> 1 on the frame
+// the console opened (2662), back to 0 as it closed (2800), 0 -> 1 when the race menu's name box
+// opened after Done and its confirmation (3399), back to 0 on Enter (3691). It read 0 on the main
+// menu, through the load, in play, in the race menu's own lists and while its "Finish and name your
+// character?" box was up. The typed name, "Aria", is on the screen in the box in frame 3650's dump.
+// The inventory, the map and the journal were NOT opened in that run: that they read 0 follows from
+// nothing but the console, the rename and the race menu ever adding to the count.
+//
+// This replaces input_text_wanted(), which took a buffered keyboard read to mean a field was open.
+// Skyrim's keyboard device does that read on every poll, every frame, in every state: with
+// FNV_TRACE_INPUT the `kbd data` count goes up by one a frame on the main menu, in play and in the
+// race menu alike (1,308 reads in the first 22 s; 3,495, 3,600 and 3,669 across the end of the race
+// menu and the first frames of play after it). That signal was never low, so a keyboard raised from
+// it would have been up over every fight -- and nothing on the iOS side ever read it anyway.
+//
+// Returns 1 while a field is open, 0 while none is, -1 when it cannot be read: the guest is not
+// mapped, the pointer has not been set yet, or it does not point into the executable's image (the
+// object is static in this build, and a pointer that lands outside is not this object). A count
+// above 16 is not a count of text fields and reads as -1 too. The call is a few loads and is safe
+// from any thread; the game writes the byte from its own, so a reading is a moment, not a lock.
+//
+// FNV_TEXT_FLAG=<address> names the counter's byte directly, for an executable that moves it.
+#define FNV_INPUT_MANAGER_PTR 0x012e7458u
+#define FNV_TEXT_ALLOWED_OFFSET 0x98u
+
+int fnv_text_input_wanted(void) {
+    static uint32_t override_addr;
+    static int env_read;
+    if (!env_read) {
+        const char *e = getenv("FNV_TEXT_FLAG");
+        override_addr = e && *e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+        env_read = 1;
+    }
+    if (!MEM || !host_image_base) return -1;
+    const uint8_t *img = MEM + host_image_base;
+    uint32_t pe, image_size;
+    memcpy(&pe, img + 0x3c, 4);
+    memcpy(&image_size, img + pe + 24 + 56, 4);                         // OptionalHeader.SizeOfImage
+    uint32_t addr = override_addr;
+    if (!addr) {
+        uint32_t mgr;
+        memcpy(&mgr, img + (FNV_INPUT_MANAGER_PTR - 0x400000u), 4);
+        if (mgr < host_image_base || mgr - host_image_base >= image_size) return -1;
+        addr = mgr + FNV_TEXT_ALLOWED_OFFSET;
+    }
+    if (addr < host_image_base || addr - host_image_base >= image_size) return -1;
+    uint8_t v = MEM[addr];
+    return v <= 16u ? (v > 0) : -1;
 }
 
 // The thresholds of world_state.h's inference, each overridable the way the addresses above are:
