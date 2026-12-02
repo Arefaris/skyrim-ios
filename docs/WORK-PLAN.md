@@ -57,6 +57,166 @@ during a load is wrong — either the world flag is read before the load has set
 transition is only re-evaluated on an event that does not arrive until much later. Worth logging
 the two flags across a load before changing anything.
 
+**Measured on 2 December, from logs already on disk — the first guess is nearly right and the
+second is wrong.** The flag is read before anything has set it, but the load never sets it; and
+the transition is re-evaluated on every display tick. No new device run was needed: twelve logs
+under `build/capture-ios/` were captured with `FNV_MENU_PROBE=0x012de6b4,0x01b3e428,0x01b39a72`
+and every one tries to load a save (the script presses A at frames 1020 and 1400). Ten get
+through the load; `rev-spin` and `rev-yield` never leave the loading screen and say nothing here.
+In all ten the menu count (`0x01b3e428`) returns to 0 and the world is drawn, and the world flag
+(`0x012de6b4`) does not move until much later:
+
+| run | count reaches 0 | world drawn | flag rises | gap |
+|---|---|---|---|---|
+| combat1-cachefix | 1614 | 828 draws, f=1736 | 2230 | 616 frames, 10.3 s |
+| eff-cpu4 | 1614 | 831, f=1694 | 2472 | 858 frames, 15.0 s |
+| eff1 | 1615 | 831, f=1694 | 2537 | 922 frames, 16.0 s |
+| verify | 1613 | 825, f=1671 | 2525 | 912 frames, 16.2 s |
+| lp-cpu4 | 1606 | 972, f=1681 | 2544 | 938 frames, 16.4 s |
+| lp-yield | 1622 | 1005, f=1730 | 2573 | 951 frames, 16.1 s |
+| eff-cpu2, fix-check | 1617 | 836, f=1742 | 2949 | 1332 frames, 23.6 s |
+| lp-spin | 1608 | 977, f=1681 | 3015 | 1407 frames, 25.6 s |
+| io-asbuilt | 1618 | 977, f=1691 | 3024 | 1406 frames, 26.0 s |
+
+(Seconds are summed from the `[perf]` windows, so they are good to a few tenths.) The script does
+nothing between the load and frame 2800, so the six runs at the top are the flag rising unaided.
+In the other four it had still not risen when the script opened the console 1,245-1,255 frames
+after the load, and it rose with the `coc riverwood` teleport that followed: on the very frame its
+loading menu opened in `eff-cpu2` and `fix-check` (2949), 66 and 75 frames later in `lp-spin` and
+`io-asbuilt`. So the flag is not "set once a save is loaded" — the load never sets it. It is
+something that is set some seconds after, or when the next load begins. The report's half minute
+is a player's estimate and these are scripted runs, but 10-26 s is the same order and no other
+cause turned up, so this is taken to be the same thing; no log from the session that produced the
+report is on disk to say so directly.
+
+The overlay did exactly what it was told throughout. Its own lines in every one of those logs
+read `frontend layout (menu depth 0, world 0)` at start-up, and the next `[overlay]` line follows
+the flag's rise in the log, with nothing between: `gameplay layout` in the six unaided runs,
+`menu layout` in the four that waited for the teleport — those four spent the whole of a play
+stretch, console and all, on the frontend layout. Note that it is the *frontend* layout, the
+primary button alone, and not the menu layout this item calls it. The roadmap's reading of the flag
+("steps 0 to 1 on the frame the save finishes loading") came from a `.data` diff between the main
+menu and a world that had been up for a while, and nobody had watched it across the load.
+
+The five candidates, against that:
+
+- **The world flag rises long after the load visibly ends** — true, above.
+- **The menu count stays above zero** — false: it is 0 at frames 1606-1622, which is the load's own
+  last hitch (the 0.3-1.3 s `[slow]` frames just before it in every log), in all ten runs.
+- **`-onTick` is not called until much later** — false as far as a log can say. It is a
+  `CADisplayLink` on the main run loop, which the guest's loading does not block, and the overlay's
+  line follows every probe line that should provoke one (all 37 journal opens in
+  `combat1-cachefix` included). The log carries no timestamps, so "follows at once" is read off
+  adjacency, not measured; the new lines below carry a frame number to make it measurable.
+- **The three-tick debounce is reset by an oscillating value** — false: the probe logs every change of
+  any of the three addresses, and in all ten runs none moves between the count reaching 0 and the
+  flag's rise (checked line by line, up to the console at frame 2863).
+- **A reading of -1 holds the old layout** — not in the stretch that matters. It does happen once:
+  `io-asbuilt` frame 3023 reads the flag dword as `0x8001`, which `fnv_world_loaded()` calls
+  implausible, for one frame, at the rise itself.
+
+**What was changed, and a first version that was wrong.** `fnv_world_loaded()`
+(`upstream/recomp/host/input.c`) no longer returns the game's flag. The first version took a
+world to be up once the menu count had read 0 for 1.5 s, and nothing ever gave it up again: load
+a save, quit to the main menu in the 10-26 s before the flag rose, and the main menu's count of
+1 could never clear it, so the main menu kept the menu layout, Journal and tab buttons included,
+until another world loaded and the flag rose. That was the second item on its own list of
+unverified cases and it was a real bug. The signal that settles it was already in the host: the
+number of draw calls in the last frame, which `input_frame_draws()` stores for the `waitdraws`
+script command. Read off the same logs:
+
+| screen | draws a frame |
+|---|---|
+| intro movie / main menu / load list | 15 / 2-11 / 25-26 |
+| loading screens (the load, and a teleport inside a world) | 29-45 (36 in the teleport) |
+| "Start a new game?" confirmation | 40 (the comment in `tools/bench/cart_intro.script`; not in these logs) |
+| the last loading frame, then the first world frame | 33-42, then 164-174 — in nine and in all ten runs |
+| the next one to eight frames | 673-892 |
+| the world | 843-1,046 at the save; 1,658-2,325 after the teleport |
+| a menu held over the world | no visible change: windows with 95-100% of their frames inside the journal draw 1,667-1,713, with none 1,712-1,765, in the same stretch of `combat1-cachefix` |
+
+So at the end of a load it is a jump, not a ramp (the first world frame is the frame the menu count
+reaches 0), the lowest in-world value in these runs is that first frame's 164, and nothing in the
+frontend comes within a factor of two of it. What the logs do not cover is any interior cell, the
+race menu, the map, or the skill screen.
+
+The rule (`world_state.h`, a pure step that a test can feed recorded rows): a world is taken to be
+up once frames draw **100 or more for 0.1 s**, or when the flag says so; it is given up only on the
+main menu's own signature, **under 20 draws for 2 s with a menu holding input**. 100 is 2.2 times
+the busiest frontend frame and under the first world frame; 20 is above the main menu and below the
+load list and every loading screen, so a loading screen inside a world does not give it up. The
+asymmetry is on purpose: wrongly giving the world up inside a menu takes away Back, and the race
+menu's L, R and X; wrongly keeping it on the main menu gives it buttons it does not use. While the
+flag reads 1 it is the answer, as before. The gameplay layout now appears about 0.1 s after the
+first world frame, plus the overlay's own 50 ms, instead of 10-26 s after it. `-onTick` is
+untouched. The menu count survives only as the "with a menu up" in the drop.
+
+**A new game depends on this and must keep working.** The race and appearance menu opens *in the
+world*, during the cart ride (`TriggerRaceMenuScript` in `Skyrim - Misc.bsa` is an in-world
+object that reaches `Game.ShowRaceMenu`, as the item 1 work found), and the L, R and X buttons it
+gets are keyed to the menu layout. The overlay reaches the menu layout only with a world taken to
+be up, and the flag has never been seen to rise on a new game at all, so on a new game it is this
+inference, on the cart ride's 1,000-2,000 draws (`tools/bench/README.md`; no log here has one),
+that makes those buttons reachable. `tests/world_state_test.c` has a new-game trace for it, with
+the race menu open for five minutes at 300 draws and at 25. Any change to the thresholds has to
+keep that.
+
+Knobs, in the style of the rest of `input.c`: `FNV_WORLD_INFER_MS` (the 0.1 s; `0` turns the
+inference off, which is the old behaviour in the same binary, for an A/B), `FNV_WORLD_DRAWS_UP`
+(100), `FNV_WORLD_DRAWS_DOWN` (20), `FNV_WORLD_DROP_MS` (2000).
+
+The logging the item asked for stays in, change-only and capped at six lines a second, in the
+overlay's style and with the frame number so it lines up with `[slow]` and `[probe]`; the draw
+count at each change is on the line so the next device run shows what the thresholds were up
+against:
+
+```
+[overlay] f=1614 menu depth 1 -> 0, world flag 0, draws 164
+[overlay] f=1620 world taken as up: 775 draws a frame (>= 100) for 0.1 s and the world flag still 0
+[overlay] f=2230 menu depth 0, world flag 0 -> 1, draws 848
+[overlay] f=2230 world flag rose 10.2 s after the world was taken as up
+[overlay] f=4100 world given up: 11 draws a frame (< 20) for 2.0 s with a menu up and the world flag still 0
+```
+
+(The first four are `combat1-cachefix`'s own frames with the new lines in place; the last is only
+the format, since no log has a world being given up.) A reading that is not a plausible depth or
+flag is logged as such, with the raw value. Nothing here needs `FNV_MENU_PROBE`, which keeps its
+own `[probe]` lines for the raw dwords.
+
+**What is still unverified.** Every threshold comes from the logs above and none has been tried
+on the device. A menu that draws under 20 for two seconds over a world would be misread as the
+main menu, the overlay would drop to the frontend layout, and Back (or the race menu's L, R and
+X) would disappear; no menu in the logs does, but the race menu, the map, the skill screen,
+lockpicking and books are not in them, and nor is an interior cell. An interior that draws under
+100 is never taken as up by the draw count and falls back to the flag, 10-26 s late, as before.
+While the flag reads 1 the draw count is not consulted, so if the flag is not cleared on the main
+menu, quitting after it has risen still leaves the main menu on the menu layout; the roadmap says
+it is cleared, and nothing here has watched it happen. The quit-to-main-menu path is exercised by
+a synthetic trace only. And what the dword at `0x012de6b4` actually is remains unknown: the 32-bit
+value does not occur anywhere in the bytes of `TESV.exe` (nor does the menu count's), so both are
+fields of something larger reached through a base register, and I did not find the base.
+
+**The check on the iPad**, which is the human's. Cold-launch, load a save, then read
+`Documents/fnv.log`:
+
+1. Gameplay controls appear within a fraction of a second of the world appearing, not tens of
+   seconds. In the log: `menu depth 1 -> 0, world flag 0, draws ~165`, then `world taken as up`
+   about six to ten frames later, then `gameplay layout (menu depth 0, world 1)` straight behind
+   it. `world flag rose N s after the world was taken as up` later is the flag's real lag on the
+   device: these logs say 10-26 s, the player said thirty.
+2. Nothing before the load: no `world taken as up` and no `gameplay layout` line between launch
+   and the load, through the intro movie, the main menu, the load list and the confirmation.
+3. Quit to the main menu within the first ten seconds of a loaded game, before the flag rises:
+   `world given up: ~11 draws a frame ... with a menu up` about two seconds after the main menu
+   appears, then `frontend layout`. If the main menu keeps the menu layout instead, read the draws
+   figure on the `[overlay] ... menu depth` lines to see where it sits against 20.
+4. In the same ten seconds open the inventory, the map, the skill screen and the console and hold
+   each for ten seconds: no `world given up` line. If one appears, its draws figure is the
+   number to move `FNV_WORLD_DRAWS_DOWN` under.
+5. A new game: `world taken as up` during the cart ride, no `frontend layout` after it, and when
+   the race menu opens a `menu layout` line with its L, R and X present and no `world given up`.
+6. `FNV_WORLD_INFER_MS=0` in `fnv.env` restores the old behaviour for the same binary.
+
 ## 3. Graphics settings: move them out of the launcher and into ours
 
 There is no way for the player to change graphics at all right now. Skyrim's own in-game menus

@@ -32,7 +32,10 @@ int fnv_menu_open(void);
 int fnv_weapon_drawn(void);
 // 1 while the journal is open, -1 if unknown.
 int fnv_journal_open(void);
-// 1 once a save is loaded, 0 on the main menu, -1 if unknown.
+// 1 once a world is up, 0 on the main menu and while one loads, -1 if unknown. Not the game's own
+// flag read raw: that rises 10-26 s after the world is on screen (world_state.h), so this also
+// takes the world to be up once frames hold 100 or more draws for 0.1 s, and gives it up on the
+// main menu's own few. Call it from one thread.
 int fnv_world_loaded(void);
 // 1 while a conversation is on screen, -1 if unknown. Also 1 on the main menu, so ask it only
 // with a world loaded and no menu holding input.
