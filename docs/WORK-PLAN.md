@@ -46,6 +46,76 @@ menu puts on X, and whatever else the RaceSex menu binds — rather than the gen
 
 Done looks like: a new character can be created end to end with a finger, with no gamepad.
 
+**Done in the code on 2 December 2026. Not yet seen on the device, and four things below are
+open -- read them before calling it fixed.**
+
+**What the controlmap says: nothing about this menu.** `interface/controls/360/controlmap.txt`,
+read out of `Skyrim - Interface.bsa`, has no context for the race menu. "Menu Mode" is Accept
+(A), Cancel (B), the d-pad and the left stick. 0x4000 is Ready Weapon in play, `XButton` under
+"Item menus" and "Journal", and Local Map in the map menu; `TabSwitch` (LT, RT) exists only
+under "Journal". Nothing in the file says that character creation has tabs and a Done, which
+is why the overlay had neither.
+
+**What the menu says about itself.** `racesex_menu.gfx`, from `Update.bsa` (the copy that
+overrides the one in `Skyrim - Interface.bsa`, which differs by an easter-egg handler on the root
+timeline and nothing that touches a button), read as ActionScript 2 with a small disassembler:
+
+| button | what the race menu does with it | where |
+|---|---|---|
+| LT, RT | step the category strip along the top: Race, Body, Head and so on | `RaceSexPanels.handleInput`: `GAMEPAD_R2` calls `moveCategoriesUp`, `GAMEPAD_L2` `moveCategoriesDown`; only when its `iPlatform` is not 0 (a gamepad) and `UpdateInterval` is -1. The same two triggers as the journal's `TabSwitch` |
+| X | **Done** -- finishes character creation | the bottom bar's one live button is `XButtonInstance`, registered as `DoneButton`; a click on it calls `ConfirmDone`. The ActionScript never reads `GAMEPAD_X`, so how a pad's X becomes that click is the engine's: inferred, not seen |
+| B | nothing visible | `BackInstance` exists and is set to alpha 0. Back is still Cancel in Menu Mode |
+| left stick, d-pad | lists and sliders; sliders also step on LB/RB | the movement stick already does this |
+
+**What was done.** The overlay has no signal that tells the race menu from another menu, and
+this could not be got from a desk: the menu counter, the journal bit and the dialogue byte are
+the only state it reads, and none is known to move for character creation. A new flag is a
+`.data` diff on the device. The option of showing the pair only while no world is loaded is
+wrong in principle -- the menu opens in the world, over the opening scene (`TriggerRaceMenuScript`
+in `Skyrim - Misc.bsa` is an object whose `OnLoad` reaches `Game.ShowRaceMenu`, read off its
+string table) -- so the overlay should be in menu mode for it. So `tabl` and `tabr` are keyed to
+**every menu** instead of the journal alone, and an **X** button (`xbutton`, the pad's 0x4000)
+joins them, in the Menus layout only. That reverses the earlier decision that a button which does
+nothing in the Tween menu is worse than no button, on the argument that a blocker which stops a
+new game being started is stronger than a dead button. The cost is real: L and R do nothing in
+the Tween menu or the skill tree, and X does whatever each menu binds it to. It is kept out of
+the main menu and conversations, sits where Draw does in play rather than beside Accept, and can
+be hidden per layout in the editor. The reasoning is in `FNVTouchLayout.h`, "menu only".
+
+**Placement.** The tab fractions were measured off a journal capture (glyphs at 15.4% and 85.1%
+across, 9.4% down). The race menu's header, worked out from its movie (1280x720 stage, strip
+centred on 640 at y=66, hints at -428 and +454 from that, 26 px of art drawn left of each), puts
+its glyphs at about 15.6% and 84.5% across and 9.3% down, so the same fractions serve both. That
+is arithmetic on the movie, not a measurement of a capture of the race menu. The iPad (A16)
+profile moves both buttons anyway, to (0.147, 0.144) and (0.855, 0.143) of the safe area. X
+has no profile entry for the Menus layout and starts at the table's offset.
+
+**Open, because it cannot be known from here:**
+
+1. **That a pad's X completes the menu.** Inferred from the instance's name and wiring; the
+   script never handles it.
+2. **That the race menu arrives as `menu layout (menu depth N, world 1)`.** The report that X
+   is missing rules out the gameplay layout, which has Draw on that very button, so the overlay
+   is in menu or frontend mode -- and only the log says which. The world flag has only ever
+   been watched rising for a save load, never for a new game. If the log says
+   `frontend layout (menu depth 0, world 0)` while the race menu is up, nothing in this change
+   reaches it: the pair and X would have to be offered in the frontend too, which puts X on
+   the Load list (Delete on the console) -- or the real flag found.
+3. **That the header fractions land on the glyphs** (above), and where X is comfortable.
+4. **Name entry.** The menu has a name field; whether selecting it raises the keyboard through
+   the existing `input_text_wanted` path was not looked at.
+
+**The check.** On the iPad, from the main menu: New. When the race menu is up, the `[overlay]`
+line in `fnv.log` must read `menu layout (menu depth 1, world 1)` (or a deeper depth, world 1);
+L and R must be drawn at the top beside the game's own LT/RT icons and X on the right; L/R must
+step Race, Body, Head...; X must finish the menu (if the game asks first, Accept answers it).
+The same menu can be had on the Mac with no new game: load a save, open the console, run
+`showracemenu` (not run here), with `FNV_MENU_PROBE=0x01b3e428,0x012de6b4,0x01b3911c,0x01b3e438` set -- the four
+values the overlay reads, logged on every change. That answers item 2 without the iPad, and a
+`.data` diff between play and that menu (`scripts/capture/states.script` and `menuid2.py` are the
+recipe used for the journal) is how a flag that is the race menu's alone would be found, so that
+`tabl`, `tabr` and `xbutton` can go back to being keyed to it.
+
 ## 2. After loading a save, the overlay stays in menu mode for about thirty seconds
 
 The interface does not switch to the gameplay layout when the save finishes loading; it keeps the

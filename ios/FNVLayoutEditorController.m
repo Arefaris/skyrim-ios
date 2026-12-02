@@ -259,7 +259,7 @@
 
     _inspTitle.text = [self captionFor:c];
     _inspSub.text = c->modes == FNVModeDrawn ? @"with the weapon drawn"
-                  : c->modes == FNVModeJournal ? @"in the journal" : @"";
+                  : c->modes == FNVModeMenu ? @"in menus, not on the main menu" : @"";
     CGFloat lo, hi; FNVControlSizeRange(c, &lo, &hi);
     _sizeSlider.minimumValue = (float)lo; _sizeSlider.maximumValue = (float)hi;
     _sizeSlider.value = (float)o.size;

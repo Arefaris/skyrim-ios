@@ -38,7 +38,8 @@ enum {
     FNVModeDrawn    = 2,
     FNVModeMenu     = 4,   // a menu is open over a loaded game
     FNVModeFrontend = 8,   // intro videos, main menu, the load that follows: no world yet
-    FNVModeJournal  = 16,  // that menu is the journal, the only one with LT/RT tabs
+    FNVModeJournal  = 16,  // that menu is the journal; always set together with FNVModeMenu, and
+                           // no control is keyed to it alone any more (see "menu only" below)
     FNVModeDialogue = 32,  // talking to somebody: no menu is open, but nothing else works
     FNVModePlay     = FNVModeSheathed | FNVModeDrawn,   // any time a menu is not up
     FNVModeInGame   = FNVModePlay | FNVModeMenu,        // a world is loaded, menu or not
@@ -92,19 +93,66 @@ static const FNVControl kFNVControls[] = {
     { "sprint",  "Sprint",   FNVControlButton, 0x0100,       30, 560,  80, 0, FNVModeDrawn, 0, 0, 1 },
 
     // --- menu only ----------------------------------------------------------------------------
-    // Only the journal has top-level tabs, so these two are the only controls keyed to a
-    // particular menu rather than to menus in general: in the Tween menu and the skill tree
-    // there is nothing for LT and RT to switch, and a button that does nothing is worse than
-    // no button. Menus switch their top-level tabs with LT and RT, and a menu header draws those two
-    // glyphs itself at the far ends of the tab row, so each button sits just outside its own
-    // glyph and the pair reads as one control. The fractions are of the game's picture, not of
-    // the view -- the picture is letterboxed inside the view when the two differ in shape --
-    // and they were measured off a journal capture: the glyphs land at 15.4% and 85.1% across
-    // and 9.4% down. They say L and R rather than arrows, to match the glyphs they
-    // stand next to. The left stick already drives list and sub-tab navigation, so there is no
-    // d-pad: it would only duplicate the stick.
-    { "tabl",    "L",        FNVControlTriggerLeft,  0,      28, 0, 0, 0, FNVModeJournal, 0.106f, 0.094f },
-    { "tabr",    "R",        FNVControlTriggerRight, 0,      28, 0, 0, 0, FNVModeJournal, 0.899f, 0.094f },
+    // L, R and X, in every menu. L and R used to be keyed to the journal alone -- the one menu
+    // known to have top-level tabs -- on the argument that the Tween menu and the skill tree
+    // have nothing for LT and RT to switch, and a button that does nothing is worse than no
+    // button. They moved, and X joined them, because character creation cannot be finished
+    // without them and the overlay cannot yet say that it is that menu which is open.
+    //
+    // What the race menu binds, read out of racesex_menu.gfx's ActionScript rather than
+    // guessed. (Update.bsa's copy is the one that overrides the one in Skyrim - Interface.bsa,
+    // as a later archive does; the two differ by an easter-egg handler on the root timeline
+    // and nothing that touches a button.) LT and RT step the category strip along the top -- Race, Body, Head
+    // and the rest -- as GAMEPAD_L2 and GAMEPAD_R2 in RaceSexPanels.handleInput, the same two
+    // triggers as the journal's TabSwitch. X is Done: the bottom bar's one live button is an
+    // instance called XButtonInstance, which the menu registers as DoneButton and which sends
+    // ConfirmDone when clicked. The ActionScript never reads GAMEPAD_X, so whatever turns a
+    // pad's X into that click is the engine's and is not in the file; that it does is
+    // inferred, not seen. controlmap.txt says nothing about this menu: "Menu Mode" is Accept,
+    // Cancel, the d-pad and the left stick, and 0x4000 is Ready Weapon in play, XButton under
+    // "Item menus" and "Journal", and Local Map in the map -- no context for a menu with its
+    // own tabs and its own Done, which is why this table had neither.
+    //
+    // Why every menu and not just that one. Nothing the overlay reads is known to tell the
+    // race menu from another: the menu counter says a menu is open, the journal bit that it
+    // is the journal, the dialogue byte that someone is talking, and none has been shown to
+    // move for character creation. A flag that does needs a .data address found by diffing
+    // states on the device. The narrower gate that suggests itself, "only while no world is
+    // loaded", is wrong about this menu in principle: it opens in the world, over the opening
+    // scene (TriggerRaceMenuScript in Skyrim - Misc.bsa is an object in that cell with an
+    // OnLoad that reaches Game.ShowRaceMenu, read off its string table, not decompiled), so
+    // the overlay should read it as a menu, not as the frontend. "Should": the world flag has
+    // only ever been watched rising for a save load, not a new game, and that is the first
+    // thing to look at in the log. A blocker that stops anyone starting a new game is a
+    // stronger argument than a dead button, and that is the trade made here.
+    //
+    // The cost, named. L and R do nothing in the Tween menu and the skill tree. X is bound by
+    // other menus too and does their X there -- on the console, Drop in an inventory and Delete
+    // on the save list behind a confirmation (from how the console plays, not checked in these
+    // files). So X sits where Draw does in play, away from Accept, and none of the three is in
+    // the frontend or a conversation, where nothing wants them. The editor's Menus layout can
+    // hide any of them. To narrow this again: a probe that reads the race menu's own flag, and
+    // these `modes` going back to FNVModeJournal plus the bit that probe sets; onTick already
+    // computes the journal's.
+    //
+    // Placement. Menus switch their top-level tabs with LT and RT, and a menu header draws
+    // those two glyphs itself at the far ends of the tab row, so each button sits just outside
+    // its own glyph and the pair reads as one control. The fractions are of the game's
+    // picture, not of the view -- the picture is letterboxed inside the view when the two
+    // differ in shape -- and they were measured off a journal capture: the glyphs land at
+    // 15.4% and 85.1% across and 9.4% down. The race menu draws the same pair. Worked out from
+    // its movie (a 1280x720 stage; the strip is centred on 640 at y=66, the two hints sit -428
+    // and +454 from that, and 26 px of art is drawn to the left of each) they land at about
+    // 15.6% and 84.5% across and 9.3% down: the same marks to within a point, so the same
+    // fractions serve both. That is arithmetic on the movie, not a capture of the race menu;
+    // the right-hand glyph is 0.6% inboard of the journal's, which only puts that button a
+    // little farther from it. They say L and R rather than arrows, to match the glyphs they
+    // stand next to. X is not tied to the race menu's own X glyph: that sits in the
+    // bottom-left corner, under the resting left thumb. The left stick already drives list
+    // and sub-tab navigation, so there is no d-pad: it would only duplicate the stick.
+    { "tabl",    "L",        FNVControlTriggerLeft,  0,      28, 0, 0, 0, FNVModeMenu, 0.106f, 0.094f },
+    { "tabr",    "R",        FNVControlTriggerRight, 0,      28, 0, 0, 0, FNVModeMenu, 0.899f, 0.094f },
+    { "xbutton", "X",        FNVControlButton, 0x4000,       36, 438, 212, 0, FNVModeMenu },
 
     // --- both: open a menu, and close it again ------------------------------------------------
     // Journal is Start, which both opens and closes the journal; it needs a loaded game, so it
