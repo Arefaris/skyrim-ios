@@ -139,6 +139,86 @@ static void TestAnchoredIsMovable(void) {
     [st resetAll];
 }
 
+// Character creation cannot be finished without L, R and X -- LT and RT step the race menu's
+// category strip and X is its Done (racesex_menu.gfx; see "menu only" in FNVTouchLayout.h) --
+// and the overlay cannot tell that menu from another, so the three are in every menu. This pins
+// what that does and does not mean: they are there in a plain menu and in the journal (whose
+// mode carries the menu bit as well), and not in play, on the main menu or in a conversation,
+// which is where a stray X would hurt most and where nothing wants them. It cannot say whether
+// the race menu arrives as FNVModeMenu in the first place; that is a device log line.
+static void TestCharacterCreationControls(void) {
+    FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
+    const FNVControl *tabl = Find("tabl"), *tabr = Find("tabr"), *x = Find("xbutton");
+    CHECK(tabl && tabr && x, "L, R or X missing from the table");
+    if (!(tabl && tabr && x)) return;
+
+    // What each sends: the two triggers, and the pad's X, which is Ready Weapon in play and
+    // Done in the race menu.
+    CHECK(tabl->kind == FNVControlTriggerLeft && tabr->kind == FNVControlTriggerRight, "L/R are not LT/RT");
+    CHECK(x->kind == FNVControlButton && x->mask == 0x4000, "X is not the pad's X: %#x", x->mask);
+
+    struct { const char *name; uint8_t mode; BOOL want; } cases[] = {
+        { "a menu",          FNVModeMenu,                    YES },
+        { "the journal",     FNVModeMenu | FNVModeJournal,   YES },
+        { "play, sheathed",  FNVModeSheathed,                NO  },
+        { "play, drawn",     FNVModeDrawn,                   NO  },
+        { "the main menu",   FNVModeFrontend,                NO  },
+        { "a conversation",  FNVModeDialogue,                NO  },
+    };
+    const FNVControl *three[] = { tabl, tabr, x };
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++)
+        for (int i = 0; i < 3; i++)
+            CHECK(((three[i]->modes & cases[k].mode) != 0) == cases[k].want,
+                  "%s in %s: want %s", three[i]->id, cases[k].name, cases[k].want ? "shown" : "hidden");
+
+    // They belong to the Menus layout and only to it. X in particular must not also be a
+    // gameplay control: the overlay names the 0x4000 button "Draw" or "Sheathe" only when it is
+    // one, so a menu-only X keeps its own caption.
+    for (int i = 0; i < 3; i++) {
+        CHECK(FNVControlInSet(three[i], FNVLayoutSetMenu) && !FNVControlInSet(three[i], FNVLayoutSetPlay),
+              "%s is not menu-only", three[i]->id);
+        CHECK(!FNVControlIsEssential(three[i]), "%s cannot be hidden, and a player must be able to", three[i]->id);
+    }
+    CHECK(!(x->modes & FNVModePlay), "X would be captioned Draw/Sheathe");
+    int drawButtons = 0;
+    for (NSUInteger i = 0; i < kFNVControlCount; i++)
+        if (kFNVControls[i].mask == 0x4000 && (kFNVControls[i].modes & FNVModePlay)) drawButtons++;
+    CHECK(drawButtons == 1, "%d gameplay controls send X", drawButtons);
+
+    // Hiding is per layout and works: the player who finds a dead L in the Tween menu can remove it.
+    FNVLayoutSpace sp = Space(CGRectMake(0, 0, 1194, 834), UIEdgeInsetsMake(24, 0, 20, 0), 1.0);
+    CHECK(!FNVLayoutResolve(x, FNVLayoutSetMenu, sp).hidden, "X hidden by default");
+    FNVControlOverride o = [st overrideForControl:x inSet:FNVLayoutSetMenu];
+    o.hidden = YES; [st setOverride:o forControl:x inSet:FNVLayoutSetMenu];
+    CHECK(FNVLayoutResolve(x, FNVLayoutSetMenu, sp).hidden, "X could not be hidden in menus");
+    [st resetAll];
+
+    // Where the three land, against everything else the menu mode shows, at the sizes and
+    // scales the table is tuned for. L and R are on the game's header and X is in the thumb's
+    // reach, so a collision would mean one of them is under another button.
+    struct { CGRect b; UIEdgeInsets in; } screens[] = {
+        { CGRectMake(0, 0, 1194, 834),  UIEdgeInsetsMake(24, 0, 20, 0) },     // 11-inch iPad
+        { CGRectMake(0, 0, 1366, 1024), UIEdgeInsetsMake(24, 0, 20, 0) },     // 13-inch
+    };
+    for (int sc = 0; sc < 2; sc++)
+        for (CGFloat s = 0.6; s <= 1.61; s += 0.5) {
+            FNVLayoutSpace space = Space(screens[sc].b, screens[sc].in, s);
+            uint8_t mode = FNVModeMenu | FNVModeJournal;
+            for (int i = 0; i < 3; i++) {
+                FNVPlacement a = FNVLayoutResolve(three[i], FNVLayoutSetMenu, space);
+                for (NSUInteger j = 0; j < kFNVControlCount; j++) {
+                    const FNVControl *c = &kFNVControls[j];
+                    if (c == three[i] || !(c->modes & mode)) continue;
+                    FNVPlacement b = FNVLayoutResolve(c, FNVLayoutSetMenu, space);
+                    CGFloat d = hypot(a.center.x - b.center.x, a.center.y - b.center.y);
+                    CHECK(d >= a.radius + b.radius - 0.01, "%s overlaps %s at %.0fx%.0f scale %.1f (%.0f apart, need %.0f)",
+                          three[i]->id, c->id, screens[sc].b.size.width, screens[sc].b.size.height, s,
+                          d, a.radius + b.radius);
+                }
+            }
+        }
+}
+
 static void TestEssentialCannotHide(void) {
     FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
     FNVLayoutSpace sp = Space(CGRectMake(0, 0, 1194, 834), UIEdgeInsetsZero, 1.0);
@@ -526,6 +606,7 @@ int main(void) {
         TestDefaultsUnchanged();
         TestMoveSurvivesResize();
         TestAnchoredIsMovable();
+        TestCharacterCreationControls();
         TestEssentialCannotHide();
         TestPlacementPerSet();
         TestHiddenPerSet();

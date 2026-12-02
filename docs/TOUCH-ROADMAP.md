@@ -34,6 +34,14 @@ objects live on the heap, and a dump of `.data` cannot follow a pointer into it.
 does hold is a per-menu flag, and that is enough: only the journal has tabs, so the arrows are
 keyed to the journal flag and stay hidden everywhere else.
 
+**Reversed on 2 December 2026, for character creation.** "Only the journal has tabs" held for
+the menus that had been looked at. The race menu has them too -- LT and RT step its category
+strip -- and a Done on X, and the overlay has no flag that is the race menu's alone, so L and R
+are now keyed to every menu and an X sits with them. The journal flag is still read, for the log
+and as the way back to a narrower rule once a flag for the race menu is found. What the menu's
+ActionScript says, what is still unverified and the iPad check are in WORK-PLAN item 1; the
+argument for the trade is in `FNVTouchLayout.h`, "menu only".
+
 ## 2. ~~Layout editor: two bugs reported from the device~~ (done)
 
 Both were the editor working as designed, and the design was wrong.

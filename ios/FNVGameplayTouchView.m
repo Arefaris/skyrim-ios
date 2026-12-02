@@ -149,8 +149,8 @@ static const CGFloat kLookDeadZone = 7.0;
         else if (c->mask == 0x2000 && c->kind == FNVControlButton)
             v.caption.text = (_gameMode & FNVModeDialogue) ? @"Exit"
                            : _gameMode ? @"Back" : @"Menu";
-        else if (c->mask == 0x4000 && c->kind == FNVControlButton)
-            v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";
+        else if (c->mask == 0x4000 && c->kind == FNVControlButton && (c->modes & FNVModePlay))
+            v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";   // the menu copy stays "X"
         else if (c->kind == FNVControlTriggerLeft && c->fx == 0)
             v.caption.text = [self leftHandLabel];
         // Table position and size, then the player's overrides on top (FNVLayoutStore.h).
@@ -398,8 +398,9 @@ static const CGFloat kLookDeadZone = 7.0;
         // that follows -- Journal, Back and the tab arrows have nothing to act on, so the
         // frontend gets the primary button alone.
         uint8_t mode = !world ? FNVModeFrontend : (depth > 0 ? FNVModeMenu : 0);
-        // The journal is a menu and also itself: controls that belong to any menu match
-        // FNVModeMenu, the tab arrows match only FNVModeJournal.
+        // The journal is a menu and also itself: every menu control, L, R and X included,
+        // matches FNVModeMenu, and the journal's own bit is only here for the log and for a
+        // later narrowing of those three (see "menu only" in FNVTouchLayout.h).
         if (mode == FNVModeMenu && fnv_journal_open() == 1) mode |= FNVModeJournal;
         // A conversation holds no menu, so the count above reads it as play. It is its own
         // state: Accept picks a reply, Back ends it, and nothing else does anything.

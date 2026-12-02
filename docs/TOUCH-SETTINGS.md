@@ -62,9 +62,10 @@ were.
   resolver also clamps every control inside the safe area, which fixes a latent problem:
   at control size 1.6 on an 11-inch iPad, Journal, Menu and View were placed above the top
   edge by the table's own 650 pt offset.
-* **`fx`/`fy` controls (the journal's L and R) start on the game's own glyphs.** While they
+* **`fx`/`fy` controls (the L and R tab buttons) start on the game's own glyphs.** While they
   have no stored position they are placed at a fixed fraction of the picture, so they stay on
-  the LT/RT tab icons through any window size or render scale. That is a default, not a cage:
+  the LT/RT tab icons the journal and the race menu draw, through any window size or render
+  scale. That is a default, not a cage:
   dragging one stores a safe-area fraction like any other control, and Reset puts it back on
   the glyph. Size is 0.5 to 2x, same as everything else.
 * **Controls the main menu shows cannot be hidden** (Interact/Accept and Menu/Back): they
