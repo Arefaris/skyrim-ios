@@ -546,6 +546,116 @@ The fix removes the stub either way. Not yet seen on the device.
 
 ---
 
+# From the device, 2 December -- items 8 to 14
+
+Everything below was reported from an iPad session played against the build that carried items 1-3
+and before the `sqrtps` fix of item 7 was installed, which matters for two of them. In rough order
+of how much they cost the player.
+
+## 8. An autosave sends the game into a boot that never ends -- blocker
+
+Reported: "the autosave went into forever boot". Two readings and the log tells them apart --
+either the launch that follows never gets past loading that save, or the save loads and the game
+never returns to play.
+
+**Read the log before touching anything, and read it without launching the app:** the game
+truncates `Documents/fnv.log` when it starts, so one launch destroys the evidence. `afcclient
+--container dev.fnvshim.game.ZFKMK3658W get Documents/fnv.log <local>` is the whole procedure.
+
+What to look for first, in this order:
+
+1. `[host] TRAP ... unsupported/not emitted` -- item 7's freeze was exactly a worker thread dying on
+   an untranslated function, and a thread dying during a load is a load that never finishes. That
+   fix shipped in `e097153`, which was **not** on the device when this was reported, so the first
+   job is to repeat it on a build that has it.
+2. `TerminateProcess(0xc0000417)` with the footprint near 2048 MiB -- item 5's crash, which was
+   last seen on a save load and never explained.
+3. Neither: then it is a hang of our own, and the `[slow]` lines say which thread is waiting on
+   what, as they did for the pipeline-cache hitch.
+
+Done looks like: an autosave is written, the game is quit, and that save loads into play.
+
+## 9. The presets must not touch texture detail, and a fresh install starts at Low
+
+Decided 2 December, from using the screen that landed that morning. Four changes, all to the
+graphics settings:
+
+* **`iTexMipMapSkip` is not a preset's to write.** Every preset above Low sets it to 0, which
+  multiplies texture memory on a device that has already been pushed to 2 GB, and this is the
+  setting whose value fixed the early crashes. It belongs to the player alone: a preset writes its
+  other settings and leaves this one exactly as it stands. The "apply, but keep my texture detail"
+  question then has nothing to ask and goes with it.
+* **Its default is Half** (`iTexMipMapSkip=1`), which is also what Low asks for, so the two agree.
+* **A fresh install starts at Low.** The first launch on a device with no recorded choice applies
+  the Low preset -- texture detail excepted, per the first point -- so nobody meets this port at
+  VeryHigh by accident.
+* **The settings screen says nothing about crashes.** The reasoning belongs in the code comments
+  and in these documents, not in front of a player who only wants to pick a quality level.
+
+One consequence that is easy to miss: "which preset is in effect" is now a comparison over the
+preset's settings **minus** texture detail. Without that, a file holding Low with texture detail at
+Half would read as Custom, which is the opposite of what this change is for.
+
+**Delegated 2 December.**
+
+## 10. The movement stick still cannot be moved -- third time of asking
+
+Roadmap item 5, carried through WORK-PLAN item 6, reported again from the device. The stick is a
+zone rather than an entry in `kFNVControls`, so the layout editor has nothing to pick up and no
+inspector row to show; the editor's own top bar covering the controls beneath it on a small screen
+is the other half of that item.
+
+## 11. The keyboard does not come up for the character's name
+
+Character creation cannot be finished even with item 1's L, R and X in place, because the name
+cannot be typed. The system keyboard is raised from `input_text_wanted()`, which is set when Skyrim
+reads the keyboard **buffered** (`input_note_text_read()` in `upstream/recomp/host/input.c`) -- that
+is how the console and the save-name field raise it. The race menu's name box evidently does not
+read that way, or does not reach that path at all.
+
+Worth knowing while diagnosing: the overlay also has a manual way up, the three-finger hold, so the
+first question is whether that works in this menu and only the automatic signal is missing, or
+whether nothing reaches the field at all.
+
+**Delegated 2 December.**
+
+## 12. The control layout changes during a load between locations
+
+A loading screen holds input, so the menu count is above zero, so the overlay switches to the menu
+layout for the length of the load and back afterwards. Nothing is broken by the rule as written --
+it is the rule that is wrong here: a load is not a menu the player can act in, and swapping the
+controls under them twice per doorway is worse than leaving them alone. The signal to tell the two
+apart is in hand after item 2: a loading screen draws 29-45 a frame against a menu over a world at
+800-2,300, and `world_state.h` already takes a draw count.
+
+## 13. Gamepad support
+
+Nothing on iOS calls `fnv_pad_physical_state`, so `fnv_pad_connected()` is always 0 and the
+settings screen's **Automatic** for on-screen controls behaves exactly like **Always** --
+`TOUCH-SETTINGS.md` says so in writing and promises this item. The work is the GameController
+framework wired to `ios/FNVPad.c`, which already models the pad the game reads; when it lands,
+Automatic starts working with no change to the settings screen, and
+`FNVSettingsControllerDetectionWired` flips so the wording follows.
+
+## 14. The player's face is black
+
+Reported from the device, unexplained. The mechanism it most likely is: Skyrim does not sample a
+face texture directly but composites the tint layers into a render target when a head is built, and
+a head whose composite comes out empty is drawn black. That makes it a render-to-texture path
+rather than a texture-load path, which is a different class of bug from the solved interface-colour
+one (`HANDOVER-COLOUR-BUG.md`, where the lesson was that three-dimensional geometry takes another
+route entirely).
+
+What to establish first, because each answer rules out a different half: whether it is only the
+player's face or every face including NPCs; whether it is black in the race menu, in play, or both;
+and whether the rest of the body is right. The renderer's own diagnostics were left in for exactly
+this hunt -- `FNV_FIND_DRAW`, `FNV_SHADER_DUMP`, `FNV_DECL_DIAG`, `FNV_DUMP_PALETTE` and
+`FNV_GPU_CAPTURE` with `FNV_GPU_CAPTURE_FRAME` -- and the same document's warning applies: do not
+reason from grey or white, and tell a draw apart by where it lands and what it contains rather than
+by what it binds.
+
+---
+
 ## Loose ends from the tooling, worth half an hour
 
 The `iTexMipMapSkip` 0-versus-1 measurement left the Mac's `SkyrimPrefs.ini` at `1` although its

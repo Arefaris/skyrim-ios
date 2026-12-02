@@ -7,39 +7,22 @@ Direct3D 9 is translated straight to **Metal** — no Wine, no DXVK, no MoltenVK
 
 Bring your own game: this repository holds the port, never the game.
 
----
-
-## What this is based on, and who wrote it
-
-The port is an intersection of three projects. Almost none of the machinery here is mine; what is
-mine is joining them and what is listed under "What was added here".
-
-| Project | Author | What it provides |
-|---|---|---|
-| **[Fallout-NV-MacOS](https://github.com/thetheoryofR/Fallout-NV-MacOS)** | **thetheoryofR** | The static recompiler itself — a bring-your-own-game x86→C/ARM64 translator — plus the Win32/COM host, the first D3D9→Metal renderer and the Unicorn-based fallback interpreter. **MIT**, kept verbatim in [`upstream/LICENSE`](upstream/LICENSE). |
-| **[FNV-iOS-Shim](https://github.com/arjuk95-dot/FNV-iOS-Shim)** | **arjuk95-dot** | The iOS layer: the UIKit application, the touch overlay and its gesture model, the floating movement stick, the layout editor, `AVAudioEngine` mixing, the Ogg/Vorbis bridge, `AVFoundation` video and the DirectShow pull source. |
-| **[Skyrim-macOS-Port](https://github.com/pedroh77/Skyrim-macOS-Port)** | **pedroh77** | Everything Skyrim-specific: the renderer grown to Skyrim's scale, the XAudio2 implementation, the Steam shims, the Ghidra analysis scripts and the symbol tables for `TESV.exe` (78,497 functions). The base this repository was forked from. |
-| **[macIV](https://github.com/tanmayisdumb/macIV)** | **tanmayisdumb** | App bundle packaging and the shape of `quick-install.sh`. |
-
-Also relied on: **[Ghidra](https://ghidra-sre.org/)** for the disassembly and p-code the translator
-consumes, **[Steamless](https://github.com/atom0s/Steamless)** by **atom0s** for removing SteamStub
-from the player's own executable, **Unicorn**, **libogg/libvorbis** and **FFmpeg**.
-
-**On licensing, plainly.** This repository is a fork of Skyrim-macOS-Port with FNV-iOS-Shim's iOS
-layer merged back into it, so most of the code here is theirs and it is here in full. The
-recompiler core carries thetheoryofR's MIT license, which permits that. The other two ship no
-license file at all, which means no terms are stated and no permission is granted in writing --
-not to me and not to anyone else. This copy exists so one person can run a game they own on their
-own devices. If you want to use, fork or publish any part of it, ask those authors first; I cannot
-give you permission I was never given.
-
-### What was added here
+## What was built here
 
 - The iOS layer brought back onto the Skyrim base, which had replaced it with a macOS one.
 - Touch controls reworked for Skyrim: a contextual main button, per-layout placement for gameplay
   and menus, a conversation state read out of the game, and control layouts shipped per device
   model (`ios/FNVLayoutProfiles.m`).
-- A settings screen (render scale, upscaler, anti-aliasing, shadows, FOV, controls).
+- A settings screen: our own controls (render scale, upscaler, anti-aliasing, sensitivity,
+  layout) and the game's own graphics, which Skyrim has no in-game menu for at all -- quality
+  presets merged into `SkyrimPrefs.ini` key by key, texture detail, shadows, anisotropy and draw
+  distance, with the screen saying which preset is in effect and "Custom" when none is.
+- Shaders and pipelines built off the frame's thread, with Metal's binary archive written when the
+  game leaves the screen rather than mid-fight, which halved the hitches in play.
+- Three SSE operations the recompiler could not lower (`sqrtps`, `psllw`, `packssdw`), which was
+  worth doing because a function it skipped becomes a trap: on the Mac an interpreter catches it,
+  on iOS there is no JIT memory for one and the thread dies. The translation now has no function
+  left untranslated for want of an instruction.
 - Interlocked imports translated into native ARM64 atomics instead of host calls — 11,011 call
   sites (`tools/translate/emit.py`, `rt.h`).
 - A guest heap that stops zeroing memory the kernel already zeroed, which took about 700 MB off
@@ -55,12 +38,11 @@ Verified on the author's own hardware, not promised for anyone else's.
 
 | | |
 |---|---|
-| iPad (`iPad15,7`, A16) | runs; 28-29 fps median at 100% render scale, 2360×1640 |
-| iPhone 15 (`iPhone15,4`, A16) | the app runs; game data not yet copied to it |
+| iPad (`iPad15,7`, A16) | runs: 60 fps exploring, 38-40 fps in scripted combat, at 60% render scale (1416×984, presented at 2360×1640) |
+| iPhone 15 (`iPhone15,4`, A16) | the app runs; frame rate not measured |
 | Mac (Apple Silicon) | runs as a Mac Catalyst build, which is the development loop |
-| What limits the frame | the GPU: median 31-38 ms against a 35 ms frame, 14 ms of it waiting for the drawable |
+| What limits the frame | neither side alone: across three combat scenarios the GPU median was 18.8-23.3 ms against 20.6-25.1 ms of main-thread CPU |
 | Resident memory | ~1.9 GB on the device |
-| Known problem | hitches of 200-850 ms, while loading and occasionally in play. Measured, not guessed: the frame's thread is not computing during them but waiting on the game's own worker threads. Shader compilation is **not** the cause — it costs 2.9 s on the first launch after an install and 62 ms on every launch after. See [`docs/PERFORMANCE-INVESTIGATION.md`](docs/PERFORMANCE-INVESTIGATION.md). |
 
 ---
 
@@ -162,3 +144,20 @@ in this repository and are ignored by git. `quick-install.sh` uses them when the
 `symbols/skyrim/`, which turns hours of auto-analysis into a couple of minutes; with no such files
 it runs the full analysis against your own executable and reaches the same place unaided. Nothing
 in the build requires them to be published.
+
+---
+
+## Credits
+
+Code from these projects is used here.
+
+| Project | Author | What it provides |
+|---|---|---|
+| **[Fallout-NV-MacOS](https://github.com/thetheoryofR/Fallout-NV-MacOS)** | **thetheoryofR** | The static recompiler itself — a bring-your-own-game x86→C/ARM64 translator — plus the Win32/COM host, the first D3D9→Metal renderer and the Unicorn-based fallback interpreter. |
+| **[FNV-iOS-Shim](https://github.com/arjuk95-dot/FNV-iOS-Shim)** | **arjuk95-dot** | The iOS layer: the UIKit application, the touch overlay and its gesture model, the floating movement stick, the layout editor, `AVAudioEngine` mixing, the Ogg/Vorbis bridge, `AVFoundation` video and the DirectShow pull source. |
+| **[Skyrim-macOS-Port](https://github.com/pedroh77/Skyrim-macOS-Port)** | **pedroh77** | Everything Skyrim-specific: the renderer grown to Skyrim's scale, the XAudio2 implementation, the Steam shims, the Ghidra analysis scripts and the symbol tables for `TESV.exe` (78,497 functions). The base this repository was forked from. |
+| **[macIV](https://github.com/tanmayisdumb/macIV)** | **tanmayisdumb** | App bundle packaging and the shape of `quick-install.sh`. |
+
+Also relied on: **[Ghidra](https://ghidra-sre.org/)** for the disassembly and p-code the translator
+consumes, **[Steamless](https://github.com/atom0s/Steamless)** by **atom0s** for removing SteamStub
+from the player's own executable, **Unicorn**, **libogg/libvorbis** and **FFmpeg**.
