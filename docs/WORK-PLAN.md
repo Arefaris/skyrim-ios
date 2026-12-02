@@ -496,6 +496,54 @@ The two layout-editor bugs from the phone (roadmap item 5): the movement stick c
 because it is a zone rather than a control, and the editor's own top bar covers the buttons
 underneath it on a small screen.
 
+## 7. The iPad froze in play, and it was one SSE instruction the translator never lowered
+
+**2 December, found in `Documents/fnv.log` after the freeze.** Not a crash. The last frame line is
+`[metal] frame 18762` at a steady 60 fps and 1,133 draws, nothing was ever presented after it, and the
+process stayed alive long enough to take the move to the background and try to save its pipeline cache
+(that write failed with `expecting 'fragment' stage in pipeline no. '104'`, which is item 4's old
+half-of-the-writes-are-thrown-away bullet and not the freeze). One line earlier:
+
+```
+[host] TRAP (thread 11): unsupported/not emitted at 0xaf9b90 (EIP~0x63152a, stack_return=0xaf9f96)
+[thread] completed tid=11 start=0xa4b4a0 exit=0x42b
+```
+
+A worker thread -- the same kind that had already come and gone twice in that session, as tids 9 and 14 --
+called `0xaf9b90` from `0xaf9f30`, landed on a trap stub and exited. Whatever waited on its result waited
+for ever: that is the freeze, and it is why the game hangs rather than dies.
+
+**Why a stub was there at all.** The static recompilation emitted 78,501 functions and skipped six, and
+`emit_report.json` names the reason for each: four contain `sqrtps`, one `psllw`, one `packssdw`. Ghidra
+models those three as CALLOTHER, which `emit.py` has to lower by hand and did not, and a skipped function
+that anything calls still has to link -- so it became
+`void g_af9b90(CPU *c){rt_trap(c,TRAP_UNSUPPORTED,0xaf9b90u);}`. On the Mac that is survivable, because
+`fallback.c` interprets such a function under Unicorn. iOS grants no JIT memory, so `tools/build_ios.py`
+leaves Unicorn out and `rt_dispatch.c`'s weak `rt_fallback` traps instead. The same scene plays on the Mac
+and freezes on the iPad, and nothing in the log says which scene it was.
+
+**Fixed, and the whole class with it.** `SQRTPS`, `PSLLW` and `PACKSSDW` are lowered in `rt.h` beside the
+`MINPS`/`DIVPS`/`RSQRTPS` helpers that were already there, one line each in `emit.py`'s table. After
+re-emitting from the cached `all.jsonl` (no Ghidra needed): **78,507 emitted, 0 skipped**, and `stubs.c` is
+down to `0x727004` and `0x864a10`, which are not instructions -- they are entries declared callable that
+were never an instruction start in their function. `emit.py` writes a file only when its text changes, so
+eight files moved: `table.c`, `stubs.c` and five translation units, which is what the object cache then
+recompiled.
+
+`tests/sse_callother_test.py` feeds `emit.py` one synthetic function per operation in the exact CALLOTHER
+shape Ghidra's dump gives for them, compiles the result and runs it. The expected values are the
+instructions' own: the exact root of each lane (`sqrtps` is not the approximation `rsqrtps` is), a 16-bit
+shift whose count *clears* the lane past 15 rather than wrapping or being undefined as C's would, and a
+signed saturating pack that takes the destination's dwords as the low four words and the source's as the
+high four. Each input register is seeded so that a lowering reading the wrong operand fails the test; that
+is the mistake worth guarding against here, since all three take the destination as their first p-code input.
+
+**Unverified.** Which code path reached that function, and so whether the Low preset applied minutes
+earlier opened it: nothing in the log says, and no TRAP appears in any of the twelve earlier device logs.
+The fix removes the stub either way. Not yet seen on the device.
+
+---
+
 ---
 
 ## Loose ends from the tooling, worth half an hour

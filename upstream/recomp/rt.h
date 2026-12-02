@@ -150,12 +150,36 @@ static inline U MOVMSKPS(U x) { U r = 0; for (int i = 0; i < 4; i++) r |= ((x >>
 static inline U MINPS(U a, U b) { U r = a; for (int i = 0; i < 4; i++) { float x = LANEF(a, i), y = LANEF(b, i); r = SETF(r, i, x < y ? x : y); } return r; }
 static inline U MAXPS(U a, U b) { U r = a; for (int i = 0; i < 4; i++) { float x = LANEF(a, i), y = LANEF(b, i); r = SETF(r, i, x > y ? x : y); } return r; }
 static inline U DIVPS(U a, U b) { U r = a; for (int i = 0; i < 4; i++) r = SETF(r, i, (float)FG(FBIN(/, (U)(uint32_t)(a >> (32 * i)), 4, (U)(uint32_t)(b >> (32 * i)), 4, 4), 4)); return r; }
+// x86 SQRTPS: the exact root of all four lanes. Unlike the RSQRT/RCP pair below there is
+// nothing to approximate here, and a negative lane gives NaN, which is what the hardware
+// returns too.
+static inline U SQRTPS(U s) { U r = s; for (int i = 0; i < 4; i++) r = SETF(r, i, sqrtf(LANEF(s, i))); return r; }
 // RSQRT/RCP: hardware gives a ~12-bit approximation that differs between CPU vendors; the exact
 // value is a legal result and is what the reference emulator produces.
 static inline U RSQRTPS(U s) { U r = s; for (int i = 0; i < 4; i++) r = SETF(r, i, 1.0f / sqrtf(LANEF(s, i))); return r; }
 static inline U RCPPS(U s) { U r = s; for (int i = 0; i < 4; i++) r = SETF(r, i, 1.0f / LANEF(s, i)); return r; }
 static inline U RSQRTSS(U d, U s) { return SETF(d, 0, 1.0f / sqrtf(LANEF(s, 0))); }
 static inline U PADDUSW(U a, U b) { U r = 0; for (int i = 0; i < 8; i++) { uint32_t x = (uint32_t)(a >> (16 * i)) & 0xffff, y = (uint32_t)(b >> (16 * i)) & 0xffff, z = x + y; r |= (U)(z > 0xffff ? 0xffff : z) << (16 * i); } return r; }
+// x86 PSLLW: eight 16-bit lanes shifted left by one count, which is not C's shift. The count
+// is the whole operand rather than its low bits, so a count above 15 clears every lane
+// instead of wrapping round or being undefined.
+static inline U PSLLW(U a, U n) {
+    if (n > 15) return 0;
+    U r = 0;
+    for (int i = 0; i < 8; i++) { uint32_t x = (uint32_t)(a >> (16 * i)) & 0xffffu; r |= (U)((x << (unsigned)n) & 0xffffu) << (16 * i); }
+    return r;
+}
+// x86 PACKSSDW: four signed dwords from each operand saturated into eight signed words --
+// the destination's own dwords take the low half, the source's the high half.
+static inline U PACKSSDW(U a, U b) {
+    U r = 0;
+    for (int i = 0; i < 8; i++) {
+        int32_t v = (int32_t)(uint32_t)((i < 4 ? a : b) >> (32 * (i & 3)));
+        uint16_t w = (uint16_t)(int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        r |= (U)w << (16 * i);
+    }
+    return r;
+}
 
 // ---- fast path (narrow values, cached registers) ----------------------------------------------
 typedef uint64_t V;
