@@ -13,6 +13,7 @@ int d3d9_surface_load(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32
 int d3d9_surface_load_fmt(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32_t w, uint32_t h,
                           uint32_t src_fmt);
 void host_path(const char *win, char *out, size_t n);
+int d3d9_surface_desc(uint32_t s, uint32_t *w, uint32_t *h, uint32_t *fmt, uint32_t *usage, uint32_t *pool);
 
 static float *M(uint32_t a) { return (float *)(void *)(MEM + a); }
 static float FARG(CPU *c, int i) { uint32_t b = ARG(c, i); float f; memcpy(&f, &b, 4); return f; }
@@ -246,16 +247,40 @@ static void D3DXLoadSurfaceFromMemory_(CPU *c) {
 // That makes it the first suspect for the black face of 2 December (WORK-PLAN item 14): a head's
 // tint is composited and has to reach the head's texture, while body textures come straight from
 // DDS through dds_load, which works -- the same shape as the interface-colour bug, which was also
-// one argument ignored in one d3dx stub. Logged instead of reasoned about: the next run says
-// whether this is reached at all, how often, and from where.
-// TODO(M3): blit through the backend.
+// one argument ignored in one d3dx stub.
+//
+// What is logged is what decides the implementation, so that one run settles it instead of two
+// guesses. Both surfaces' size, format, usage and pool say whether this is a GPU target that
+// d3d_backend_stretch can blit or bytes in this process that have to be read, converted and
+// written; the two rectangles say whether the whole surface is copied -- stretch ignores
+// rectangles outright -- or a sub-rectangle, which would need real rect handling before any of
+// this helps. The filter says whether the copy also scales.
+// TODO(M3): blit through the backend, once the log above says which kind.
+static void surf_note(char *out, size_t n, uint32_t s, uint32_t rect) {
+    uint32_t w = 0, h = 0, fmt = 0, usage = 0, pool = 0;
+    if (!d3d9_surface_desc(s, &w, &h, &fmt, &usage, &pool)) { snprintf(out, n, "%#x (not a surface)", s); return; }
+    // A FourCC format reads as four printable bytes, little end first: 'DXT5', 'ATI2'.
+    const unsigned char *b = (const unsigned char *)&fmt;
+    char f[24];
+    if (b[0] >= 0x20 && b[0] <= 0x7e && b[1] >= 0x20 && b[1] <= 0x7e && b[2] >= 0x20 && b[2] <= 0x7e && b[3] >= 0x20 && b[3] <= 0x7e)
+        snprintf(f, sizeof f, "'%c%c%c%c'", b[0], b[1], b[2], b[3]);
+    else
+        snprintf(f, sizeof f, "%u", fmt);
+    char r[48];
+    if (rect) snprintf(r, sizeof r, "(%u,%u)-(%u,%u)", G32(rect), G32(rect + 4), G32(rect + 8), G32(rect + 12));
+    else snprintf(r, sizeof r, "whole");
+    snprintf(out, n, "%#x %ux%u fmt=%s usage=%#x pool=%u rect=%s", s, w, h, f, usage, pool, r);
+}
 static void D3DXLoadSurfaceFromSurface_(CPU *c) {
     static unsigned seen;
     unsigned n = __atomic_fetch_add(&seen, 1, __ATOMIC_RELAXED);
-    if (n < 16 || (n < 4096 && n % 256 == 0))
-        fprintf(stderr, "[d3dx] LoadSurfaceFromSurface dst=%#x src=%#x caller=%#x ignored, "
-                        "the destination keeps whatever it held (call %u)\n",
-                ARG(c, 0), ARG(c, 3), G32(REG(c, R_ESP)), n + 1);
+    if (n < 16 || (n < 4096 && n % 256 == 0)) {
+        char dst[160], src[160];
+        surf_note(dst, sizeof dst, ARG(c, 0), ARG(c, 2));
+        surf_note(src, sizeof src, ARG(c, 3), ARG(c, 5));
+        fprintf(stderr, "[d3dx] LoadSurfaceFromSurface ignored (call %u): dst %s <- src %s filter=%#x caller=%#x\n",
+                n + 1, dst, src, ARG(c, 6), G32(REG(c, R_ESP)));
+    }
     RET(c, 0, 8);
 }
 static void D3DXSaveTextureToFileA_(CPU *c) { fprintf(stderr, "[d3dx] SaveTextureToFile(%s) ignored\n", GSTR(ARG(c, 0))); RET(c, 0, 4); }

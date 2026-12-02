@@ -879,6 +879,21 @@ static int fmt32_is_bgra(uint32_t f) { return f == 21 || f == 22; }   // A8R8G8B
 int d3d9_surface_load_fmt(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32_t w, uint32_t h,
                           uint32_t src_fmt);
 
+// What a surface is, for a caller outside this file. d3dx9.c's LoadSurfaceFromSurface needs these
+// five to say which kind of copy it would have to make: the size and format decide whether a
+// conversion is involved, and the usage and pool decide whether the pixels are a GPU target (a
+// backend blit) or bytes in this process (a read, convert and write). Nothing is pinned here --
+// pinning allocates, and a diagnostic must not change what it measures.
+int d3d9_surface_desc(uint32_t s, uint32_t *w, uint32_t *h, uint32_t *fmt, uint32_t *usage, uint32_t *pool) {
+    if (!s || OBJ_KIND(s) != K_SURF) return 0;
+    if (w) *w = G32(OBJ_F(s, S_W));
+    if (h) *h = G32(OBJ_F(s, S_H));
+    if (fmt) *fmt = G32(OBJ_F(s, S_FMT));
+    if (usage) *usage = G32(OBJ_F(s, S_USAGE));
+    if (pool) *pool = G32(OBJ_F(s, S_POOL));
+    return 1;
+}
+
 int d3d9_surface_load(uint32_t s, const uint8_t *src, uint32_t src_pitch, uint32_t w, uint32_t h) {
     return d3d9_surface_load_fmt(s, src, src_pitch, w, h, 0);
 }
