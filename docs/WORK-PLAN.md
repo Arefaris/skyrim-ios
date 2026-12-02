@@ -328,6 +328,46 @@ between Medium and High, and a shadow-blur value higher than even VeryHigh asks 
 the game or in our settings tells the player any of this, which is the point of this item. When
 the settings screen lands it should show which preset is active, and "Custom" when none is.
 
+**Built 2 December 2026; not yet seen on the device.** The settings screen now has a *Game
+graphics* section (quality preset, and under it the sentence that says which preset the file is or
+"Custom" and what differs), a *Detail* section (texture detail, anisotropy, shadow resolution and
+distance, draw distance, trees, grass, water reflections) and *Rendering* (render scale, upscaler,
+anti-aliasing, unchanged apart from its note). Code in `ios/FNVGameGraphics.*`, behaviour,
+decisions and the iPad check in `TOUCH-SETTINGS.md`, "Game graphics". Everything the game reads from the
+INI is a next-launch setting and the screen says so, including what the running game started with.
+
+**Corrected 2 December -- five things the item above got wrong or left out:**
+
+* **The presets cannot be "applied as whole files".** `low.ini` and its siblings are fragments of 43
+  keys in eight sections; they hold no `[MAIN]`, `[Controls]`, `[AudioMenu]` or `iSize`. Copied over
+  `SkyrimPrefs.ini` one would erase the player's controls, volumes, gamepad switch and the render size,
+  and every hand-set value. A preset is merged key by key instead, which keeps everything else.
+* **Two rows of the table are not hand edits.** `iBlurDeferredShadowMask=5`, `fShadowDistance=2500` and
+  `bTreesReceiveShadows=0` are the shipped default file's own values, and `bTreesReceiveShadows` is in none of the
+  four preset files (the "low: 0" above is the default's, not Low's). Going by the table, what someone chose
+  is `iTexMipMapSkip=1` and `iMaxAnisotropy=4`. The file is still Custom, and not near any preset: the default
+  file lacks 15 of the 40 settings a preset states, so it is 24 to 39 settings from each of the four. (The
+  iPad's file was not read; this is the table's five rows laid over the shipped default.)
+* **The macOS launcher's presets are not these presets.** Its table is hand-tuned and benchmarked and
+  differs from the shipped files (its Low: anisotropy 0, shadow distance 1500; `low.ini`: 1 and 2000). The screen follows
+  the shipped files. Whether the Mac should too is open.
+* **Three of the preset's keys are deliberately not taken: `iMultiSample`, `iWaterMultisamples`,
+  `bFXAAEnabled`.** The D3D9 layer hands the game's multisample type to Metal as a real multisample target at
+  the render size, so Medium's 4x or High's 8x would multiply render-target memory; anti-aliasing is the
+  app's own setting.
+* **A file with Primary/Secondary shadow resolution but no `iShadowMapResolution` crashed the Mac**
+  (SESSION-REPORT-2026-11-19, section 8), and the shipped default is exactly that file. Every preset and every
+  shadow-resolution change now writes all three keys. The launch code does not add the key to a fresh seed;
+  whether the iPad's own file has it is the first thing to look at in the device check.
+
+**Still open in this item.** Seeing it on the iPad (the checklist is in `TOUCH-SETTINGS.md`), above all whether the
+game writes its own graphics values back over a change made while it runs, which would make the screen look
+as if it did nothing and was not verified. High and Very High on the A16 have never been run, and neither has
+anything in them that the macOS launcher does not write (`b30GrassVS`, HDR, the decal block, mesh and terrain
+LOD distances). Applying either is also the first time texture skip 0 is tried on the iPad since the early
+crashes; the screen asks before raising texture memory. No preset is recommended as a default: there is no measurement
+yet to say which one the A16 can hold.
+
 ## 4. The first use of an effect costs a hitch — and it is not the shader
 
 Reported: the first fire spell hitches every time — after reinstalling, after quitting and
@@ -456,3 +496,13 @@ The `iTexMipMapSkip` 0-versus-1 measurement left the Mac's `SkyrimPrefs.ini` at 
 own backup recorded `0`: the restore on exit did not fire. The value it was left at is the right
 one, which is luck rather than design. Any script that edits the player's configuration should be
 checked for the same hole.
+
+**Checked 2 December for the settings screen's write path** (`ios/FNVGameGraphics.*`): it has no restore
+step to forget, because it never writes a value temporarily; every change is one complete file, written
+atomically, read back, idempotent, with a copy of the original taken once before the first change and never
+replaced (`TOUCH-SETTINGS.md`, "Where it is written, and why it cannot leave the file wrong"). The
+scripts under `scripts/` and `tools/` were not audited.
+**Found there while looking, not fixed:** `macos/FNVApp.m`'s `applyIniSettings` writes the last section
+without a final newline and splits CRLF text on both characters, and the host's `WritePrivateProfileStringA`
+appends to an unterminated last line without a terminator. The Mac's own `SkyrimPrefs.ini` shows both: a blank
+line after most lines, and `bReflectSky=0iWaterReflectHeight=512` where two lines belong.
