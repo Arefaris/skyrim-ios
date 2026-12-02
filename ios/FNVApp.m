@@ -314,8 +314,11 @@ static uint16_t fnv_key_button(long code) {
     // Render scale, upscaler and AA come from the settings screen. The defaults are what used
     // to be hard-coded here (65% with MetalFX Spatial, no AA: an A16 has far less GPU headroom
     // than the M-series this engine was tested on). The scale also has to be written into
-    // SkyrimPrefs.ini, which is where the guest really takes its resolution from.
-    FNVSettingsConfigureDisplay(native, prefs);
+    // SkyrimPrefs.ini, which is where the guest really takes its resolution from. The game
+    // root is passed too: low.ini, medium.ini, high.ini and VeryHigh.ini sit next to TESV.exe,
+    // and the settings screen recognises and applies them from there. What the file holds once
+    // this returns is what the game is started with.
+    FNVSettingsConfigureDisplay(native, prefs, root.path);
     fprintf(stderr, "[display] render %ux%u -> output %ux%u\n",
             fnv_display_width(), fnv_display_height(), fnv_output_width(), fnv_output_height());
     fnv_audio_start();

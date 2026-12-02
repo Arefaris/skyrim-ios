@@ -23,6 +23,12 @@
 //                             what the guest rendered at.
 //   control size, opacity, camera sensitivity, stick radius, controls visibility
 //                             LIVE: plain properties on the overlay.
+//   everything the game itself reads out of SkyrimPrefs.ini (preset, texture detail, shadows,
+//   anisotropy, draw distance, trees, grass, water)
+//                             NEXT LAUNCH. Skyrim reads its INI once, when it starts. These are
+//                             not stored here at all: the file IS the setting, and FNVGameGraphics
+//                             (FNVGameGraphics.h) reads and merges it. This class only owns the
+//                             object, which FNVSettingsConfigureDisplay creates.
 //
 // The renderer only runs an upscaler when the picture it is given is not already the output
 // size, so at 100% render scale the upscaler setting has nothing to do; the screen says so.
@@ -47,6 +53,8 @@ typedef NS_ENUM(NSInteger, FNVControlsVisibility) {
 // depends on it; the behaviour follows fnv_pad_connected() either way.
 extern const BOOL FNVSettingsControllerDetectionWired;
 
+@class FNVGameGraphics;
+
 @interface FNVSettings : NSObject
 + (instancetype)shared;
 
@@ -58,6 +66,11 @@ extern const BOOL FNVSettingsControllerDetectionWired;
 // is pending.
 @property (nonatomic, readonly) NSInteger launchRenderScalePct;
 @property (nonatomic, readonly) BOOL renderScaleNeedsRestart;
+
+// The game's own graphics settings in SkyrimPrefs.ini, with the file this session started from
+// remembered. nil until FNVSettingsConfigureDisplay was given a prefs file that exists; the
+// settings screen then says so instead of offering controls that would write nowhere.
+@property (nonatomic, readonly) FNVGameGraphics *gameGraphics;
 
 // --- Controls ---------------------------------------------------------------------------
 @property (nonatomic) CGFloat controlScale;          // 0.6..1.6
@@ -87,8 +100,10 @@ extern const BOOL FNVSettingsControllerDetectionWired;
 // Called once at launch, on the main thread, before the guest starts: configures the display
 // from the saved scale and the renderer from the saved upscaler / AA, and writes the matching
 // iSize W / iSize H into `prefsPath` (SkyrimPrefs.ini; may be nil to skip). `native` is the
-// panel's pixel size.
-void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath);
+// panel's pixel size. `presetDirectory` is the folder with low.ini ... VeryHigh.ini, which is
+// the game root next to TESV.exe (may be nil: presets are then not offered). The file as it
+// stands after the write is what the game is started with, and is remembered as such.
+void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath, NSString *presetDirectory);
 
 @class FNVGameplayTouchView;
 // Wires the settings screen to the app: applies the saved control settings to `touch`, keeps

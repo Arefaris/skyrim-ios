@@ -92,7 +92,7 @@ def main():
             print('object cache: cleared, the key has changed',flush=True)
     name = 'FNVShimProbe' if probe else 'FNVGame'
     sources = [I/'FNVApp.m',I/'FNVGameplayTouchView.m',I/'FNVPad.c',I/'FNVDisplay.c',H/'d3d9_metal.m']
-    sources += [I/f for f in ('FNVSettings.m','FNVSettingsCoordinator.m','FNVSettingsViewController.m','FNVLayoutStore.m','FNVLayoutEditorController.m','FNVLayoutProfiles.m')]
+    sources += [I/f for f in ('FNVSettings.m','FNVGameGraphics.m','FNVSettingsCoordinator.m','FNVSettingsViewController.m','FNVLayoutStore.m','FNVLayoutEditorController.m','FNVLayoutProfiles.m')]
     if probe:
         sources += [I/'FNVProbe.c', I/'ProbeRuntime.c']
         sources += [H/(s+'.c') for s in ['d3d9','dinput','com','gheap','input','sm2msl']]

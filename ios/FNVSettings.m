@@ -1,4 +1,5 @@
 #import "FNVSettings.h"
+#import "FNVGameGraphics.h"
 #include "FNVDisplay.h"
 #include "FNVPad.h"
 #include <math.h>
@@ -12,6 +13,10 @@ const BOOL FNVSettingsControllerDetectionWired = NO;
 #define KEY(name) (@"fnv.settings." name)
 
 static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+@interface FNVSettings ()
+@property (nonatomic, readwrite) FNVGameGraphics *gameGraphics;
+@end
 
 @implementation FNVSettings {
     NSInteger _launchRenderScalePct;
@@ -180,53 +185,7 @@ static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (
 @end
 
 // ---- launch -------------------------------------------------------------------------------
-// Sets `key` to `value` in `[section]` of an INI, leaving every other byte alone, and reports
-// whether the file changed. Skyrim's INIs are Latin-1 and often CRLF; a line keeps its own
-// ending. Keys match case-insensitively, like GetPrivateProfile.
-static BOOL IniSet(NSString *path, NSString *section, NSArray<NSArray<NSString *> *> *pairs) {
-    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSISOLatin1StringEncoding error:NULL];
-    if (!text) return NO;
-    NSMutableArray<NSString *> *lines = [[text componentsSeparatedByString:@"\n"] mutableCopy];
-    NSString *eol = [text containsString:@"\r\n"] ? @"\r" : @"";
-    NSMutableSet<NSString *> *done = [NSMutableSet set];
-    BOOL inside = NO; NSInteger lastInside = -1, sectionLine = -1;
-    for (NSInteger i = 0; i < (NSInteger)lines.count; i++) {
-        NSString *t = [lines[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if ([t hasPrefix:@"["]) {
-            inside = [t.lowercaseString isEqualToString:
-                      [NSString stringWithFormat:@"[%@]", section.lowercaseString]];
-            if (inside) sectionLine = i;
-            continue;
-        }
-        if (!inside) continue;
-        if (t.length) lastInside = i;
-        NSRange eq = [t rangeOfString:@"="];
-        if (eq.location == NSNotFound) continue;
-        NSString *k = [[t substringToIndex:eq.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-        for (NSArray<NSString *> *p in pairs) {
-            if ([k caseInsensitiveCompare:p[0]] != NSOrderedSame) continue;
-            lines[i] = [NSString stringWithFormat:@"%@=%@%@", p[0], p[1], eol];
-            [done addObject:p[0]];
-        }
-    }
-    NSMutableArray<NSString *> *missing = [NSMutableArray array];
-    for (NSArray<NSString *> *p in pairs)
-        if (![done containsObject:p[0]]) [missing addObject:[NSString stringWithFormat:@"%@=%@%@", p[0], p[1], eol]];
-    if (missing.count) {
-        if (sectionLine >= 0) {
-            NSInteger at = (lastInside >= 0 ? lastInside : sectionLine) + 1;
-            for (NSString *m in missing) [lines insertObject:m atIndex:(NSUInteger)at++];
-        }
-    }
-    NSString *out = [lines componentsJoinedByString:@"\n"];
-    if (missing.count && sectionLine < 0)
-        out = [out stringByAppendingFormat:@"%@[%@]%@\n%@\n", [out hasSuffix:@"\n"] ? @"" : @"\n",
-               section, eol, [missing componentsJoinedByString:@"\n"]];
-    if ([out isEqualToString:text]) return NO;
-    return [out writeToFile:path atomically:YES encoding:NSISOLatin1StringEncoding error:NULL];
-}
-
-void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath) {
+void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath, NSString *presetDirectory) {
     FNVSettings *s = FNVSettings.shared;
     fnv_display_configure_scaled((unsigned)native.width, (unsigned)native.height,
                                  (unsigned)s.renderScalePct);
@@ -236,21 +195,35 @@ void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath) {
     // The guest sizes its device from iSize W / iSize H in this file, so this is the only
     // thing that makes the scale real. The macOS launcher writes the same two keys; here
     // nothing did, and the scale configured above reached only the output size and a few
-    // fallbacks. A backup is kept once, because on the Mac the file is shared with the real
-    // game install.
-    if (!prefsPath.length) return;
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *backup = [prefsPath stringByAppendingString:@".before-ios-settings"];
-    if ([fm fileExistsAtPath:prefsPath] && ![fm fileExistsAtPath:backup])
-        [fm copyItemAtPath:prefsPath toPath:backup error:NULL];
-    BOOL wrote = IniSet(prefsPath, @"Display", @[
-        @[@"iSize W", [NSString stringWithFormat:@"%u", fnv_display_width()]],
-        @[@"iSize H", [NSString stringWithFormat:@"%u", fnv_display_height()]],
-    ]);
+    // fallbacks. FNVIniMergeFile keeps a copy of the original once, before the first change,
+    // because on the Mac the file is shared with the real game install, and touches nothing
+    // else: not another key, comment or line ending.
+    BOOL haveFile = prefsPath.length && [NSFileManager.defaultManager fileExistsAtPath:prefsPath];
+    FNVIniWrite wrote = FNVIniWriteUnchanged;
+    if (haveFile)
+        wrote = FNVIniMergeFile(prefsPath, @[
+            [FNVIniEntry section:@"Display" key:@"iSize W" value:[NSString stringWithFormat:@"%u", fnv_display_width()]],
+            [FNVIniEntry section:@"Display" key:@"iSize H" value:[NSString stringWithFormat:@"%u", fnv_display_height()]],
+        ], @".before-ios-settings");
     fprintf(stderr, "[settings] render scale %ld%%, upscaler=%s, aa=%s, controls=%s; iSize %ux%u %s\n",
             (long)s.renderScalePct, s.upscaler ? "metalfx" : "bilinear",
             s.antiAliasing == 1 ? "smaa" : (s.antiAliasing == 2 ? "fxaa" : "off"),
             s.controlsVisibility == FNVControlsAlways ? "always"
                 : (s.controlsVisibility == FNVControlsNever ? "never" : "automatic"),
-            fnv_display_width(), fnv_display_height(), wrote ? "written" : "unchanged");
+            fnv_display_width(), fnv_display_height(),
+            !haveFile ? "not written (no SkyrimPrefs.ini)"
+                      : (wrote == FNVIniWriteChanged ? "written" : (wrote == FNVIniWriteFailed ? "NOT written" : "unchanged")));
+
+    // What the game is about to be started with, for the settings screen to compare against and
+    // for the log: after this a change from the screen is "next launch", and this line says what
+    // "now" was. A missing file is not created here; the screen then offers no game graphics.
+    FNVGameGraphics *g = [[FNVGameGraphics alloc] initWithPrefsPath:prefsPath presetDirectory:presetDirectory];
+    if (g.available) {
+        [g captureLaunchState];
+        s.gameGraphics = g;
+        fprintf(stderr, "[settings] game graphics at launch: %s\n", [g summaryAtLaunch:YES].UTF8String);
+    } else {
+        s.gameGraphics = nil;
+        fprintf(stderr, "[settings] game graphics: no readable SkyrimPrefs.ini, the screen will not offer them\n");
+    }
 }
