@@ -552,28 +552,19 @@ Everything below was reported from an iPad session played against the build that
 and before the `sqrtps` fix of item 7 was installed, which matters for two of them. In rough order
 of how much they cost the player.
 
-## 8. An autosave sends the game into a boot that never ends -- blocker
+## 8. An autosave sent the game into a boot that never ended -- seen once, not being chased
 
-Reported: "the autosave went into forever boot". Two readings and the log tells them apart --
-either the launch that follows never gets past loading that save, or the save loads and the game
-never returns to play.
+Reported and set aside the same day by the owner: it happened once, the next launch was normal, and
+a one-off that recovered by itself is not worth hunting. Written down for the next time it is seen,
+not for now.
 
-**Read the log before touching anything, and read it without launching the app:** the game
-truncates `Documents/fnv.log` when it starts, so one launch destroys the evidence. `afcclient
---container dev.fnvshim.game.ZFKMK3658W get Documents/fnv.log <local>` is the whole procedure.
-
-What to look for first, in this order:
-
-1. `[host] TRAP ... unsupported/not emitted` -- item 7's freeze was exactly a worker thread dying on
-   an untranslated function, and a thread dying during a load is a load that never finishes. That
-   fix shipped in `e097153`, which was **not** on the device when this was reported, so the first
-   job is to repeat it on a build that has it.
-2. `TerminateProcess(0xc0000417)` with the footprint near 2048 MiB -- item 5's crash, which was
-   last seen on a save load and never explained.
-3. Neither: then it is a hang of our own, and the `[slow]` lines say which thread is waiting on
-   what, as they did for the pipeline-cache hitch.
-
-Done looks like: an autosave is written, the game is quit, and that save loads into play.
+If it does come back, the order is the only thing that matters: pull `Documents/fnv.log` **before
+launching again**. The game truncates it at startup, so a relaunch destroys the evidence -- which is
+what became of this one. Then read it for `[host] TRAP ... unsupported/not emitted` (item 7's freeze
+was a worker thread dying on an untranslated function, and a thread that dies during a load is a
+load that never finishes; that fix was not on the device when this happened) and for
+`TerminateProcess(0xc0000417)` with the footprint near 2048 MiB, which is item 5's crash and was
+also last seen on a save load.
 
 ## 9. The presets must not touch texture detail, and a fresh install starts at Low
 
@@ -639,7 +630,9 @@ Automatic starts working with no change to the settings screen, and
 
 ## 14. The player's face is black
 
-Reported from the device. **There is a candidate, and it is a stub we wrote:**
+Reported from the device: the face is black, and only the face -- that is the whole observation,
+and everything below it is ours rather than the report's. **There is a candidate, and it is a stub
+we wrote:**
 `D3DXLoadSurfaceFromSurface` in `upstream/recomp/host/d3dx9.c` was
 `static void D3DXLoadSurfaceFromSurface_(CPU *c) { RET(c, 0, 8); }` -- a no-op returning success,
 with a TODO. Three facts make it the first place to look:
@@ -650,9 +643,9 @@ with a TODO. Three facts make it the first place to look:
 * A destination surface is allocated **zeroed** (`d3d9.c`, "the first pin allocates them"), so a
   copy that does nothing leaves black, not stale pixels -- and we return `S_OK`, so the game has no
   reason to try another way.
-* It explains why a face and not a body. Skyrim composites a head's tint and the result has to
-  reach the head's texture; body and armour textures come straight from DDS through `dds_load`,
-  which works. This is the same shape as the solved interface-colour bug, which was also one
+* A path like this one fits something going wrong on a head alone. Skyrim composites a head's tint
+  and the result has to reach the head's texture, while body and armour textures come straight from
+  DDS through `dds_load`, which demonstrably works. This is the same shape as the solved interface-colour bug, which was also one
   argument ignored in one d3dx stub (`HANDOVER-COLOUR-BUG.md`), and that document's own lesson --
   that three-dimensional geometry takes another route -- is what makes this route the interesting
   one.
@@ -663,9 +656,9 @@ all. If it is, the fix is a real surface-to-surface blit through the backend, wh
 `d3d_backend_stretch` for `StretchRect` and `d3d9_surface_load_fmt` for the format conversion; if it
 is not, the suspicion is wrong and the hunt goes to the render-to-texture path instead.
 
-Still worth establishing on the device, because each answer rules out a different half: whether it
-is only the player's face or every face including NPCs; whether it is black in the race menu, in
-play, or both; and whether the rest of the body is right.
+Two things are still worth establishing on the device, because each rules out a different half:
+whether it is only the player's face or every face including NPCs, and whether it is black in the
+race menu, in play, or both.
 
 What to establish first, because each answer rules out a different half: whether it is only the
 player's face or every face including NPCs; whether it is black in the race menu, in play, or both;
