@@ -185,12 +185,46 @@ static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (
 @end
 
 // ---- launch -------------------------------------------------------------------------------
+
+// A new install starts at Low, once (FNVGameGraphics.h has the rules and the reasons). This is
+// where it is done, and where it is said in the log, which is what survives to be read.
+static void ApplyStartingGraphics(FNVGameGraphics *g) {
+    switch ([g applyStartingSettingsOnce]) {
+    case FNVStartingApplied:
+        // No copy when there was nothing to change: the file already held Low and Half.
+        if (g.backupExists)
+            fprintf(stderr, "[settings] starting graphics: Low preset and texture detail Half, once; the file as it was is kept as %s\n",
+                    g.backupPath.lastPathComponent.UTF8String);
+        else
+            fprintf(stderr, "[settings] starting graphics: the file already held the Low preset and texture detail Half; recorded, nothing written\n");
+        break;
+    case FNVStartingChoiceExists:
+        fprintf(stderr, "[settings] starting graphics: not applied, the file has already been changed from the settings screen (%s kept)\n",
+                g.backupPath.lastPathComponent.UTF8String);
+        break;
+    case FNVStartingNotPossible:
+        fprintf(stderr, "[settings] starting graphics: not applied (%s), will be tried again at the next launch\n",
+                (g.presetsAvailable ? @"the file could not be written" : g.presetProblem).UTF8String);
+        break;
+    case FNVStartingAlreadyDone:
+        break;
+    }
+}
+
 void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath, NSString *presetDirectory) {
     FNVSettings *s = FNVSettings.shared;
     fnv_display_configure_scaled((unsigned)native.width, (unsigned)native.height,
                                  (unsigned)s.renderScalePct);
     fnv_graphics_configure((int)s.upscaler, (int)s.antiAliasing);
     [s markLaunchedWith:s.renderScalePct];
+
+    // The game's graphics come first, before anything else is written to the file, so that when a
+    // new install is given its starting point the copy of the player's file taken first is the file
+    // as it was and not that file with the render size already changed. (The iSize backup below
+    // is a different copy: it is taken before iSize is first written, and so, on an install that
+    // starts here, from a file that already has the starting graphics in it.)
+    FNVGameGraphics *g = [[FNVGameGraphics alloc] initWithPrefsPath:prefsPath presetDirectory:presetDirectory];
+    if (g.available) ApplyStartingGraphics(g);
 
     // The guest sizes its device from iSize W / iSize H in this file, so this is the only
     // thing that makes the scale real. The macOS launcher writes the same two keys; here
@@ -217,7 +251,6 @@ void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath, NSString *p
     // What the game is about to be started with, for the settings screen to compare against and
     // for the log: after this a change from the screen is "next launch", and this line says what
     // "now" was. A missing file is not created here; the screen then offers no game graphics.
-    FNVGameGraphics *g = [[FNVGameGraphics alloc] initWithPrefsPath:prefsPath presetDirectory:presetDirectory];
     if (g.available) {
         [g captureLaunchState];
         s.gameGraphics = g;

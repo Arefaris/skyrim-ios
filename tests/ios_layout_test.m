@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 // FNVSettings asks whether a pad is connected. The real one lives in FNVPad.c, which drags in
 // the whole input layer; the test only needs to say yes or no.
@@ -622,6 +623,33 @@ static NSString *ValueIn(NSString *text, NSString *ident) {
     for (FNVIniEntry *e in FNVIniParse(text)) if ([e.ident isEqualToString:ident]) return e.value;
     return nil;
 }
+// The whole of the line that sets `key` (case-insensitively), with its own spelling, spacing and
+// line ending, or nil. "Byte-identical" for a setting means this string is unchanged.
+static NSString *RawLine(NSString *text, NSString *key) {
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSString *t = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSRange eq = [t rangeOfString:@"="];
+        if (eq.location != NSNotFound && ![t hasPrefix:@";"] &&
+            [[[t substringToIndex:eq.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] caseInsensitiveCompare:key] == NSOrderedSame)
+            return line;
+    }
+    return nil;
+}
+// `text` with every line that sets `key` removed.
+static NSString *WithoutLine(NSString *text, NSString *key) {
+    NSMutableArray<NSString *> *kept = [NSMutableArray array];
+    NSString *drop = RawLine(text, key);
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) if (!drop || ![line isEqualToString:drop]) [kept addObject:line];
+    return [kept componentsJoinedByString:@"\n"];
+}
+// The record that a prefs file has been given its starting graphics: a file beside it. Per
+// fixture, so no test can leave a record behind for the next one.
+static NSString *StartedPath(NSString *prefs) { return [prefs stringByAppendingString:FNVGameGraphics.startedSuffix]; }
+static void SetStarted(NSString *prefs, BOOL yes) {
+    if (yes) Put(StartedPath(prefs), @"started\n");
+    else [NSFileManager.defaultManager removeItemAtPath:StartedPath(prefs) error:NULL];
+}
+static BOOL IsStarted(NSString *prefs) { return [NSFileManager.defaultManager fileExistsAtPath:StartedPath(prefs)]; }
 
 // The four shipped preset files, as the keys they set: low.ini, medium.ini, high.ini, VeryHigh.ini.
 // 43 settings each, the same 43 in every file. The suite below is also run against the real files
@@ -672,6 +700,19 @@ static const PresetRow kPresetRows[] = {
     {"Decals", "uMaxSkinDecals",           {"0", "35", "50", "100"}},
     {"Decals", "uMaxSkinDecalPerActor",    {"0", "20", "40", "60"}},
 };
+
+// The 39 settings a preset applies: the 43 each file states, less anti-aliasing (three keys, the
+// app's own setting) and texture detail (the player's alone).
+static NSSet<NSString *> *AppliedPresetIDs(void) {
+    NSSet<NSString *> *notApplied = [NSSet setWithArray:@[@"display/imultisample", @"display/iwatermultisamples",
+                                                          @"display/bfxaaenabled", @"display/itexmipmapskip"]];
+    NSMutableSet<NSString *> *ids = [NSMutableSet set];
+    for (size_t i = 0; i < sizeof kPresetRows / sizeof kPresetRows[0]; i++) {
+        NSString *ident = [[NSString stringWithFormat:@"%s/%s", kPresetRows[i].section, kPresetRows[i].key] lowercaseString];
+        if (![notApplied containsObject:ident]) [ids addObject:ident];
+    }
+    return ids;
+}
 
 static NSString *PresetFileText(int p) {
     NSMutableString *t = [NSMutableString string]; const char *sec = "";
@@ -820,7 +861,7 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     [NSFileManager.defaultManager removeItemAtPath:[f.dir stringByAppendingPathComponent:@"medium.ini"] error:NULL];
     [g reload];
     CHECK(!g.presetsAvailable && [g.presetProblem containsString:@"medium.ini"], "%s: missing preset not reported: %s", label.UTF8String, g.presetProblem.UTF8String);
-    CHECK([g matchAtLaunch:NO].preset == FNVPresetCustom && ![g applyPreset:FNVPresetLow keepTextureDetail:NO],
+    CHECK([g matchAtLaunch:NO].preset == FNVPresetCustom && ![g applyPreset:FNVPresetLow],
           "%s: applied a preset with one missing", label.UTF8String);
     CHECK(![[FNVGameGraphics alloc] initWithPrefsPath:f.prefs presetDirectory:nil].presetsAvailable, "%s: no directory", label.UTF8String);
     [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
@@ -829,7 +870,7 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     f = MakeFixture(realRoot, defaults);
     g = [[FNVGameGraphics alloc] initWithPrefsPath:f.prefs presetDirectory:f.dir];
     FNVPresetMatch *m = [g matchAtLaunch:NO];
-    CHECK(m.preset == FNVPresetCustom && !m.isNearClosest && m.compared == 40 && m.differences.count > 20 && m.missing > 0,
+    CHECK(m.preset == FNVPresetCustom && !m.isNearClosest && m.compared == 39 && m.differences.count > 20 && m.missing > 0,
           "%s: default file: preset %ld near %d compared %lu differing %lu missing %lu", label.UTF8String, (long)m.preset,
           m.isNearClosest, (unsigned long)m.compared, (unsigned long)m.differences.count, (unsigned long)m.missing);
 
@@ -851,6 +892,15 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     CHECK([g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 1 && [g valueOfKnob:FNVKnobAnisotropy atLaunch:NO] == 4 &&
           [g valueOfKnob:FNVKnobShadowDistance atLaunch:NO] == 2500 && isnan([g valueOfKnob:FNVKnobShadowResolution atLaunch:NO]),
           "%s: knobs read the file wrongly (and the default has no iShadowMapResolution)", label.UTF8String);
+    // The owner applied Low to that file from the screen and it read "custom, closest Low with 1 of
+    // 40 settings differing", with texture detail 1 kept. Texture detail is no longer judged, so a
+    // Low file whose texture detail is whatever it is reads as Low, and applying Low over the
+    // device's file leaves its Half exactly as it was.
+    CHECK([g applyPreset:FNVPresetLow], "%s: apply Low to the device mixture", label.UTF8String);
+    m = [g matchAtLaunch:NO];
+    CHECK(m.preset == FNVPresetLow && m.differences.count == 0 && [g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 1 &&
+          [g valueOfKnob:FNVKnobAnisotropy atLaunch:NO] == 1 && [ValueIn(Slurp(f.prefs), @"display/isize w") isEqualToString:@"1416"],
+          "%s: the device mixture with Low applied reads as preset %ld (%lu differences)", label.UTF8String, (long)m.preset, (unsigned long)m.differences.count);
     Put(f.prefs, defaults);
     [g reload];
 
@@ -858,7 +908,7 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     // lowest, which is also the one that uses the least memory
     Put(f.prefs, @"[General]\nx=1\n"); [g reload];
     m = [g matchAtLaunch:NO];
-    CHECK(m.preset == FNVPresetCustom && m.closest == FNVPresetLow && m.differences.count == 40 && m.missing == 40,
+    CHECK(m.preset == FNVPresetCustom && m.closest == FNVPresetLow && m.differences.count == 39 && m.missing == 39,
           "%s: empty file: closest %ld with %lu differences", label.UTF8String, (long)m.closest, (unsigned long)m.differences.count);
     Put(f.prefs, defaults); [g reload];
 
@@ -867,20 +917,26 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     for (int p = 0; p < 4; p++) {
         Put(f.prefs, defaults); [g reload];
         [NSFileManager.defaultManager removeItemAtPath:g.backupPath error:NULL];
-        CHECK([g applyPreset:(FNVPresetLow + p) keepTextureDetail:NO], "%s: apply %s failed", label.UTF8String, names[(NSUInteger)p].UTF8String);
+        CHECK([g applyPreset:(FNVPresetLow + p)], "%s: apply %s failed", label.UTF8String, names[(NSUInteger)p].UTF8String);
         FNVPresetMatch *got = [g matchAtLaunch:NO];
         CHECK(got.preset == (FNVQualityPreset)p && got.differences.count == 0 && got.closest == (FNVQualityPreset)p,
               "%s: %s read back as %ld with %lu differences", label.UTF8String, names[(NSUInteger)p].UTF8String, (long)got.preset, (unsigned long)got.differences.count);
-        NSString *wantStatus = [NSString stringWithFormat:@"Your SkyrimPrefs.ini holds exactly the %@ preset (%@).",
+        NSString *wantStatus = [NSString stringWithFormat:@"Your SkyrimPrefs.ini holds the %@ preset (%@). Texture detail is not part of a preset; it is set under Detail.",
                                 names[(NSUInteger)p], FNVQualityPresetFileName((FNVQualityPreset)p)];
         CHECK([[g presetStatusText] isEqualToString:wantStatus], "%s: status for %s: %s", label.UTF8String,
               names[(NSUInteger)p].UTF8String, [g presetStatusText].UTF8String);
         NSString *after = Slurp(f.prefs);
         [touched removeAllObjects];
-        for (size_t i = 0; i < sizeof kPresetRows / sizeof kPresetRows[0]; i++)
-            [touched addObject:[[NSString stringWithFormat:@"%s/%s", kPresetRows[i].section, kPresetRows[i].key] lowercaseString]];
+        // The preset files state 43 keys; a preset applies 39 of them. Anti-aliasing and texture
+        // detail are left out of `touched` on purpose, so OtherLinesPreserved holds them to
+        // "this very line, byte for byte" like every line that is not graphics.
+        [touched addObjectsFromArray:AppliedPresetIDs().allObjects];
+        CHECK(touched.count == 39, "%s: the table of preset keys has %lu applied settings, not 39", label.UTF8String, (unsigned long)touched.count);
         [touched addObjectsFromArray:@[@"display/ishadowmapresolutionprimary", @"display/ishadowmapresolutionsecondary"]];
         CHECK(OtherLinesPreserved(defaults, after, touched), "%s: %s disturbed a line that is not its own", label.UTF8String, names[(NSUInteger)p].UTF8String);
+        CHECK([RawLine(after, @"iTexMipMapSkip") isEqualToString:RawLine(defaults, @"iTexMipMapSkip")],
+              "%s: %s wrote texture detail: '%s' became '%s'", label.UTF8String, names[(NSUInteger)p].UTF8String,
+              RawLine(defaults, @"iTexMipMapSkip").UTF8String, RawLine(after, @"iTexMipMapSkip").UTF8String);
         // The player's controls, volumes, gamepad switch and render size are untouched.
         CHECK([ValueIn(after, @"main/bgamepadenable") isEqualToString:@"1"] &&
               [ValueIn(after, @"controls/bmouseacceleration") isEqualToString:@"1"] && [ValueIn(after, @"audiomenu/fval0") isEqualToString:@"0.8000"] &&
@@ -897,19 +953,19 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
               ValueIn(after, @"display/bfxaaenabled") == nil, "%s: %s took an anti-aliasing key", label.UTF8String, names[(NSUInteger)p].UTF8String);
         // Idempotent: the same preset again changes no byte and takes no new backup.
         NSData *bytes = [NSData dataWithContentsOfFile:f.prefs];
-        CHECK([g applyPreset:(FNVPresetLow + p) keepTextureDetail:NO] && [[NSData dataWithContentsOfFile:f.prefs] isEqualToData:bytes],
+        CHECK([g applyPreset:(FNVPresetLow + p)] && [[NSData dataWithContentsOfFile:f.prefs] isEqualToData:bytes],
               "%s: %s applied twice is not the same file", label.UTF8String, names[(NSUInteger)p].UTF8String);
-        CHECK([g planForPreset:(FNVPresetLow + p) keepTextureDetail:NO].changes == 0, "%s: plan says there is still something to do", label.UTF8String);
+        CHECK([g changesForPreset:(FNVPresetLow + p)] == 0, "%s: plan says there is still something to do", label.UTF8String);
     }
 
     // ---- moving from one preset to another leaves exactly the other
     Put(f.prefs, defaults); [g reload];
-    [g applyPreset:FNVPresetVeryHigh keepTextureDetail:NO];
-    [g applyPreset:FNVPresetLow keepTextureDetail:NO];
+    [g applyPreset:FNVPresetVeryHigh];
+    [g applyPreset:FNVPresetLow];
     CHECK([g matchAtLaunch:NO].preset == FNVPresetLow, "%s: High then Low is not Low", label.UTF8String);
 
     // ---- a preset with one value moved by hand is Custom, and says which value
-    [g applyPreset:FNVPresetHigh keepTextureDetail:NO];
+    [g applyPreset:FNVPresetHigh];
     CHECK([g setKnob:FNVKnobAnisotropy value:4], "%s: set anisotropy", label.UTF8String);
     m = [g matchAtLaunch:NO];
     CHECK(m.preset == FNVPresetCustom && m.closest == FNVPresetHigh && m.isNearClosest && m.differences.count == 1 && m.missing == 0 &&
@@ -931,27 +987,80 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     m = [g matchAtLaunch:NO];
     CHECK(m.preset == FNVPresetCustom && m.missing == 1 && m.differences.count == 1 && m.differences[0].have == nil, "%s: a missing key passed", label.UTF8String);
     // The anti-aliasing keys are not judged: a file that says 8x MSAA is still the preset it matches.
-    [g applyPreset:FNVPresetHigh keepTextureDetail:NO];
+    [g applyPreset:FNVPresetHigh];
     Put(f.prefs, FNVIniApply(Slurp(f.prefs), @[[FNVIniEntry section:@"Display" key:@"iMultiSample" value:@"8"]]));
     [g reload];
     CHECK([g matchAtLaunch:NO].preset == FNVPresetHigh, "%s: iMultiSample counted against the preset", label.UTF8String);
 
-    // ---- texture detail: a preset that would raise texture memory says so, and can leave it alone
+    // ---- texture detail is the player's alone: no preset writes it, and none judges it
+    // Whatever the file holds -- every value the control offers, a spelling nobody would write, a
+    // value off the scale, a duplicate, and no such key at all -- applying any preset leaves that
+    // line byte-identical, and the file then reads as the preset applied.
+    NSArray<NSString *> *skipLines = @[@"iTexMipMapSkip=0", @"iTexMipMapSkip=1", @"iTexMipMapSkip=2", @"iTexMipMapSkip=3",
+                                       @"  iTexMipMapSkip = 1  ", @"iTexMipMapSkip=01", @"itexmipmapskip=0.0000", @"iTexMipMapSkip=banana", @""];
+    for (NSString *skipLine in skipLines) {
+        for (int p = 0; p < 4; p++) {
+            NSString *seeded = [defaults stringByReplacingOccurrencesOfString:@"iTexMipMapSkip=0" withString:skipLine.length ? skipLine : @"; no texture detail here"];
+            CHECK(![seeded isEqualToString:defaults] || [skipLine isEqualToString:@"iTexMipMapSkip=0"], "%s: fixture did not take '%s'", label.UTF8String, skipLine.UTF8String);
+            Put(f.prefs, seeded); [g reload];
+            NSString *was = RawLine(seeded, @"iTexMipMapSkip");
+            CHECK([g applyPreset:(FNVPresetLow + p)], "%s: apply %s over '%s'", label.UTF8String, names[(NSUInteger)p].UTF8String, skipLine.UTF8String);
+            NSString *now = RawLine(Slurp(f.prefs), @"iTexMipMapSkip");
+            CHECK((was == nil && now == nil) || [was isEqualToString:now], "%s: %s over '%s' rewrote it as '%s'", label.UTF8String,
+                  names[(NSUInteger)p].UTF8String, skipLine.UTF8String, now.UTF8String);
+            CHECK([g matchAtLaunch:NO].preset == (FNVQualityPreset)p, "%s: %s over '%s' reads as preset %ld", label.UTF8String,
+                  names[(NSUInteger)p].UTF8String, skipLine.UTF8String, (long)[g matchAtLaunch:NO].preset);
+        }
+    }
+    // The preset files' own texture detail is irrelevant to which preset a file is: low.ini says
+    // half and the others say full, and every combination reads as the preset it is.
+    for (int p = 0; p < 4; p++)
+        for (int skip = 0; skip <= 2; skip++) {
+            Put(f.prefs, defaults); [g reload];
+            [g applyPreset:(FNVPresetLow + p)]; [g setKnob:FNVKnobTextureSkip value:skip];
+            m = [g matchAtLaunch:NO];
+            CHECK(m.preset == (FNVQualityPreset)p && m.differences.count == 0 && [g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == skip,
+                  "%s: %s with texture detail %d reads as preset %ld (%lu differences)", label.UTF8String, names[(NSUInteger)p].UTF8String, skip,
+                  (long)m.preset, (unsigned long)m.differences.count);
+            CHECK(([[g presetStatusText] hasPrefix:[NSString stringWithFormat:@"Your SkyrimPrefs.ini holds the %@ preset", names[(NSUInteger)p]]]),
+                  "%s: %s with texture detail %d does not say it holds the preset: %s", label.UTF8String, names[(NSUInteger)p].UTF8String, skip, [g presetStatusText].UTF8String);
+        }
+    // And the preset files themselves, used as the prefs file, read as what they are with any texture detail.
+    for (int p = 0; p < 4; p++) {
+        NSString *presetText = Slurp([f.dir stringByAppendingPathComponent:@[@"low.ini", @"medium.ini", @"high.ini", @"VeryHigh.ini"][(NSUInteger)p]]);
+        for (NSString *skip in @[@"0", @"1", @"2"]) {
+            Put(f.prefs, FNVIniApply(presetText, @[[FNVIniEntry section:@"Display" key:@"iTexMipMapSkip" value:skip]])); [g reload];
+            CHECK([g matchAtLaunch:NO].preset == (FNVQualityPreset)p, "%s: %s.ini with texture detail %s reads as preset %ld", label.UTF8String,
+                  names[(NSUInteger)p].UTF8String, skip.UTF8String, (long)[g matchAtLaunch:NO].preset);
+        }
+        Put(f.prefs, WithoutLine(presetText, @"iTexMipMapSkip")); [g reload];
+        CHECK(RawLine(Slurp(f.prefs), @"iTexMipMapSkip") == nil && [g matchAtLaunch:NO].preset == (FNVQualityPreset)p,
+              "%s: %s.ini without a texture detail key reads as preset %ld", label.UTF8String, names[(NSUInteger)p].UTF8String, (long)[g matchAtLaunch:NO].preset);
+    }
+    // A preset file need not state texture detail at all: it is not what the controls read from it.
+    {
+        Fixture bare = MakeFixture(realRoot, defaults);
+        for (NSString *name in @[@"low.ini", @"medium.ini", @"high.ini", @"VeryHigh.ini"]) {
+            NSString *path = [bare.dir stringByAppendingPathComponent:name];
+            Put(path, WithoutLine(Slurp(path), @"iTexMipMapSkip"));
+        }
+        FNVGameGraphics *bareG = [[FNVGameGraphics alloc] initWithPrefsPath:bare.prefs presetDirectory:bare.dir];
+        CHECK(bareG.presetsAvailable && [bareG applyPreset:FNVPresetHigh] && [bareG matchAtLaunch:NO].preset == FNVPresetHigh,
+              "%s: presets that do not state texture detail were refused (%s)", label.UTF8String, bareG.presetProblem.UTF8String);
+        [NSFileManager.defaultManager removeItemAtPath:bare.dir error:NULL];
+    }
+    // The preset sentence stays quiet about texture detail when it is the only thing that differs
+    // from the preset, because it is not a difference: nothing in the "differs in" list is texture.
     Put(f.prefs, defaults); [g reload];
-    [g setKnob:FNVKnobTextureSkip value:1];
-    CHECK([g planForPreset:FNVPresetMedium keepTextureDetail:NO].raisesTextureMemory, "%s: Medium over skip 1 not flagged", label.UTF8String);
-    CHECK(![g planForPreset:FNVPresetMedium keepTextureDetail:YES].raisesTextureMemory, "%s: keep still flagged", label.UTF8String);
-    CHECK(![g planForPreset:FNVPresetLow keepTextureDetail:NO].raisesTextureMemory, "%s: Low also says skip 1", label.UTF8String);
-    CHECK([g planForPreset:FNVPresetHigh keepTextureDetail:NO].textureSkipNow == 1 && [g planForPreset:FNVPresetHigh keepTextureDetail:NO].textureSkipThen == 0,
-          "%s: plan skip numbers", label.UTF8String);
-    CHECK([g applyPreset:FNVPresetMedium keepTextureDetail:YES], "%s: apply keep", label.UTF8String);
-    m = [g matchAtLaunch:NO];
-    CHECK([g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 1 && m.preset == FNVPresetCustom && m.closest == FNVPresetMedium &&
-          m.differences.count == 1 && [m.differences[0].key isEqualToString:@"iTexMipMapSkip"], "%s: keep did not keep", label.UTF8String);
+    [g applyPreset:FNVPresetHigh]; [g setKnob:FNVKnobTextureSkip value:2]; [g setKnob:FNVKnobAnisotropy value:4];
+    CHECK([[g presetStatusText] containsString:@"It differs in iMaxAnisotropy 4 (High: 8)."] && ![[g presetStatusText] containsString:@"TexMip"],
+          "%s: texture detail named as a difference: %s", label.UTF8String, [g presetStatusText].UTF8String);
+    CHECK([g changesForPreset:FNVPresetHigh] == 1, "%s: High over anisotropy 4 and Quarter textures changes %lu settings", label.UTF8String,
+          (unsigned long)[g changesForPreset:FNVPresetHigh]);
 
     // ---- groups move together, and read Custom when they match nothing
     Put(f.prefs, defaults); [g reload];
-    [g applyPreset:FNVPresetLow keepTextureDetail:NO];
+    [g applyPreset:FNVPresetLow];
     CHECK([g presetOfGroup:FNVGroupWater atLaunch:NO] == FNVPresetLow && [g presetOfGroup:FNVGroupGrass atLaunch:NO] == FNVPresetLow, "%s: groups after Low", label.UTF8String);
     CHECK([g setGroup:FNVGroupWater toPreset:FNVPresetHigh], "%s: set group", label.UTF8String);
     CHECK([g presetOfGroup:FNVGroupWater atLaunch:NO] == FNVPresetHigh && [g presetOfGroup:FNVGroupGrass atLaunch:NO] == FNVPresetLow &&
@@ -991,12 +1100,12 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     CHECK([g setKnob:FNVKnobAnisotropy value:8] && [g valueOfKnob:FNVKnobAnisotropy atLaunch:NO] == 8, "%s: no-op set", label.UTF8String);
     if ([ValueIn(defaults, @"display/imaxanisotropy") isEqualToString:@"8"])
         CHECK(!g.backupExists, "%s: a change that changed nothing made a backup", label.UTF8String);
-    CHECK([g applyPreset:FNVPresetMedium keepTextureDetail:NO], "%s: apply", label.UTF8String);
+    CHECK([g applyPreset:FNVPresetMedium], "%s: apply", label.UTF8String);
     CHECK(g.backupExists && [[NSData dataWithContentsOfFile:g.backupPath] isEqualToData:original] &&
           [g.backupPath hasSuffix:@"SkyrimPrefs.ini.before-ios-graphics"], "%s: backup is not the original", label.UTF8String);
     // The player edits the file by hand, then changes something here: the backup stays the original.
     Put(f.prefs, FNVIniApply(Slurp(f.prefs), @[[FNVIniEntry section:@"Display" key:@"fGamma" value:@"1.2"]])); [g reload];
-    [g applyPreset:FNVPresetHigh keepTextureDetail:NO];
+    [g applyPreset:FNVPresetHigh];
     CHECK([[NSData dataWithContentsOfFile:g.backupPath] isEqualToData:original], "%s: backup overwritten", label.UTF8String);
     [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
 
@@ -1006,11 +1115,11 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     [g setKnob:FNVKnobAnisotropy value:4];
     [g captureLaunchState];
     CHECK(![g changedSinceLaunch] && [g valueOfKnob:FNVKnobAnisotropy atLaunch:YES] == 4, "%s: launch state", label.UTF8String);
-    [g applyPreset:FNVPresetMedium keepTextureDetail:NO];
+    [g applyPreset:FNVPresetMedium];
     CHECK([g changedSinceLaunch] && [g knobChangedSinceLaunch:FNVKnobAnisotropy] && [g groupChangedSinceLaunch:FNVGroupWater],
           "%s: change not pending", label.UTF8String);
     CHECK([[g presetStatusText] hasSuffix:@"\nRestart the game to apply. It is running with Custom settings now."] &&
-          [[g presetStatusText] hasPrefix:@"Your SkyrimPrefs.ini holds exactly the Medium preset"], "%s: pending status: %s", label.UTF8String, [g presetStatusText].UTF8String);
+          [[g presetStatusText] hasPrefix:@"Your SkyrimPrefs.ini holds the Medium preset"], "%s: pending status: %s", label.UTF8String, [g presetStatusText].UTF8String);
     CHECK([g valueOfKnob:FNVKnobAnisotropy atLaunch:YES] == 4 && [g valueOfKnob:FNVKnobAnisotropy atLaunch:NO] == 1 &&
           [g matchAtLaunch:YES].preset == FNVPresetCustom && [g matchAtLaunch:NO].preset == FNVPresetMedium,
           "%s: 'running now' moved with the file", label.UTF8String);
@@ -1043,29 +1152,197 @@ static void RunGraphicsSuite(NSString *label, NSString *realRoot) {
     CHECK([g valueOfKnob:FNVKnobAnisotropy atLaunch:NO] == started && ![g knobChangedSinceLaunch:FNVKnobAnisotropy],
           "%s: a reverted file was not shown as reverted", label.UTF8String);
     [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+
+    // ---- a change to texture detail alone is pending for the texture row, and not for the preset row
+    // Texture detail is not part of the preset, so "restart, it is running with Low settings now"
+    // under a row that says Low would be a sentence about nothing.
+    f = MakeFixture(realRoot, defaults);
+    g = [[FNVGameGraphics alloc] initWithPrefsPath:f.prefs presetDirectory:f.dir];
+    [g applyPreset:FNVPresetLow]; [g setKnob:FNVKnobTextureSkip value:1];
+    [g captureLaunchState];
+    [g setKnob:FNVKnobTextureSkip value:0];
+    CHECK([g changedSinceLaunch] && [g knobChangedSinceLaunch:FNVKnobTextureSkip] && ![g presetChangedSinceLaunch],
+          "%s: texture detail alone: changed %d, texture pending %d, preset pending %d", label.UTF8String, [g changedSinceLaunch],
+          [g knobChangedSinceLaunch:FNVKnobTextureSkip], [g presetChangedSinceLaunch]);
+    CHECK([g matchAtLaunch:NO].preset == FNVPresetLow && ![[g presetStatusText] containsString:@"Restart"],
+          "%s: the preset row nags about a texture change: %s", label.UTF8String, [g presetStatusText].UTF8String);
+    [g setKnob:FNVKnobAnisotropy value:8];
+    CHECK([g presetChangedSinceLaunch] && [[g presetStatusText] hasSuffix:@"\nRestart the game to apply. It is running with Low settings now."],
+          "%s: a change to a preset setting is not pending for the preset row: %s", label.UTF8String, [g presetStatusText].UTF8String);
+    [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+
+    // ---- the log line says which settings keep a file from being a preset, not only how many
+    // ("custom, closest Low with 1 of 40 settings differing" could not say what that one was).
+    f = MakeFixture(realRoot, defaults);
+    g = [[FNVGameGraphics alloc] initWithPrefsPath:f.prefs presetDirectory:f.dir];
+    [g applyPreset:FNVPresetLow]; [g setKnob:FNVKnobAnisotropy value:4];
+    CHECK([[g summaryAtLaunch:NO] hasPrefix:@"custom, closest Low with 1 of 39 settings differing or missing (iMaxAnisotropy 4 (Low: 1));"],
+          "%s: log line: %s", label.UTF8String, [g summaryAtLaunch:NO].UTF8String);
+    [g setKnob:FNVKnobAnisotropy value:1];
+    CHECK([[g summaryAtLaunch:NO] hasPrefix:@"preset Low;"] && [[g summaryAtLaunch:NO] containsString:@"iTexMipMapSkip="],
+          "%s: log line for a preset: %s", label.UTF8String, [g summaryAtLaunch:NO].UTF8String);
+    [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
 }
 
 // FNVSettingsConfigureDisplay hands over to the graphics layer: it is created from the file as
-// the launch left it, with the iSize write already in, and not at all when there is no file.
-static void TestConfigureDisplayGraphics(void) {
-    Fixture f = MakeFixture(nil, DefaultPrefsText());
-    FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), f.prefs, f.dir);
+// the launch left it, and not at all when there is no file. It is also where a new install is
+// given its starting point, once: the Low preset, and texture detail at its own default.
+static NSArray<NSString *> *ChangeableByLaunch(void) {
+    // Everything the first launch may write: Low's 39 settings, the shadow-resolution trio, texture detail and the render size.
+    NSMutableSet<NSString *> *ids = [AppliedPresetIDs() mutableCopy];
+    [ids addObjectsFromArray:@[@"display/ishadowmapresolutionprimary", @"display/ishadowmapresolutionsecondary",
+                               @"display/itexmipmapskip", @"display/isize w", @"display/isize h"]];
+    return ids.allObjects;
+}
+
+static void TestConfigureDisplayGraphics(NSString *label, NSString *realRoot) {
+    const char *L = label.UTF8String;
+    NSString *defaults = realRoot ? [Slurp([realRoot stringByAppendingPathComponent:@"Skyrim/SkyrimPrefs.ini"]) copy] : DefaultPrefsText();
+    CGSize ipad = CGSizeMake(2360, 1640);
+
+    // ---- a new install: no record, nothing the player has chosen. It starts at Low.
+    Fixture f = MakeFixture(realRoot, defaults);
+    NSData *original = [NSData dataWithContentsOfFile:f.prefs];
+    NSString *originalText = Slurp(f.prefs);
+    CHECK([ValueIn(originalText, @"display/itexmipmapskip") isEqualToString:@"0"], "%s: the shipped default's texture detail is not Full", L);
+    FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
     FNVGameGraphics *g = FNVSettings.shared.gameGraphics;
-    CHECK(g != nil && g.available && g.presetsAvailable, "graphics layer not built by ConfigureDisplay");
-    CHECK([g matchAtLaunch:YES].preset == FNVPresetCustom && ![g changedSinceLaunch], "launch state wrong");
-    CHECK([[NSFileManager defaultManager] fileExistsAtPath:[f.prefs stringByAppendingString:@".before-ios-settings"]] && !g.backupExists,
-          "the iSize backup and the graphics backup are different things");
-    CHECK([[g summaryAtLaunch:YES] containsString:@"custom, closest"], "log line: %s", [g summaryAtLaunch:YES].UTF8String);
-    [g applyPreset:FNVPresetMedium keepTextureDetail:NO];
+    CHECK(g != nil && g.available && g.presetsAvailable, "%s: graphics layer not built by ConfigureDisplay", L);
+    CHECK([g matchAtLaunch:YES].preset == FNVPresetLow && [g matchAtLaunch:NO].preset == FNVPresetLow &&
+          [g valueOfKnob:FNVKnobTextureSkip atLaunch:YES] == 1 && [g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 1,
+          "%s: a new install does not start at Low with Half textures: %s", L, [g summaryAtLaunch:YES].UTF8String);
+    CHECK(IsStarted(f.prefs), "%s: the first launch did not record that it started the install", L);
+    // What the game is started with is what was written before it started, so none of it is "pending".
+    CHECK(![g changedSinceLaunch] && ![g presetChangedSinceLaunch], "%s: the starting settings are shown as waiting for a restart", L);
+    CHECK([[g summaryAtLaunch:YES] hasPrefix:@"preset Low;"] && [[g summaryAtLaunch:YES] containsString:@"iTexMipMapSkip=1"],
+          "%s: log line: %s", L, [g summaryAtLaunch:YES].UTF8String);
+    // The copy of the player's file is the file as it was, before the first change of any kind,
+    // the render size included: the starting settings are written before iSize is.
+    CHECK(g.backupExists && [[NSData dataWithContentsOfFile:g.backupPath] isEqualToData:original],
+          "%s: the backup is not the file as it was", L);
+    CHECK([NSFileManager.defaultManager fileExistsAtPath:[f.prefs stringByAppendingString:@".before-ios-settings"]],
+          "%s: the iSize backup is missing", L);
     NSString *after = Slurp(f.prefs);
-    CHECK([ValueIn(after, @"display/isize w") integerValue] == (NSInteger)fnv_display_width(), "a preset disturbed iSize W");
-    // The next launch writes the render size again and leaves the player's graphics alone.
-    FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), f.prefs, f.dir);
-    CHECK([Slurp(f.prefs) isEqualToString:after] && FNVSettings.shared.gameGraphics.available &&
-          [FNVSettings.shared.gameGraphics matchAtLaunch:YES].preset == FNVPresetMedium, "a second launch changed the graphics or lost them");
+    NSMutableSet<NSString *> *mayChange = [NSMutableSet setWithArray:ChangeableByLaunch()];
+    CHECK(OtherLinesPreserved(originalText, after, mayChange), "%s: the first launch disturbed a line that is not graphics", L);
+    CHECK([ValueIn(after, @"display/isize w") integerValue] == (NSInteger)fnv_display_width() &&
+          [ValueIn(after, @"main/bgamepadenable") isEqualToString:@"1"] && [ValueIn(after, @"audiomenu/fval0") isEqualToString:@"0.8000"] &&
+          [ValueIn(after, @"display/imultisample") isEqualToString:ValueIn(originalText, @"display/imultisample")],
+          "%s: the first launch changed the render size wrongly or reset something that is not graphics", L);
+    // Texture detail's default and low.ini agree, as the owner asked: the same number, so a fresh install at Low has nothing to fight over.
+    CHECK([ValueIn(Slurp([f.dir stringByAppendingPathComponent:@"low.ini"]), @"display/itexmipmapskip") integerValue] == FNVGameGraphics.defaultTextureSkip &&
+          FNVGameGraphics.defaultTextureSkip == 1, "%s: the texture detail default and low.ini disagree", L);
+
+    // ---- the next launch does nothing: the same bytes, the same backup
+    NSData *firstBytes = [NSData dataWithContentsOfFile:f.prefs], *firstBackup = [NSData dataWithContentsOfFile:g.backupPath];
+    FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+    g = FNVSettings.shared.gameGraphics;
+    CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:firstBytes] && [[NSData dataWithContentsOfFile:g.backupPath] isEqualToData:firstBackup] &&
+          [g matchAtLaunch:YES].preset == FNVPresetLow, "%s: a second launch changed the file or its backup", L);
+
+    // ---- a choice made since is never overwritten: High and Full textures, then a launch
+    CHECK([g applyPreset:FNVPresetHigh] && [g setKnob:FNVKnobTextureSkip value:0], "%s: choosing", L);
+    NSData *chosen = [NSData dataWithContentsOfFile:f.prefs];
+    FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+    g = FNVSettings.shared.gameGraphics;
+    CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:chosen] && [g matchAtLaunch:YES].preset == FNVPresetHigh &&
+          [g valueOfKnob:FNVKnobTextureSkip atLaunch:YES] == 0, "%s: a launch replaced what the player chose", L);
+    // Not even if the record is lost: the backup is the evidence that the screen has already changed this file.
+    SetStarted(f.prefs, NO);
+    FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+    g = FNVSettings.shared.gameGraphics;
+    CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:chosen] && IsStarted(f.prefs),
+          "%s: a launch without the record replaced what the player chose, or did not restore the record", L);
+    // "Reset Settings to Defaults" is not a way to lose the record.
+    [FNVSettings.shared resetGraphicsSettings]; [FNVSettings.shared resetControlSettings];
+    CHECK(IsStarted(f.prefs), "%s: Reset Settings to Defaults cleared the record", L);
+    [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+
+    // ---- an install that was changed from the screen before the record existed (the iPad, from the morning of 2 December)
+    f = MakeFixture(realRoot, defaults);
+    NSString *custom = FNVIniApply(defaults, @[[FNVIniEntry section:@"Display" key:@"iMaxAnisotropy" value:@"4"],
+                                               [FNVIniEntry section:@"Display" key:@"iTexMipMapSkip" value:@"1"]]);
+    Put(f.prefs, custom);
+    [original writeToFile:[f.prefs stringByAppendingString:@".before-ios-graphics"] atomically:YES];
+    FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+    g = FNVSettings.shared.gameGraphics;
+    CHECK([g matchAtLaunch:YES].preset == FNVPresetCustom && [g valueOfKnob:FNVKnobAnisotropy atLaunch:YES] == 4 && IsStarted(f.prefs) &&
+          [[NSData dataWithContentsOfFile:g.backupPath] isEqualToData:original],
+          "%s: an install the screen had already changed was given Low (%s)", L, [g summaryAtLaunch:YES].UTF8String);
+    [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+
+    // ---- a file that already holds Low and Half is recorded without a copy of it being made
+    f = MakeFixture(realRoot, defaults);
+    {
+        FNVGameGraphics *pre = [[FNVGameGraphics alloc] initWithPrefsPath:f.prefs presetDirectory:f.dir];
+        CHECK([pre applyPreset:FNVPresetLow] && [pre setKnob:FNVKnobTextureSkip value:1], "%s: preparing a Low file", L);
+        [NSFileManager.defaultManager removeItemAtPath:pre.backupPath error:NULL];
+    }
+    FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+    g = FNVSettings.shared.gameGraphics;
+    CHECK(IsStarted(f.prefs) && !g.backupExists && [g matchAtLaunch:YES].preset == FNVPresetLow,
+          "%s: a file already at Low and Half was copied or not recorded", L);
+    [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+
+    // ---- texture detail's own default, whatever the seed said: Full, Quarter, a spelling nobody would write, no such key
+    for (NSString *seed in @[@"iTexMipMapSkip=0", @"iTexMipMapSkip=2", @"  iTexMipMapSkip = 2 ", @"; none"]) {
+        f = MakeFixture(realRoot, [defaults stringByReplacingOccurrencesOfString:@"iTexMipMapSkip=0" withString:seed]);
+        FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+        g = FNVSettings.shared.gameGraphics;
+        CHECK([g valueOfKnob:FNVKnobTextureSkip atLaunch:YES] == 1 && [g matchAtLaunch:YES].preset == FNVPresetLow,
+              "%s: texture detail seeded as '%s' did not start at Half and Low (%s)", L, seed.UTF8String, [g summaryAtLaunch:YES].UTF8String);
+        [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+    }
+
+    // ---- a write that fails records nothing, and the next launch tries again
+    if (geteuid() != 0) {
+        f = MakeFixture(realRoot, defaults);
+        CHECK(!chmod(f.dir.fileSystemRepresentation, 0555), "%s: chmod", L);       // no backup can be made, so nothing may be written
+        FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+        g = FNVSettings.shared.gameGraphics;
+        CHECK(!IsStarted(f.prefs) && [[NSData dataWithContentsOfFile:f.prefs] isEqualToData:original] && !g.backupExists,
+              "%s: a launch that could not write recorded that it had, or wrote without a backup", L);
+        chmod(f.dir.fileSystemRepresentation, 0755);
+        FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+        g = FNVSettings.shared.gameGraphics;
+        CHECK(IsStarted(f.prefs) && [g matchAtLaunch:YES].preset == FNVPresetLow, "%s: the launch after a failed one did not apply Low", L);
+        [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+    }
+
+    // The copy is made before the write. If the write then fails, the copy of an unchanged file must not
+    // stay behind to be read, at the next launch, as proof that the player had changed it.
+    {
+        f = MakeFixture(realRoot, defaults);
+        CHECK(!chflags(f.prefs.fileSystemRepresentation, UF_IMMUTABLE), "%s: chflags", L);   // the directory takes a copy; the file refuses to be replaced
+        FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+        g = FNVSettings.shared.gameGraphics;
+        CHECK(!IsStarted(f.prefs) && !g.backupExists && [[NSData dataWithContentsOfFile:f.prefs] isEqualToData:original],
+              "%s: a write that failed after the copy was made recorded the start, or left the copy behind", L);
+        chflags(f.prefs.fileSystemRepresentation, 0);
+        FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+        g = FNVSettings.shared.gameGraphics;
+        CHECK(IsStarted(f.prefs) && [g matchAtLaunch:YES].preset == FNVPresetLow && [[NSData dataWithContentsOfFile:g.backupPath] isEqualToData:original],
+              "%s: the launch after a write that failed late did not apply Low", L);
+        [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+    }
+
+    // ---- no presets next to the game: nothing can be applied and nothing is recorded; when they are there, it happens
+    f = MakeFixture(realRoot, defaults);
+    FNVSettingsConfigureDisplay(ipad, f.prefs, nil);
+    g = FNVSettings.shared.gameGraphics;
+    CHECK(!IsStarted(f.prefs) && !g.presetsAvailable && !g.backupExists && [ValueIn(Slurp(f.prefs), @"display/itexmipmapskip") isEqualToString:@"0"],
+          "%s: starting settings applied without presets, or recorded", L);
+    FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+    g = FNVSettings.shared.gameGraphics;
+    CHECK(IsStarted(f.prefs) && [g matchAtLaunch:YES].preset == FNVPresetLow, "%s: Low not applied once the presets were found", L);
+    [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
+
+    // ---- no prefs file: nothing is created, no graphics layer, nothing recorded
+    f = MakeFixture(realRoot, defaults);
     [NSFileManager.defaultManager removeItemAtPath:f.prefs error:NULL];
-    FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), f.prefs, f.dir);
-    CHECK(FNVSettings.shared.gameGraphics == nil, "a graphics layer for a file that is not there");
+    FNVSettingsConfigureDisplay(ipad, f.prefs, f.dir);
+    CHECK(FNVSettings.shared.gameGraphics == nil && !IsStarted(f.prefs) && ![NSFileManager.defaultManager fileExistsAtPath:f.prefs],
+          "%s: a graphics layer, a record or a file for a file that is not there", L);
     [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
 }
 
@@ -1115,14 +1392,112 @@ static void Drag(UITableViewCell *c, double value) {
 }
 static void Lift(UITableViewCell *c) { Send(c, @"sliderReleased"); }
 
+// Nothing can be presented without a window, so "asks first" and "says it could not save" would be
+// untestable. This screen records the alert it was asked to present instead, which is what the real
+// one would have put in front of the player, and its actions can be pressed by their titles.
+static UIAlertController *gAlert;
+@interface AlertCapturingScreen : FNVSettingsViewController @end
+@implementation AlertCapturingScreen
+- (void)presentViewController:(UIViewController *)vc animated:(BOOL)animated completion:(void (^)(void))completion {
+    gAlert = [vc isKindOfClass:UIAlertController.class] ? (UIAlertController *)vc : nil;
+}
+@end
+static NSArray<NSString *> *ActionTitles(UIAlertController *a) {
+    NSMutableArray *t = [NSMutableArray array];
+    for (UIAlertAction *x in a.actions) [t addObject:x.title ?: @""];
+    return t;
+}
+static void Press(UIAlertController *a, NSString *title) {
+    for (UIAlertAction *x in a.actions)
+        if ([x.title isEqualToString:title]) {
+            void (^handler)(UIAlertAction *) = [x valueForKey:@"handler"];
+            CHECK(handler != nil, "alert action '%s' has no handler", title.UTF8String);
+            if (handler) handler(x);
+            return;
+        }
+    CHECK(NO, "alert has no action '%s'", title.UTF8String);
+}
+
+// ---- what the player can read ---------------------------------------------------------------
+// Every string the screen is showing, in the state it is in: section headers and footers, each
+// row's title, value, note and segment titles, and the text of the rows that are only text.
+static NSArray<NSString *> *AllStrings(UITableView *t) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSInteger s = 0; s < [t.dataSource numberOfSectionsInTableView:t]; s++) {
+        NSString *h = [t.dataSource tableView:t titleForHeaderInSection:s], *ft = [t.dataSource tableView:t titleForFooterInSection:s];
+        if (h) [out addObject:h];
+        if (ft) [out addObject:ft];
+        for (NSInteger r = 0; r < [t.dataSource tableView:t numberOfRowsInSection:s]; r++) {
+            UITableViewCell *c = [t.dataSource tableView:t cellForRowAtIndexPath:[NSIndexPath indexPathForRow:r inSection:s]];
+            if ([c respondsToSelector:NSSelectorFromString(@"titleLabel")]) {
+                for (NSString *label in @[@"titleLabel", @"valueLabel", @"noteLabel"]) {
+                    NSString *x = [[c valueForKey:label] text];
+                    if (x) [out addObject:x];
+                }
+                UISegmentedControl *seg = [c valueForKey:@"segments"];
+                for (NSUInteger i = 0; i < (NSUInteger)seg.numberOfSegments; i++) [out addObject:[seg titleForSegmentAtIndex:i] ?: @""];
+            } else if ([c.contentConfiguration isKindOfClass:UIListContentConfiguration.class]) {
+                NSString *x = [(UIListContentConfiguration *)c.contentConfiguration text];
+                if (x) [out addObject:x];
+            }
+        }
+    }
+    return out;
+}
+// The reasoning about crashes and memory belongs in comments and documents. A player choosing a
+// quality level is not told about the history of the port.
+static void CheckNoCrashTalk(const char *where, NSArray<NSString *> *strings) {
+    for (NSString *x in strings) {
+        NSString *low = x.lowercaseString;
+        CHECK(![low containsString:@"crash"] && ![low containsString:@"out-of-memory"] && ![low containsString:@"out of memory"],
+              "player-facing text mentions crashes (%s): %s", where, x.UTF8String);
+    }
+}
+static void CheckAlertNoCrashTalk(const char *where, UIAlertController *a) {
+    CHECK(a != nil, "no alert to read (%s)", where);
+    if (!a) return;
+    CheckNoCrashTalk(where, [@[a.title ?: @"", a.message ?: @""] arrayByAddingObjectsFromArray:ActionTitles(a)]);
+}
+
 static void TestSettingsScreen(void) {
+    // A new install: the first launch gives the file Low and Half textures, and the screen opens on that.
     Fixture f = MakeFixture(nil, DefaultPrefsText());
+    NSData *original = [NSData dataWithContentsOfFile:f.prefs];
     FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), f.prefs, f.dir);
     FNVGameGraphics *g = FNVSettings.shared.gameGraphics;
-    [g applyPreset:FNVPresetHigh keepTextureDetail:NO];
-    [g captureLaunchState];                                  // "the game started with High"
+    CHECK([g matchAtLaunch:YES].preset == FNVPresetLow && [g valueOfKnob:FNVKnobTextureSkip atLaunch:YES] == 1, "a new install does not start at Low");
 
-    UITableView *t = OpenScreen([FNVSettingsViewController new]);
+    gAlert = nil;
+    UITableView *t = OpenScreen([AlertCapturingScreen new]);
+    UITableViewCell *preset = CellTitled(t, @"Quality preset");
+    CHECK([Text(preset, @"valueLabel") isEqualToString:@"Low"] && [[preset valueForKey:@"segments"] selectedSegmentIndex] == 0 &&
+          [Text(preset, @"noteLabel") hasPrefix:@"Your SkyrimPrefs.ini holds the Low preset (low.ini)."] &&
+          ![Text(preset, @"noteLabel") containsString:@"Restart"], "a new install's preset row: %s", Text(preset, @"noteLabel").UTF8String);
+    UITableViewCell *tex = CellTitled(t, @"Texture detail");
+    CHECK([Text(tex, @"valueLabel") isEqualToString:@"Half size"] && [[tex valueForKey:@"segments"] selectedSegmentIndex] == 1 &&
+          [Text(tex, @"noteLabel") containsString:@"a new install starts at Half"] && [Text(tex, @"noteLabel") containsString:@"Quality presets leave this as you set it"] &&
+          ![Text(tex, @"noteLabel") containsString:@"Restart"], "a new install's texture row: %s", Text(tex, @"noteLabel").UTF8String);
+    CheckNoCrashTalk("new install", AllStrings(t));
+
+    // Texture detail chosen by hand does not turn the preset into Custom, and the restart it needs
+    // is said on the texture row and not on the preset row.
+    Tap(tex, 0);
+    tex = CellTitled(t, @"Texture detail"); preset = CellTitled(t, @"Quality preset");
+    CHECK([g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 0 && [g matchAtLaunch:NO].preset == FNVPresetLow, "Full textures made the file something other than Low");
+    CHECK([Text(preset, @"valueLabel") isEqualToString:@"Low"] && [[preset valueForKey:@"segments"] selectedSegmentIndex] == 0 &&
+          ![Text(preset, @"noteLabel") containsString:@"Restart"] && ![[[preset valueForKey:@"noteLabel"] textColor] isEqual:UIColor.systemOrangeColor],
+          "the preset row reacts to a texture change: '%s' / %s", Text(preset, @"valueLabel").UTF8String, Text(preset, @"noteLabel").UTF8String);
+    CHECK([Text(tex, @"valueLabel") isEqualToString:@"Full size"] &&
+          [Text(tex, @"noteLabel") containsString:@"Restart the game to apply. It is running with iTexMipMapSkip 1 now."] &&
+          [[[tex valueForKey:@"noteLabel"] textColor] isEqual:UIColor.systemOrangeColor], "the texture row does not say it needs a restart: %s", Text(tex, @"noteLabel").UTF8String);
+    CheckNoCrashTalk("texture changed", AllStrings(t));
+    Tap(tex, 1);                                                        // and back to what the game started with
+    CHECK(![g knobChangedSinceLaunch:FNVKnobTextureSkip] && ![Text(CellTitled(t, @"Texture detail"), @"noteLabel") containsString:@"Restart"], "texture note stayed after putting it back");
+
+    // The game started with High, which is the case the screen is most often opened in.
+    [g applyPreset:FNVPresetHigh];
+    [g captureLaunchState];
+    t = OpenScreen([AlertCapturingScreen new]);
     NSArray<NSString *> *titles = SectionTitles(t);
     CHECK([titles containsObject:@"Game graphics"] && [titles containsObject:@"Detail"] && [titles containsObject:@"Rendering"],
           "sections: %s", [titles componentsJoinedByString:@" | "].UTF8String);
@@ -1130,12 +1505,15 @@ static void TestSettingsScreen(void) {
           [titles indexOfObject:@"Detail"] < [titles indexOfObject:@"Rendering"], "section order");
 
     // The preset row says which preset is in effect, in its value and in its note.
-    UITableViewCell *preset = CellTitled(t, @"Quality preset");
+    preset = CellTitled(t, @"Quality preset");
     CHECK(preset != nil, "no preset row");
     UISegmentedControl *seg = [preset valueForKey:@"segments"];
     CHECK(seg.numberOfSegments == 4 && seg.selectedSegmentIndex == 2 && [Text(preset, @"valueLabel") isEqualToString:@"High"] &&
-          [Text(preset, @"noteLabel") containsString:@"holds exactly the High preset"],
+          [Text(preset, @"noteLabel") containsString:@"holds the High preset"] &&
+          [Text(preset, @"noteLabel") containsString:@"Texture detail is not part of a preset; it is set under Detail."],
           "preset row: segment %ld, value '%s'", (long)seg.selectedSegmentIndex, Text(preset, @"valueLabel").UTF8String);
+    // High did not touch texture detail, which is still Half, and it says so.
+    CHECK([Text(CellTitled(t, @"Texture detail"), @"valueLabel") isEqualToString:@"Half size"], "High changed texture detail");
     // The rows the task asks for are there, and read the file.
     for (NSString *title in @[@"Texture detail", @"Anisotropic filtering", @"Shadow resolution", @"Shadow distance", @"Draw distance",
                               @"Trees", @"Grass", @"Water reflections", @"Render scale", @"Upscaler", @"Anti-aliasing"])
@@ -1145,19 +1523,36 @@ static void TestSettingsScreen(void) {
     // Render scale stays on the screen, and no longer presents itself as the big lever.
     CHECK([Text(CellTitled(t, @"Render scale"), @"noteLabel") containsString:@"buys little speed"], "render scale note: %s",
           Text(CellTitled(t, @"Render scale"), @"noteLabel").UTF8String);
+    CheckNoCrashTalk("High", AllStrings(t));
 
-    // A finger on Low while High is in effect: a clean switch, so it is applied at once.
+    // A finger on Low while High is in effect: a clean switch, so it is applied at once, with nothing asked.
+    gAlert = nil;
     Tap(preset, 0);
+    CHECK(gAlert == nil, "a switch from one preset to another asked something: %s", gAlert.message.UTF8String);
     CHECK([g matchAtLaunch:NO].preset == FNVPresetLow && [g matchAtLaunch:YES].preset == FNVPresetHigh && [g changedSinceLaunch],
           "tapping Low did not write Low (file says %ld)", (long)[g matchAtLaunch:NO].preset);
     // The screen says both: Low is what the next launch gets, High is what is running.
     preset = CellTitled(t, @"Quality preset");
     NSString *note = Text(preset, @"noteLabel");
-    CHECK([Text(preset, @"valueLabel") isEqualToString:@"Low"] && [note containsString:@"holds exactly the Low preset"] &&
+    CHECK([Text(preset, @"valueLabel") isEqualToString:@"Low"] && [note containsString:@"holds the Low preset"] &&
           [note containsString:@"Restart the game to apply. It is running with High settings now."], "pending note: %s", note.UTF8String);
-    CHECK([Text(CellTitled(t, @"Texture detail"), @"noteLabel") containsString:@"It is running with iTexMipMapSkip 0 now."],
-          "texture note does not say what is running");
+    // Texture detail was not part of that change, so it has nothing pending.
+    CHECK(![Text(CellTitled(t, @"Texture detail"), @"noteLabel") containsString:@"Restart"] &&
+          [Text(CellTitled(t, @"Texture detail"), @"valueLabel") isEqualToString:@"Half size"], "a preset made the texture row pending: %s",
+          Text(CellTitled(t, @"Texture detail"), @"noteLabel").UTF8String);
     CHECK([Text(CellTitled(t, @"Water reflections"), @"noteLabel") containsString:@"running with High now"], "group note");
+    CheckNoCrashTalk("Low pending", AllStrings(t));
+
+    // Every other clean switch asks nothing either, however the texture detail compares with the
+    // preset's own file: Medium, High and Very High all say full-size textures, and the file says Half.
+    for (NSInteger i = 1; i < 4; i++) {
+        gAlert = nil;
+        Tap(CellTitled(t, @"Quality preset"), i);
+        CHECK(gAlert == nil && [g matchAtLaunch:NO].preset == (FNVQualityPreset)i && [g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 1,
+              "choosing preset %ld from a clean preset: alert %s, file says %ld, texture %.0f", (long)i, gAlert.message.UTF8String,
+              (long)[g matchAtLaunch:NO].preset, [g valueOfKnob:FNVKnobTextureSkip atLaunch:NO]);
+    }
+    Tap(CellTitled(t, @"Quality preset"), 0);
 
     // A slider that is a file write: the thumb moving changes the label, only lifting the finger writes.
     UITableViewCell *dist = CellTitled(t, @"Shadow distance");
@@ -1168,25 +1563,46 @@ static void TestSettingsScreen(void) {
     Lift(dist);
     CHECK([g valueOfKnob:FNVKnobShadowDistance atLaunch:NO] == 5500, "slider did not write on release");
 
-    // Texture detail from the control: a finger on "Half" writes skip 1, which is Low's own value.
-    Tap(CellTitled(t, @"Texture detail"), 1);
-    CHECK([g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 1, "texture detail tap");
     // A value that is not a preset's is not a segment: nothing is selected, and the label says Custom.
     Tap(CellTitled(t, @"Anisotropic filtering"), 3);                        // 8x; Low says off
     UITableViewCell *p2 = CellTitled(t, @"Quality preset");
     CHECK([Text(p2, @"valueLabel") isEqualToString:@"Custom"] && [[p2 valueForKey:@"segments"] selectedSegmentIndex] == UISegmentedControlNoSegment &&
-          [Text(p2, @"noteLabel") hasPrefix:@"Custom: none of the presets, but close to Low. It differs in iMaxAnisotropy 8 (Low: 1)"],
+          [Text(p2, @"noteLabel") hasPrefix:@"Custom: none of the presets, but close to Low. It differs in iMaxAnisotropy 8 (Low: 1)"] &&
+          ![Text(p2, @"noteLabel") containsString:@"TexMip"],
           "custom row: '%s' / %s", Text(p2, @"valueLabel").UTF8String, Text(p2, @"noteLabel").UTF8String);
+    CheckNoCrashTalk("custom", AllStrings(t));
 
-    // From Custom, a tap on a preset asks first (it would replace values chosen one at a time, and
-    // High loads full-size textures over this file's Half): nothing is written until it is confirmed.
-    // The alert cannot be presented without a window, so this holds the other half of the promise:
-    // the file is as it was after the tap, and the plan says what the alert would have said.
+    // From Custom, a tap on a preset asks first: it would replace values chosen one at a time. It asks
+    // nothing about texture detail, which a preset does not touch, and says that it stays. Nothing is
+    // written until the player confirms, and then texture detail is whatever it was.
+    Tap(CellTitled(t, @"Texture detail"), 2);                               // Quarter, a value no preset states
     NSData *beforeTap = [NSData dataWithContentsOfFile:f.prefs];
-    FNVPresetPlan *plan = [g planForPreset:FNVPresetHigh keepTextureDetail:NO];
-    CHECK(plan.raisesTextureMemory && plan.textureSkipNow == 1 && plan.textureSkipThen == 0 && plan.changes > 0, "plan for High over Half textures");
+    gAlert = nil;
     Tap(CellTitled(t, @"Quality preset"), 2);
-    CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:beforeTap], "a preset was written before the player confirmed it");
+    CHECK(gAlert != nil, "choosing High from Custom did not ask");
+    if (gAlert) {
+        CHECK([gAlert.title isEqualToString:@"Apply High?"] && [ActionTitles(gAlert) isEqualToArray:(@[@"Cancel", @"Apply"])],
+              "alert: '%s' with %s", gAlert.title.UTF8String, [ActionTitles(gAlert) componentsJoinedByString:@"|"].UTF8String);
+        CHECK([gAlert.message containsString:@"replacing any you chose yourself"] && [gAlert.message containsString:@"Texture detail stays as it is."] &&
+              [gAlert.message containsString:@"kept as it is (SkyrimPrefs.ini.before-ios-graphics)"] && ![gAlert.message.lowercaseString containsString:@"memory"],
+              "alert message: %s", gAlert.message.UTF8String);
+        CheckAlertNoCrashTalk("apply from Custom", gAlert);
+        CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:beforeTap], "a preset was written before the player confirmed it");
+        UIAlertController *asked = gAlert;
+        Press(asked, @"Cancel");
+        CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:beforeTap], "Cancel wrote the preset");
+        Press(asked, @"Apply");
+        CHECK([g matchAtLaunch:NO].preset == FNVPresetHigh && [g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 2,
+              "Apply did not write High and leave texture detail at 2 (preset %ld, texture %.0f)", (long)[g matchAtLaunch:NO].preset, [g valueOfKnob:FNVKnobTextureSkip atLaunch:NO]);
+    }
+    // If the copy of the player's file has gone, the alert says one will be made, not that one is kept.
+    Tap(CellTitled(t, @"Anisotropic filtering"), 1);
+    [NSFileManager.defaultManager removeItemAtPath:g.backupPath error:NULL];
+    gAlert = nil;
+    Tap(CellTitled(t, @"Quality preset"), 0);
+    CHECK(gAlert != nil && [gAlert.message containsString:@"A copy of your file as it is now is kept first"], "alert without a backup: %s", gAlert.message.UTF8String);
+    CheckAlertNoCrashTalk("apply, no backup yet", gAlert);
+    Press(gAlert, @"Cancel");
 
     // Cells are reused between rows: a row whose value matches no segment must not inherit a selection.
     [g setGroup:FNVGroupGrass toPreset:FNVPresetHigh];
@@ -1197,18 +1613,52 @@ static void TestSettingsScreen(void) {
     grass = CellTitled(t, @"Grass");
     CHECK([[grass valueForKey:@"segments"] selectedSegmentIndex] == UISegmentedControlNoSegment && [Text(grass, @"valueLabel") isEqualToString:@"Custom"],
           "a custom grass value kept a segment selected");
+    CheckNoCrashTalk("custom grass", AllStrings(t));
+
+    // Reset Settings to Defaults asks, in words that say nothing about crashes, and leaves the game graphics and the record alone.
+    NSData *graphicsNow = [NSData dataWithContentsOfFile:f.prefs];
+    NSInteger resetSection = [t.dataSource numberOfSectionsInTableView:t] - 1;
+    gAlert = nil;
+    [t.delegate tableView:t didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:resetSection]];
+    CHECK(gAlert != nil && [gAlert.title isEqualToString:@"Reset settings?"], "reset did not ask");
+    CheckAlertNoCrashTalk("reset", gAlert);
+    Press(gAlert, @"Reset");
+    CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:graphicsNow] && IsStarted(f.prefs), "Reset Settings to Defaults touched the game graphics or lost the record");
 
     // The shipped default has no iShadowMapResolution, so there is nothing for the running game to
-    // be "running with": the note must say that, not print a NaN.
+    // be "running with": the note must say that, not print a NaN. (An install that has been started
+    // already, so its file is left as it is.)
     Fixture fresh = MakeFixture(nil, DefaultPrefsText());
+    SetStarted(fresh.prefs, YES);
     FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), fresh.prefs, fresh.dir);
-    t = OpenScreen([FNVSettingsViewController new]);
+    t = OpenScreen([AlertCapturingScreen new]);
     CHECK([Text(CellTitled(t, @"Shadow resolution"), @"valueLabel") isEqualToString:@"Not set"], "shadow resolution of a fresh file is not 'Not set'");
+    CHECK([Text(CellTitled(t, @"Quality preset"), @"valueLabel") isEqualToString:@"Custom"] &&
+          [Text(CellTitled(t, @"Quality preset"), @"noteLabel") hasPrefix:@"Custom: not one of the four presets."], "the shipped default does not read as Custom");
+    CheckNoCrashTalk("shipped default", AllStrings(t));
     Tap(CellTitled(t, @"Shadow resolution"), 1);
     NSString *shNote = Text(CellTitled(t, @"Shadow resolution"), @"noteLabel");
     CHECK([shNote containsString:@"It is running with its built-in value now."] && ![shNote.lowercaseString containsString:@"nan"],
           "fresh-file shadow note: %s", shNote.UTF8String);
     CHECK([Text(CellTitled(t, @"Shadow resolution"), @"valueLabel") isEqualToString:@"1024"], "shadow resolution value after tap");
+    // From the shipped default (Custom, nowhere near a preset) the confirmation says how much it replaces.
+    FNVGameGraphics *freshG = FNVSettings.shared.gameGraphics;
+    gAlert = nil;
+    Tap(CellTitled(t, @"Quality preset"), 0);
+    CHECK((gAlert != nil && [gAlert.message containsString:[NSString stringWithFormat:@"This sets %lu of them to Low's values", (unsigned long)[freshG changesForPreset:FNVPresetLow]]]),
+          "alert over the shipped default: %s", gAlert.message.UTF8String);
+    CheckAlertNoCrashTalk("apply over the shipped default", gAlert);
+    Press(gAlert, @"Cancel");
+    // A write that fails says so, in words that say nothing about crashes, and writes nothing.
+    NSString *gone = fresh.prefs;
+    [NSFileManager.defaultManager removeItemAtPath:gone error:NULL];
+    gAlert = nil;
+    Tap(CellTitled(t, @"Quality preset"), 3);
+    CHECK(gAlert != nil && [gAlert.title isEqualToString:@"Apply Very High?"], "choosing Very High over the shipped default did not ask");
+    Press(gAlert, @"Apply");                                               // the file is gone, so the write fails
+    CHECK(gAlert != nil && [gAlert.title isEqualToString:@"Could not save"], "a failed write did not say so (alert %s)", gAlert.title.UTF8String);
+    CheckAlertNoCrashTalk("could not save", gAlert);
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:gone], "a failed write created a file");
     [NSFileManager.defaultManager removeItemAtPath:fresh.dir error:NULL];
     FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), f.prefs, f.dir);       // back to the first fixture's file
     g = FNVSettings.shared.gameGraphics;
@@ -1216,15 +1666,18 @@ static void TestSettingsScreen(void) {
     // No presets next to the game: the preset and group rows are replaced by the reason, the rest stays.
     [NSFileManager.defaultManager removeItemAtPath:[f.dir stringByAppendingPathComponent:@"high.ini"] error:NULL];
     [g reload];
-    t = OpenScreen([FNVSettingsViewController new]);
+    t = OpenScreen([AlertCapturingScreen new]);
     CHECK(CellTitled(t, @"Quality preset") == nil && CellTitled(t, @"Draw distance") == nil && CellTitled(t, @"Texture detail") != nil &&
           CellTitled(t, @"Shadow distance") != nil && CellTitled(t, @"Render scale") != nil, "screen without presets");
+    CheckNoCrashTalk("no presets", [AllStrings(t) arrayByAddingObject:g.presetProblem ?: @""]);
     // No prefs file at all: the game graphics are not offered, rendering still is.
     [NSFileManager.defaultManager removeItemAtPath:f.prefs error:NULL];
     FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), f.prefs, f.dir);
-    t = OpenScreen([FNVSettingsViewController new]);
+    t = OpenScreen([AlertCapturingScreen new]);
     CHECK(CellTitled(t, @"Texture detail") == nil && CellTitled(t, @"Render scale") != nil && CellTitled(t, @"Upscaler") != nil &&
           ![SectionTitles(t) containsObject:@"Detail"], "screen without a prefs file");
+    CheckNoCrashTalk("no prefs file", AllStrings(t));
+    CHECK(original.length > 0, "fixture");
     [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
 }
 
@@ -1234,7 +1687,8 @@ static void TestGameGraphics(void) {
     NSString *real = RealGameRoot();
     if (real) { RunGraphicsSuite(@"real files", real); printf("game graphics: also checked against the preset files in %s (read only, copied)\n", real.UTF8String); }
     else printf("game graphics: no game root found, real preset files not checked\n");
-    TestConfigureDisplayGraphics();
+    TestConfigureDisplayGraphics(@"fixture", nil);
+    if (real) TestConfigureDisplayGraphics(@"real files", real);
     TestSettingsScreen();
 }
 

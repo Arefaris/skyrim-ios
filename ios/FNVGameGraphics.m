@@ -217,22 +217,27 @@ NSString *FNVGraphicsGroupName(FNVGraphicsGroup g) {
     return @"";
 }
 
-// Anti-aliasing is the app's own setting (see the header): the preset files carry it, this does not.
-static NSSet<NSString *> *ExcludedIDs(void) {
-    static NSSet *s;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        s = [NSSet setWithArray:@[@"display/imultisample", @"display/iwatermultisamples", @"display/bfxaaenabled"]];
-    });
-    return s;
-}
-
 static NSString *const kSkip = @"display/itexmipmapskip";
 static NSString *const kAniso = @"display/imaxanisotropy";
 static NSString *const kShadowRes = @"display/ishadowmapresolution";
 static NSString *const kShadowPrimary = @"display/ishadowmapresolutionprimary";
 static NSString *const kShadowSecondary = @"display/ishadowmapresolutionsecondary";
 static NSString *const kShadowDist = @"display/fshadowdistance";
+
+// The four settings a preset file states and this code neither writes nor judges (see the header):
+//  * anti-aliasing (iMultiSample, iWaterMultisamples, bFXAAEnabled) is the app's own setting;
+//  * texture detail (iTexMipMapSkip) is the player's alone.
+// They are dropped when the preset files are read, so every list built from a preset -- what is
+// written, what is compared, how many settings there are -- leaves them out without each place
+// having to remember to.
+static NSSet<NSString *> *ExcludedIDs(void) {
+    static NSSet *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        s = [NSSet setWithArray:@[@"display/imultisample", @"display/iwatermultisamples", @"display/bfxaaenabled", kSkip]];
+    });
+    return s;
+}
 
 static NSArray<NSString *> *GroupIDs(FNVGraphicsGroup g) {
     switch (g) {
@@ -275,7 +280,7 @@ static NSArray<FNVIniEntry *> *ShadowResolutionEdits(NSInteger res) {
     ];
 }
 
-static const NSUInteger kNearLimit = 8;      // "close" is a fifth of the 40 settings or fewer
+static const NSUInteger kNearLimit = 8;      // "close" is about a fifth of the 39 judged settings, or fewer
 
 static NSString *ReadLatin1(NSString *path) {
     NSData *d = path ? [NSData dataWithContentsOfFile:path] : nil;
@@ -316,21 +321,13 @@ static BOOL ParseDouble(NSString *s, double *out) { return s && ParseNumber(s, o
 - (BOOL)isNearClosest { return _closest != FNVPresetCustom && _differences.count <= kNearLimit; }
 @end
 
-@interface FNVPresetPlan ()
-@property (nonatomic, readwrite) NSUInteger changes;
-@property (nonatomic, readwrite) NSInteger textureSkipNow, textureSkipThen;
-@end
-@implementation FNVPresetPlan
-- (BOOL)raisesTextureMemory { return _textureSkipNow >= 0 && _textureSkipThen >= 0 && _textureSkipThen < _textureSkipNow; }
-@end
-
 // ---- the model ----------------------------------------------------------------------------
 
 @implementation FNVGameGraphics {
     NSString *_prefsPath, *_presetDirectory, *_presetProblem;
     BOOL _available, _presetsAvailable;
     NSDictionary<NSString *, NSString *> *_live, *_launch;          // ident -> value
-    NSArray<NSArray<FNVIniEntry *> *> *_presetEntries;              // per preset, minus the excluded keys
+    NSArray<NSArray<FNVIniEntry *> *> *_presetEntries;              // per preset, minus the excluded keys (ExcludedIDs)
     NSArray<NSDictionary<NSString *, FNVIniEntry *> *> *_presetByID;
     NSMutableSet<NSString *> *_wrote;                               // settings changed from here this session
 }
@@ -338,6 +335,9 @@ static BOOL ParseDouble(NSString *s, double *out) { return s && ParseNumber(s, o
             presetProblem = _presetProblem;
 
 + (NSString *)backupSuffix { return @".before-ios-graphics"; }
++ (NSString *)startedSuffix { return @".ios-started-at-low"; }
+- (NSString *)startedPath { return [_prefsPath stringByAppendingString:FNVGameGraphics.startedSuffix]; }
+- (BOOL)startedRecorded { return [NSFileManager.defaultManager fileExistsAtPath:self.startedPath]; }
 - (NSString *)backupPath { return [_prefsPath stringByAppendingString:FNVGameGraphics.backupSuffix]; }
 - (BOOL)backupExists { return [NSFileManager.defaultManager fileExistsAtPath:self.backupPath]; }
 + (double)shadowDistanceMin { return 1000; }
@@ -363,7 +363,9 @@ static BOOL ParseDouble(NSString *s, double *out) { return s && ParseNumber(s, o
 - (void)loadPresets {
     NSMutableArray *entries = [NSMutableArray array], *byID = [NSMutableArray array];
     NSMutableArray<NSString *> *missing = [NSMutableArray array], *unusable = [NSMutableArray array];
-    NSMutableArray<NSString *> *required = [NSMutableArray arrayWithArray:@[kSkip, kAniso, kShadowRes, kShadowDist]];
+    // What the controls and the grouped rows read out of a preset. Texture detail is not among
+    // them: a preset file need not state it, because a preset never applies it.
+    NSMutableArray<NSString *> *required = [NSMutableArray arrayWithArray:@[kAniso, kShadowRes, kShadowDist]];
     for (NSInteger g = 0; g < FNV_GROUP_COUNT; g++) [required addObjectsFromArray:GroupIDs((FNVGraphicsGroup)g)];
 
     for (NSInteger p = 0; p < FNV_PRESET_COUNT; p++) {
@@ -441,7 +443,11 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
     NSMutableString *n = [NSMutableString string];
     NSString *closest = FNVQualityPresetName(now.closest);
     if (now.preset != FNVPresetCustom) {
-        [n appendFormat:@"Your SkyrimPrefs.ini holds exactly the %@ preset (%@).", closest, FNVQualityPresetFileName(now.preset)];
+        // Said every time, because the preset names a texture detail in its own file (Low: half,
+        // the others: full) and this one deliberately never applies it: without the sentence a
+        // player comparing the screen with low.ini would find "the Low preset" with another value.
+        [n appendFormat:@"Your SkyrimPrefs.ini holds the %@ preset (%@). Texture detail is not part of a preset; it is set under Detail.",
+            closest, FNVQualityPresetFileName(now.preset)];
     } else if (now.isNearClosest) {
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
         for (FNVPresetDifference *d in now.differences) {
@@ -460,7 +466,10 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
             [n appendFormat:@" %lu of those are not in your file at all, so the game uses its own built-in values for them.", (unsigned long)now.missing];
         [n appendFormat:@" Choosing a preset sets all %lu of its settings.", (unsigned long)now.compared];
     }
-    if ([self changedSinceLaunch]) {
+    // Only what a preset is made of: a change to texture detail alone is waiting for a restart
+    // too, but the preset is the same one, and "It is running with Low settings now" under a row
+    // that says Low would read as a mistake. The texture row says its own.
+    if ([self presetChangedSinceLaunch]) {
         FNVPresetMatch *run = [self matchAtLaunch:YES];
         [n appendFormat:@"\nRestart the game to apply. It is running with %@ now.",
             run.preset == FNVPresetCustom ? @"Custom settings" : [FNVQualityPresetName(run.preset) stringByAppendingString:@" settings"]];
@@ -468,22 +477,12 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
     return n;
 }
 
-- (FNVPresetPlan *)planForPreset:(FNVQualityPreset)preset keepTextureDetail:(BOOL)keep {
-    FNVPresetPlan *plan = [FNVPresetPlan new];
-    plan.textureSkipNow = plan.textureSkipThen = -1;
-    if (!_presetsAvailable || preset < FNVPresetLow || preset > FNVPresetVeryHigh) return plan;
-    double now = [self valueOfKnob:FNVKnobTextureSkip atLaunch:NO];
-    plan.textureSkipNow = isnan(now) ? -1 : (NSInteger)now;
-    double then = now;
+- (NSUInteger)changesForPreset:(FNVQualityPreset)preset {
+    if (!_presetsAvailable || preset < FNVPresetLow || preset > FNVPresetVeryHigh) return 0;
     NSUInteger changes = 0;
-    for (FNVIniEntry *e in _presetEntries[(NSUInteger)preset]) {
-        if (keep && [e.ident isEqualToString:kSkip]) continue;
+    for (FNVIniEntry *e in _presetEntries[(NSUInteger)preset])
         if (!FNVIniValuesEqual(_live[e.ident], e.value)) changes++;
-        if ([e.ident isEqualToString:kSkip]) ParseDouble(e.value, &then);
-    }
-    plan.textureSkipThen = isnan(then) ? -1 : (NSInteger)then;
-    plan.changes = changes;
-    return plan;
+    return changes;
 }
 
 - (double)valueOfKnob:(FNVGraphicsKnob)k atLaunch:(BOOL)atLaunch {
@@ -521,6 +520,12 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
 - (BOOL)knobChangedSinceLaunch:(FNVGraphicsKnob)k { return [self anyChangedSinceLaunch:KnobIDs(k)]; }
 - (BOOL)groupChangedSinceLaunch:(FNVGraphicsGroup)g { return [self anyChangedSinceLaunch:GroupIDs(g)]; }
 - (BOOL)changedSinceLaunch { return [self anyChangedSinceLaunch:_wrote.allObjects]; }
+- (BOOL)presetChangedSinceLaunch {
+    NSMutableArray<NSString *> *idents = [NSMutableArray array];
+    for (NSArray<FNVIniEntry *> *list in _presetEntries)
+        for (FNVIniEntry *e in list) [idents addObject:e.ident];
+    return [self anyChangedSinceLaunch:idents];
+}
 
 // ---- writing
 
@@ -534,23 +539,62 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
     return r != FNVIniWriteFailed;
 }
 
-- (NSArray<FNVIniEntry *> *)editsForPreset:(FNVQualityPreset)preset keepTextureDetail:(BOOL)keep {
-    NSMutableArray<FNVIniEntry *> *edits = [NSMutableArray array];
-    for (FNVIniEntry *e in _presetEntries[(NSUInteger)preset]) {
-        if (keep && [e.ident isEqualToString:kSkip]) continue;
-        [edits addObject:e];
-    }
+// The preset's settings and the shadow-resolution trio, which is what a preset writes. Texture
+// detail is not in _presetEntries (ExcludedIDs), so it is not here, and nothing below has to
+// remember to skip it.
+- (NSArray<FNVIniEntry *> *)editsForPreset:(FNVQualityPreset)preset {
+    NSMutableArray<FNVIniEntry *> *edits = [_presetEntries[(NSUInteger)preset] mutableCopy];
     double res;
     if (ParseDouble(_presetByID[(NSUInteger)preset][kShadowRes].value, &res))
         [edits addObjectsFromArray:ShadowResolutionEdits((NSInteger)res)];     // the three keys move together
     return edits;
 }
 
-- (BOOL)applyPreset:(FNVQualityPreset)preset keepTextureDetail:(BOOL)keep {
+- (BOOL)applyPreset:(FNVQualityPreset)preset {
     if (!_presetsAvailable || !_available || preset < FNVPresetLow || preset > FNVPresetVeryHigh) return NO;
-    return [self merge:[self editsForPreset:preset keepTextureDetail:keep]
-                  what:[NSString stringWithFormat:@"preset %@%@", FNVQualityPresetName(preset),
-                        keep ? @", texture detail kept" : @""]];
+    return [self merge:[self editsForPreset:preset]
+                  what:[NSString stringWithFormat:@"preset %@", FNVQualityPresetName(preset)]];
+}
+
++ (NSInteger)defaultTextureSkip { return 1; }
+
+// The record, written after the file: if the process dies between the two, the next launch finds
+// the backup the merge made and records the choice then, with the file as it was left, which is Low.
+- (void)recordStarted {
+    NSString *text = @"Written by the app the first time it gave SkyrimPrefs.ini its starting graphics: the Low preset, "
+                      "and texture detail Half. While this file is here that is not done again. Delete it, and "
+                      "SkyrimPrefs.ini.before-ios-graphics, to have it done again.\n";
+    if (![text writeToFile:self.startedPath atomically:YES encoding:NSUTF8StringEncoding error:NULL])
+        fprintf(stderr, "[settings] graphics: could not write %s; it will be written at the next launch\n", self.startedPath.UTF8String);
+}
+
+// The one place that writes texture detail without the player asking. Low and the default agree
+// (low.ini says 1), so for a fresh install this is "Low" with nothing left over to disagree about.
+// Merged in one go so the backup is the file as the player had it and the write is atomic.
+//
+// A failed write records nothing and is tried again at the next launch, as is a launch with no
+// usable presets next to the game. A hand-set texture detail on a file with no record and no
+// backup is replaced by Half, like everything else here: that file has never been changed from
+// the screen, the shipped value (Full) is not a choice, and the copy taken first holds whatever
+// was there.
+- (FNVStartingOutcome)applyStartingSettingsOnce {
+    if (!_available) return FNVStartingNotPossible;
+    if (self.startedRecorded) return FNVStartingAlreadyDone;
+    if (self.backupExists) { [self recordStarted]; return FNVStartingChoiceExists; }
+    if (!_presetsAvailable) return FNVStartingNotPossible;
+    NSMutableArray<FNVIniEntry *> *edits = [[self editsForPreset:FNVPresetLow] mutableCopy];
+    [edits addObject:[FNVIniEntry section:@"Display" key:@"iTexMipMapSkip"
+                                    value:[NSString stringWithFormat:@"%ld", (long)FNVGameGraphics.defaultTextureSkip]]];
+    if (![self merge:edits what:@"starting settings: the Low preset, texture detail Half"]) {
+        // The copy is made before the write, so a write that then failed has left a copy of a file
+        // that did not change. There was no copy on the way in, so it is ours to take away: left
+        // there it would be read at the next launch as proof that the player changed this file,
+        // and the starting settings would never be given.
+        [NSFileManager.defaultManager removeItemAtPath:self.backupPath error:NULL];
+        return FNVStartingNotPossible;
+    }
+    [self recordStarted];
+    return FNVStartingApplied;
 }
 
 - (BOOL)setGroup:(FNVGraphicsGroup)g toPreset:(FNVQualityPreset)preset {
@@ -598,6 +642,20 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
 
 // ---- reporting
 
+// Which settings, not only how many: "1 of 39 differing" says a file is nearly a preset and not
+// what to look at, and the log is what survives to be read after the screen is gone.
+static NSString *DifferencesForLog(FNVPresetMatch *m) {
+    if (!m.differences.count) return @"";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (FNVPresetDifference *d in m.differences) {
+        if (parts.count == 6) break;
+        [parts addObject:DifferenceText(d, m.closest)];
+    }
+    return [NSString stringWithFormat:@" (%@%@)", [parts componentsJoinedByString:@"; "],
+            m.differences.count > parts.count
+                ? [NSString stringWithFormat:@"; and %lu more", (unsigned long)(m.differences.count - parts.count)] : @""];
+}
+
 - (NSString *)summaryAtLaunch:(BOOL)atLaunch {
     if (!_available) return @"no SkyrimPrefs.ini";
     NSDictionary<NSString *, NSString *> *vals = [self valuesAtLaunch:atLaunch];
@@ -608,8 +666,9 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
         FNVPresetMatch *m = [self matchAtLaunch:atLaunch];
         which = m.preset != FNVPresetCustom
             ? [NSString stringWithFormat:@"preset %@", FNVQualityPresetName(m.preset)]
-            : [NSString stringWithFormat:@"custom, closest %@ with %lu of %lu settings differing or missing",
-               FNVQualityPresetName(m.closest), (unsigned long)m.differences.count, (unsigned long)m.compared];
+            : [NSString stringWithFormat:@"custom, closest %@ with %lu of %lu settings differing or missing%@",
+               FNVQualityPresetName(m.closest), (unsigned long)m.differences.count, (unsigned long)m.compared,
+               DifferencesForLog(m)];
     }
     return [NSString stringWithFormat:@"%@; iTexMipMapSkip=%@ iMaxAnisotropy=%@ iShadowMapResolution=%@ fShadowDistance=%@",
             which, vals[kSkip] ?: @"-", vals[kAniso] ?: @"-", vals[kShadowRes] ?: @"-", vals[kShadowDist] ?: @"-"];

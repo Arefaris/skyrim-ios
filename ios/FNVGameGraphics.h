@@ -14,8 +14,8 @@
 //   fragments: they hold [Display], [LOD], [TerrainManager], [Grass], [Imagespace], [Water],
 //   [BlurShaderHDR] and [Decals] and nothing else -- no [MAIN] (bGamepadEnable), no [Controls],
 //   no [AudioMenu], no iSize W/H. Copied over SkyrimPrefs.ini, a preset would silently reset
-//   the player's controls, volumes and the render size this app wrote. Merged, only the 40 keys
-//   the preset states change and every other line, comment and key the game added is left as
+//   the player's controls, volumes and the render size this app wrote. Merged, only the 39 keys
+//   the preset applies change and every other line, comment and key the game added is left as
 //   it was. This is what macos/FNVApp.m's applyIniSettings does too; that code's own preset
 //   TABLE, though, is a hand-tuned mapping that does not match the shipped files (its Low
 //   writes anisotropy 0 and shadow distance 1500; low.ini says 1 and 2000), so "which preset"
@@ -23,9 +23,10 @@
 //   have.
 //
 // * "Which preset is in effect" is judged on the file as it is now: Low, Medium, High or Very
-//   High when every one of that preset's keys holds that preset's value (numerically, so 2500
-//   equals 2500.0000), and Custom otherwise. A key the file lacks counts as different: the
-//   game falls back to a built-in value we cannot see, so a match cannot be claimed.
+//   High when every one of that preset's judged keys holds that preset's value (numerically, so
+//   2500 equals 2500.0000), and Custom otherwise. A key the file lacks counts as different: the
+//   game falls back to a built-in value we cannot see, so a match cannot be claimed. The judged
+//   keys are the 43 each preset file states, less the four below.
 //
 // * Three of the preset keys are not taken from a preset and are not judged: iMultiSample,
 //   iWaterMultisamples and bFXAAEnabled. Anti-aliasing is the app's own setting; and the D3D9
@@ -35,10 +36,20 @@
 //   VeryHigh's 16 is refused by CheckDeviceMultiSampleType (anything above 8), and what the game
 //   does after a refusal is not verified. The macOS launcher never writes them either.
 //
-// * iTexMipMapSkip IS part of a preset, and is the one setting a preset can make worse: skip 1
-//   halves texture memory and is what stopped the early out-of-memory crashes, while Medium,
-//   High and Very High all say 0. planForPreset: reports it, so the screen can ask first and
-//   offer "apply, but keep my texture detail".
+// * The fourth is iTexMipMapSkip, texture detail, which belongs to the player alone: a preset
+//   never writes it and never judges it. Every preset above Low says 0 (full-size textures)
+//   where Low says 1 (half size), so applying one used to multiply texture memory on a device
+//   that has already peaked near 2 GB resident (WORK-PLAN item 5: the one crash on record had
+//   the footprint at 2048 MiB), and skip 1 is the value that stopped the port's early
+//   out-of-memory crashes. That is the reasoning; it is deliberately not on the screen. So a
+//   preset writes its other settings and leaves this one exactly as it stands, and "which preset"
+//   compares the rest: a file holding Low with texture detail at Half, Full or Quarter is Low.
+//   (Had texture detail stayed in the comparison, Low with Half textures would read as Custom
+//   the moment the player chose Full, and every other preset would read as Custom for as long as
+//   the player kept the setting that protects the device.)
+//
+//   Its own default is Half (1), which is also what low.ini states, so the default and the
+//   preset the install starts at agree instead of fighting. See applyStartingSettingsOnce.
 //
 // * Shadow resolution is three keys. The preset files set only iShadowMapResolution; the shipped
 //   default file has iShadowMapResolutionPrimary 2048 / Secondary 1024 and NO iShadowMapResolution,
@@ -52,6 +63,20 @@
 //   effect the next launch; captureLaunchState records what the file held when the guest was
 //   started, so the screen can say "running with X now, Y next launch" instead of looking like
 //   it did nothing.
+//
+// * A fresh install starts at Low, once. applyStartingSettingsOnce writes Low's 39 settings and
+//   texture detail's own default (Half) in one merge, and records that it did, in a small file
+//   beside the prefs file (SkyrimPrefs.ini.ios-started-at-low). The record sits with the file
+//   because it is a fact about that file: it moves with the game folder, nothing in the app's
+//   settings (Reset Settings to Defaults included) can clear it, and the player who looks in the
+//   folder can see it and delete it to have the step done again. It is a separate entry point
+//   from applyPreset on purpose: applyPreset never touches texture detail, and this is the one
+//   place that sets it without being asked.
+//
+//   It does not run over a choice already made. The install that had this screen before the
+//   record existed has no record and a changed file; the copy taken before the first change made
+//   from the screen (SkyrimPrefs.ini.before-ios-graphics) is the evidence, so its presence counts
+//   as a recorded choice: nothing is applied, and the record is made.
 //
 // Writing, and why it cannot leave the file wrong
 // ------------------------------------------------
@@ -139,15 +164,8 @@ NSString *FNVQualityPresetFileName(FNVQualityPreset p);   // "low.ini" ... "Very
 @property (nonatomic, readonly) NSUInteger compared;      // how many settings were compared
 @property (nonatomic, readonly) NSUInteger missing;       // how many of `differences` are absent from the file
 // Close enough that naming `closest` helps: a handful of differences, not most of the file.
-// The shipped default file differs from every preset in 24 to 39 of 40 settings.
+// The shipped default file differs from every preset in 24 to 39 of the 39 judged settings.
 @property (nonatomic, readonly) BOOL isNearClosest;
-@end
-
-// What applying a preset would do, so the screen can ask before it does it.
-@interface FNVPresetPlan : NSObject
-@property (nonatomic, readonly) NSUInteger changes;       // settings that would change
-@property (nonatomic, readonly) NSInteger textureSkipNow, textureSkipThen;   // -1: not in the file
-@property (nonatomic, readonly) BOOL raisesTextureMemory; // skip would go down, so textures get bigger
 @end
 
 // Settings that are one control each, with their own scale.
@@ -191,14 +209,38 @@ extern NSNotificationName const FNVGameGraphicsDidChangeNotification;
 
 // Presets.
 - (FNVPresetMatch *)matchAtLaunch:(BOOL)atLaunch;
-- (FNVPresetPlan *)planForPreset:(FNVQualityPreset)preset keepTextureDetail:(BOOL)keep;
-- (BOOL)applyPreset:(FNVQualityPreset)preset keepTextureDetail:(BOOL)keep;
+
+// How many settings choosing `preset` would change in the file as it is now, for the screen to
+// say before it replaces values the player chose one at a time. Texture detail is never one of them.
+- (NSUInteger)changesForPreset:(FNVQualityPreset)preset;
+
+// Writes the preset's settings, 39 of them, and nothing else: texture detail stays exactly as it
+// stands, whatever it is.
+- (BOOL)applyPreset:(FNVQualityPreset)preset;
+
+// What a new install starts with: the Low preset, and texture detail at its own default (Half),
+// given once. One merge, so one backup (the file as it was, before the first change of any kind)
+// and one atomic write; then the record.
+typedef NS_ENUM(NSInteger, FNVStartingOutcome) {
+    FNVStartingApplied,        // written now
+    FNVStartingAlreadyDone,    // recorded by an earlier launch; nothing to do
+    FNVStartingChoiceExists,   // the player has already changed this file from the screen: left alone, now recorded
+    FNVStartingNotPossible,    // no prefs file, no usable presets, or the write failed: nothing recorded, tried again next launch
+};
+- (FNVStartingOutcome)applyStartingSettingsOnce;
+// Texture detail's own default: iTexMipMapSkip 1, Half, which is also what low.ini states.
++ (NSInteger)defaultTextureSkip;
+// The record: a file beside the prefs file. Present means the starting settings are not given again.
++ (NSString *)startedSuffix;
+- (NSString *)startedPath;
+- (BOOL)startedRecorded;
 
 // The words for the line under the preset control: which preset the file is, or "Custom" and in
 // what way it is not one (the settings that differ, named as the file spells them, and that the
-// game falls back to values of its own for any the file lacks), and when a change is waiting
-// for a restart, what the running game started with. In the model, not the view, so the tests
-// can hold the one sentence this whole feature exists to produce.
+// game falls back to values of its own for any the file lacks), that texture detail is not part
+// of a preset, and when a change is waiting for a restart, what the running game started with.
+// In the model, not the view, so the tests can hold the one sentence this whole feature exists
+// to produce.
 - (NSString *)presetStatusText;
 
 // Groups.
@@ -215,6 +257,9 @@ extern NSNotificationName const FNVGameGraphicsDidChangeNotification;
 
 // True when a change made since the game started has not been picked up by it yet.
 - (BOOL)changedSinceLaunch;
+// The same, for the settings a preset is made of. Texture detail is not one of them, so changing
+// it alone does not make the preset row say "restart": the texture row says that in its own words.
+- (BOOL)presetChangedSinceLaunch;
 
 // The copy of the player's file made before this screen first changed it.
 + (NSString *)backupSuffix;

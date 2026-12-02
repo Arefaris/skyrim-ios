@@ -236,7 +236,7 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
             set:^(double v){ [weak choosePreset:kPresetValues[(NSInteger)v]]; }
             note:^NSString *{ return [g presetStatusText]; }];
         preset.valueText = ^NSString *(double v){ return v < 0 ? @"Custom" : FNVQualityPresetName((FNVQualityPreset)v); };
-        preset.warn = ^BOOL{ return [g changedSinceLaunch]; };
+        preset.warn = ^BOOL{ return [g presetChangedSinceLaunch]; };
     } else {
         preset = [self infoRow:[NSString stringWithFormat:@"%@ Quality presets and the grouped distance settings are not offered without them; the settings below that do not need them still work.", g.presetProblem]];
     }
@@ -247,7 +247,10 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         set:^(double v){ [weak setKnob:FNVKnobTextureSkip value:v]; }
         note:^NSString *{
             NSString *run = Running([g valueOfKnob:FNVKnobTextureSkip atLaunch:YES], @"iTexMipMapSkip %.0f");
-            return Pending(@"How large the game's textures are loaded. Each step down loads every texture one size smaller, half the width and height; skipping one level is what stopped the early out-of-memory crashes on the iPad.",
+            // Why Half is the default and why a preset never touches this is in FNVGameGraphics.h
+            // and docs/TOUCH-SETTINGS.md, not here: a player choosing between Half and Full needs
+            // to know what it does, that presets leave it alone, and where a new install starts.
+            return Pending(@"How large the game's textures are loaded. Each step down loads every texture one size smaller, half the width and height, and uses less memory. Quality presets leave this as you set it, and a new install starts at Half.",
                            [g knobChangedSinceLaunch:FNVKnobTextureSkip], run);
         }];
     tex.valueText = ^NSString *(double v){
@@ -325,27 +328,23 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
     return @[preset];
 }
 
-// A tap on a preset. Applying one writes a few dozen settings, so when that would throw away
-// values the player set by hand, or make the textures bigger on a device that runs close to its
-// memory limit, it asks first and says exactly what changes.
+// A tap on a preset. Moving from one preset to another is applied at once. Choosing one while the
+// settings are Custom asks first and says how many it will replace, because that is where values
+// the player set one at a time are lost. It does not ask about texture detail, because a preset
+// does not touch it (FNVGameGraphics.h): there is nothing to ask, and the message says it stays.
 - (void)choosePreset:(FNVQualityPreset)preset {
     FNVGameGraphics *g = FNVSettings.shared.gameGraphics;
-    FNVPresetMatch *now = [g matchAtLaunch:NO];
-    FNVPresetPlan *plan = [g planForPreset:preset keepTextureDetail:NO];
-    if (plan.changes == 0) { [_table reloadData]; return; }
-    BOOL replacesCustom = now.preset == FNVPresetCustom;
-    if (!replacesCustom && !plan.raisesTextureMemory) { [self apply:preset keepTexture:NO]; return; }
+    NSUInteger changes = [g changesForPreset:preset];
+    if (changes == 0) { [_table reloadData]; return; }
+    if ([g matchAtLaunch:NO].preset != FNVPresetCustom) { [self apply:preset]; return; }
 
-    NSMutableString *msg = [NSMutableString string];
-    if (replacesCustom)
-        [msg appendFormat:@"Your settings are not exactly one preset. This sets %lu of them to %@'s values, replacing any you chose yourself. ",
-            (unsigned long)plan.changes, FNVQualityPresetName(preset)];
-    if (plan.raisesTextureMemory)
-        [msg appendFormat:@"It also loads full-size textures instead of smaller ones (iTexMipMapSkip %ld to %ld). Smaller textures are what stopped the early out-of-memory crashes, so this uses more memory. ",
-            (long)plan.textureSkipNow, (long)plan.textureSkipThen];
-    [msg appendString:@"Only graphics settings change; your controls, volumes and the rest of the file stay as they are. It takes effect the next time you launch the game."];
+    NSMutableString *msg = [NSMutableString stringWithFormat:
+        @"Your settings are not exactly one preset. This sets %lu of them to %@'s values, replacing any you chose yourself. "
+        @"Texture detail stays as it is. Only graphics settings change; your controls, volumes and the rest of the file stay as they are. "
+        @"It takes effect the next time you launch the game.",
+        (unsigned long)changes, FNVQualityPresetName(preset)];
     [msg appendString:g.backupExists
-        ? @"\n\nThe copy of your file from before this screen first changed it is kept as it is (SkyrimPrefs.ini.before-ios-graphics)."
+        ? @"\n\nThe copy of your file from before it was first changed is kept as it is (SkyrimPrefs.ini.before-ios-graphics)."
         : @"\n\nA copy of your file as it is now is kept first, as SkyrimPrefs.ini.before-ios-graphics."];
 
     UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Apply %@?", FNVQualityPresetName(preset)]
@@ -353,18 +352,14 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
         [self->_table reloadData];            // the segment the finger moved to is not the setting
     }]];
-    if (plan.raisesTextureMemory)
-        [a addAction:[UIAlertAction actionWithTitle:@"Apply, keep my texture detail" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-            [self apply:preset keepTexture:YES];
-        }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Apply" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-        [self apply:preset keepTexture:NO];
+        [self apply:preset];
     }]];
     [self presentViewController:a animated:YES completion:nil];
 }
 
-- (void)apply:(FNVQualityPreset)preset keepTexture:(BOOL)keep {
-    if (![FNVSettings.shared.gameGraphics applyPreset:preset keepTextureDetail:keep]) [self reportWriteFailure];
+- (void)apply:(FNVQualityPreset)preset {
+    if (![FNVSettings.shared.gameGraphics applyPreset:preset]) [self reportWriteFailure];
 }
 - (void)setKnob:(FNVGraphicsKnob)k value:(double)v {
     if (![FNVSettings.shared.gameGraphics setKnob:k value:v]) [self reportWriteFailure];
@@ -497,7 +492,7 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
     };
     add(@"Game graphics", presetSection,
         FNVSettings.shared.gameGraphics
-        ? @"Skyrim reads these when it starts. A change is saved to SkyrimPrefs.ini now and takes effect the next time you launch the game; the note under a setting says what the running game started with. Only the settings you change are written: the rest of the file stays as it is, and a copy of it from before your first change is kept as SkyrimPrefs.ini.before-ios-graphics."
+        ? @"Skyrim reads these when it starts. A change is saved to SkyrimPrefs.ini now and takes effect the next time you launch the game; the note under a setting says what the running game started with. Only the settings you change are written: the rest of the file stays as it is, and a copy of it from before the first change to it is kept as SkyrimPrefs.ini.before-ios-graphics."
         : @"");
     if (detail.count)
         add(@"Detail", detail, @"Anti-aliasing is set under Rendering; the anti-aliasing lines in the preset files are not used.");

@@ -346,7 +346,8 @@ INI is a next-launch setting and the screen says so, including what the running 
   `bTreesReceiveShadows=0` are the shipped default file's own values, and `bTreesReceiveShadows` is in none of the
   four preset files (the "low: 0" above is the default's, not Low's). Going by the table, what someone chose
   is `iTexMipMapSkip=1` and `iMaxAnisotropy=4`. The file is still Custom, and not near any preset: the default
-  file lacks 15 of the 40 settings a preset states, so it is 24 to 39 settings from each of the four. **The
+  file lacks 15 of the 39 settings a preset applies (its file states 43; the screen does not apply the three
+  anti-aliasing keys or, since item 9, texture detail), so it is 24 to 39 settings from each of the four. **The
   iPad's own file has since been read** -- pulled off the device with `afcclient` rather than reconstructed --
   and it agrees: its nearest preset is Medium and it is 27 of Medium's 43 keys away from it (15 hold another
   value, 12 are absent from the file altogether), so the screen will say Custom and name no nearest preset.
@@ -362,18 +363,20 @@ INI is a next-launch setting and the screen says so, including what the running 
   app's own setting.
 * **A file with Primary/Secondary shadow resolution but no `iShadowMapResolution` crashed the Mac**
   (SESSION-REPORT-2026-11-19, section 8), and the shipped default is exactly that file. Every preset and every
-  shadow-resolution change now writes all three keys. The launch code does not add the key to a fresh seed.
+  shadow-resolution change now writes all three keys, and so does a new install's first launch (item 9), since it
+  applies Low.
   The iPad's own file does have all three (`iShadowMapResolution`, Primary and Secondary, each 1024), so this
-  device is not in the crashing state; a fresh install seeded from the shipped default still would be, and
-  that is the case to watch rather than this one. That file also ends in a newline, so the Mac's missing-newline
+  device is not in the crashing state; a fresh install seeded from the shipped default was, until
+  item 9's first launch started writing them. That file also ends in a newline, so the Mac's missing-newline
   bug below has not touched it.
 
 **Still open in this item.** Seeing it on the iPad (the checklist is in `TOUCH-SETTINGS.md`), above all whether the
 game writes its own graphics values back over a change made while it runs, which would make the screen look
 as if it did nothing and was not verified. High and Very High on the A16 have never been run, and neither has
 anything in them that the macOS launcher does not write (`b30GrassVS`, HDR, the decal block, mesh and terrain
-LOD distances). Applying either is also the first time texture skip 0 is tried on the iPad since the early
-crashes; the screen asks before raising texture memory. No preset is recommended as a default: there is no measurement
+LOD distances). A preset no longer changes texture detail (item 9), so the first run of either is at
+the player's own texture detail, Half unless they chose otherwise; texture skip 0 is tried on the iPad only if the
+player chooses Full. No preset is recommended as a default: there is no measurement
 yet to say which one the A16 can hold.
 
 ## 4. The first use of an effect costs a hitch — and it is not the shader
@@ -587,7 +590,51 @@ One consequence that is easy to miss: "which preset is in effect" is now a compa
 preset's settings **minus** texture detail. Without that, a file holding Low with texture detail at
 Half would read as Custom, which is the opposite of what this change is for.
 
-**Delegated 2 December.**
+**Done 2 December; not yet seen on the device.** Code in `ios/FNVGameGraphics.*`, `ios/FNVSettings.*` and
+`ios/FNVSettingsViewController.m`; the behaviour, the reasons, what was not taken and the iPad check are in
+`TOUCH-SETTINGS.md` ("Which preset is in effect", "A new install starts at Low", "Not verified, and the check on the iPad").
+
+* **A preset never writes `iTexMipMapSkip`.** The key is dropped from every list built from a preset, with the three
+  anti-aliasing keys, so a preset applies 39 of the 43 keys its file states (and the three shadow-resolution keys as
+  before), and after any preset the file's own line for it is byte-identical: tested over every value the control
+  offers, a value off the scale, odd spellings, a comment where the key would be, and no key at all. "Apply, but keep
+  my texture detail" is gone with the plan object that fed it. The other confirmations and warnings were each
+  checked: the Custom-to-preset confirmation, the group row's "choosing one replaces them", the restart notes and
+  "Could not save" all still have a case that reaches them. One is nearly dead and kept: "A copy of your file as it is
+  now is kept first" can now be seen only if the copy was deleted or the first launch could not make it, and it is
+  true when shown.
+* **Its default is Half**, written by the first launch and nowhere else; `low.ini` states the same value, so the
+  default and the preset the install starts at agree.
+* **A fresh install starts at Low.** The first launch with no record applies Low's 39 settings and texture detail
+  Half in one merge and records that in a file beside the prefs, `SkyrimPrefs.ini.ios-started-at-low`. It is not
+  applied over a choice: `SkyrimPrefs.ini.before-ios-graphics` exists once the screen has changed the file, and with it
+  the step is skipped and recorded, which is the iPad's case. The graphics are written before `iSize`, so that copy
+  is the file as it was seeded. A failed write records nothing and is tried again.
+* **The screen says nothing about crashes.** Two strings carried it and are changed: the Texture detail note ("...
+  skipping one level is what stopped the early out-of-memory crashes on the iPad") and the preset confirmation (the
+  paragraph "It also loads full-size textures instead of smaller ones ... Smaller textures are what stopped the early
+  out-of-memory crashes, so this uses more memory", which went with the question it belonged to). The reasoning now
+  lives in `FNVGameGraphics.h` and in these documents. The note says what the setting does, that presets leave it as
+  the player set it and that a new install starts at Half; the confirmation says "Texture detail stays as it is." The
+  wording about what takes effect at the next launch is as it was. `tests/ios_layout_test.py` reads the two source files
+  for the words, and the running test reads every string and alert the screen can show.
+
+**Detection.** "Which preset" compares 39 settings: the 43 a preset file states, less the three anti-aliasing keys and
+texture detail. A file holding Low with texture detail at Half, Full or Quarter is Low, and so is Medium over Half. The
+preset's sentence says once, "Texture detail is not part of a preset; it is set under Detail", and never lists it as a
+difference; the Texture detail row shows the value and carries its own restart note, and the preset row says "restart"
+only for what a preset is made of. The alternatives (judge it; say nothing) and why they were not taken are in
+`TOUCH-SETTINGS.md`.
+
+**One thing that does not add up, and what is not verified.** The reading that prompted the first point, `custom,
+closest Low with 1 of 40 settings differing` after Low was applied, was attributed to texture detail kept at 1. But
+Low states 1 (this Mac's `low.ini`), so a file holding 1 does not differ from Low there, and applying Low over the
+reconstructed iPad file leaves 0 differences in the tests (and did before this change, when Low wrote texture detail
+too). So excluding texture detail from the comparison does not, on these files, explain that reading, and it is not
+shown that it makes the device's file read as Low. The launch log now names the settings that differ; if it names one,
+the suspects are the game writing a graphics key back (the open question in item 3) and a `low.ini` on the device that is
+not this Mac's. The first launch has run only against fixtures and the real preset files, never on a device. The
+two-part check is in `TOUCH-SETTINGS.md`.
 
 ## 10. The movement stick still cannot be moved -- third time of asking
 

@@ -28,7 +28,9 @@
 //                             NEXT LAUNCH. Skyrim reads its INI once, when it starts. These are
 //                             not stored here at all: the file IS the setting, and FNVGameGraphics
 //                             (FNVGameGraphics.h) reads and merges it. This class only owns the
-//                             object, which FNVSettingsConfigureDisplay creates.
+//                             object, which FNVSettingsConfigureDisplay creates. (A new install's
+//                             starting point, the Low preset and texture detail Half, is given
+//                             once, and recorded beside the file, not here.)
 //
 // The renderer only runs an upscaler when the picture it is given is not already the output
 // size, so at 100% render scale the upscaler setting has nothing to do; the screen says so.
@@ -103,6 +105,10 @@ extern const BOOL FNVSettingsControllerDetectionWired;
 // panel's pixel size. `presetDirectory` is the folder with low.ini ... VeryHigh.ini, which is
 // the game root next to TESV.exe (may be nil: presets are then not offered). The file as it
 // stands after the write is what the game is started with, and is remembered as such.
+//
+// The first launch with no recorded graphics choice also applies the Low preset and texture
+// detail's own default (Half) to the file, before anything else is written to it, and records
+// that. A launch after that, or on a file the settings screen has already changed, never does.
 void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath, NSString *presetDirectory);
 
 @class FNVGameplayTouchView;
