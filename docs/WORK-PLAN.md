@@ -639,12 +639,33 @@ Automatic starts working with no change to the settings screen, and
 
 ## 14. The player's face is black
 
-Reported from the device, unexplained. The mechanism it most likely is: Skyrim does not sample a
-face texture directly but composites the tint layers into a render target when a head is built, and
-a head whose composite comes out empty is drawn black. That makes it a render-to-texture path
-rather than a texture-load path, which is a different class of bug from the solved interface-colour
-one (`HANDOVER-COLOUR-BUG.md`, where the lesson was that three-dimensional geometry takes another
-route entirely).
+Reported from the device. **There is a candidate, and it is a stub we wrote:**
+`D3DXLoadSurfaceFromSurface` in `upstream/recomp/host/d3dx9.c` was
+`static void D3DXLoadSurfaceFromSurface_(CPU *c) { RET(c, 0, 8); }` -- a no-op returning success,
+with a TODO. Three facts make it the first place to look:
+
+* The game really does call it. `TESV.exe`'s import table carries 18 d3dx functions and this is
+  one of them, checked rather than assumed (`pe_imports` from `tools/translate/emit.py` over the
+  player's own executable).
+* A destination surface is allocated **zeroed** (`d3d9.c`, "the first pin allocates them"), so a
+  copy that does nothing leaves black, not stale pixels -- and we return `S_OK`, so the game has no
+  reason to try another way.
+* It explains why a face and not a body. Skyrim composites a head's tint and the result has to
+  reach the head's texture; body and armour textures come straight from DDS through `dds_load`,
+  which works. This is the same shape as the solved interface-colour bug, which was also one
+  argument ignored in one d3dx stub (`HANDOVER-COLOUR-BUG.md`), and that document's own lesson --
+  that three-dimensional geometry takes another route -- is what makes this route the interesting
+  one.
+
+**The stub now logs** its first sixteen calls and then every 256th, with the source, the
+destination and the guest caller, so the next run on either device says whether this is reached at
+all. If it is, the fix is a real surface-to-surface blit through the backend, which already has
+`d3d_backend_stretch` for `StretchRect` and `d3d9_surface_load_fmt` for the format conversion; if it
+is not, the suspicion is wrong and the hunt goes to the render-to-texture path instead.
+
+Still worth establishing on the device, because each answer rules out a different half: whether it
+is only the player's face or every face including NPCs; whether it is black in the race menu, in
+play, or both; and whether the rest of the body is right.
 
 What to establish first, because each answer rules out a different half: whether it is only the
 player's face or every face including NPCs; whether it is black in the race menu, in play, or both;

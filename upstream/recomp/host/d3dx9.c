@@ -240,7 +240,24 @@ static void D3DXLoadSurfaceFromMemory_(CPU *c) {
     int ok = src ? d3d9_surface_load_fmt(surf, MEM + src, pitch, w, h, srcfmt) : 0;
     RET(c, ok ? 0 : D3DXERR_INVALIDDATA, 10);
 }
-static void D3DXLoadSurfaceFromSurface_(CPU *c) { RET(c, 0, 8); }    // TODO(M3): blit through the backend
+// Still not implemented, and the gap is live rather than theoretical: TESV.exe's import table
+// carries this function, and a destination surface is allocated zeroed (d3d9.c, "the first pin
+// allocates them"), so anything the game copies this way comes out black while we return S_OK.
+// That makes it the first suspect for the black face of 2 December (WORK-PLAN item 14): a head's
+// tint is composited and has to reach the head's texture, while body textures come straight from
+// DDS through dds_load, which works -- the same shape as the interface-colour bug, which was also
+// one argument ignored in one d3dx stub. Logged instead of reasoned about: the next run says
+// whether this is reached at all, how often, and from where.
+// TODO(M3): blit through the backend.
+static void D3DXLoadSurfaceFromSurface_(CPU *c) {
+    static unsigned seen;
+    unsigned n = __atomic_fetch_add(&seen, 1, __ATOMIC_RELAXED);
+    if (n < 16 || (n < 4096 && n % 256 == 0))
+        fprintf(stderr, "[d3dx] LoadSurfaceFromSurface dst=%#x src=%#x caller=%#x ignored, "
+                        "the destination keeps whatever it held (call %u)\n",
+                ARG(c, 0), ARG(c, 3), G32(REG(c, R_ESP)), n + 1);
+    RET(c, 0, 8);
+}
 static void D3DXSaveTextureToFileA_(CPU *c) { fprintf(stderr, "[d3dx] SaveTextureToFile(%s) ignored\n", GSTR(ARG(c, 0))); RET(c, 0, 4); }
 
 #define S(n) {#n, n##_},
