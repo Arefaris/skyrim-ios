@@ -650,11 +650,37 @@ with a TODO. Three facts make it the first place to look:
   that three-dimensional geometry takes another route -- is what makes this route the interesting
   one.
 
-**The stub now logs** its first sixteen calls and then every 256th, with the source, the
-destination and the guest caller, so the next run on either device says whether this is reached at
-all. If it is, the fix is a real surface-to-surface blit through the backend, which already has
-`d3d_backend_stretch` for `StretchRect` and `d3d9_surface_load_fmt` for the format conversion; if it
-is not, the suspicion is wrong and the hunt goes to the render-to-texture path instead.
+**Measured, and the candidate is dead.** The stub was made to log its calls with both surfaces'
+size, format, usage, pool and rectangles, and a session was played on the device with a black face
+on screen: **zero calls.** `grep -c LoadSurfaceFromSurface` over that log is 0 across 323 lines and
+1,721 frames, including a save load and time in the world. The game imports the function and never
+calls it on this path, so the blit is still worth writing one day for correctness but it is not what
+blackens a face. The logging stays -- it cost nothing and it is now a settled question rather than
+an open one.
+
+Nothing else in that log complains either: no failed texture load, no `not a DDS this loader
+understands`, no unsupported format, and the only `unsupported` line is the standing one about BC
+blocks being decoded on the CPU, which is true of every texture in the game and not of faces in
+particular.
+
+**Where the hunt goes next.** The free experiment first, because it halves the space at no cost:
+**are NPC faces black as well?** A face in Skyrim gets its skin tone one of two ways, and the two
+live in different parts of this port:
+
+* NPC faces come from `facegendata` -- a tint texture shipped in the BSA and loaded as an ordinary
+  DDS through `dds_load`, the path that demonstrably works for every other texture.
+* The player's own face is composited at runtime when the character is made, which is a
+  render-to-texture path: our render targets, our shaders, our state.
+
+So NPCs black too points at the shared end -- the skin shader itself, or the vertex colour the head
+mesh carries, which is the one place in the game that depends on per-vertex colour and exactly the
+element the interface-colour bug turned on. Only the player black points at the runtime composite.
+
+The device is armed for the next run with `FNV_DECL_DIAG=2` and `FNV_DRAW_DIAG=1`: the first lists
+every vertex attribute binding once -- which register carries COLOR, under which usage, declared as
+D3DCOLOR (read BGRA) or UBYTE4N (read in memory order) -- and the second lists each distinct
+texture-format and blend pair among the blended draws. Both dedupe, both print once, neither costs
+anything per frame.
 
 Two things are still worth establishing on the device, because each rules out a different half:
 whether it is only the player's face or every face including NPCs, and whether it is black in the
