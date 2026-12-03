@@ -54,6 +54,16 @@
 // the only way through the intro videos and out of the main menu's sub-screens, and a player
 // who hides them has no way to get them back without a controller.
 //
+// THE STICK is an entry like the rest (id "stick", FNVControlStick) and is stored like the
+// rest, which is what lets the editor pick it up: nothing here is special-cased on disk, so a
+// layout written before the stick was an entry is read unchanged -- it has no "stick" key, and
+// a control with no key is the table's default -- and the key stayed fnv.layout.overrides.v2.
+// What differs is how the entry is read. Its position is where the ring rests, its size
+// multiplies the Movement stick radius setting rather than the global control size, and the
+// area a finger has to land in to take hold of it -- the ZONE, FNVLayoutStickZone -- follows
+// it. The overlay's touch handling and the editor both ask for the zone here, so there is one
+// definition of where the stick listens and the editor can draw it.
+//
 // Main thread only.
 
 extern NSNotificationName const FNVLayoutDidChangeNotification;
@@ -84,6 +94,7 @@ typedef struct {
     CGRect safe;               // the view's bounds inset by its safe area
     CGRect image;              // where the game's picture sits in the view (see FNVLayoutImageRect)
     CGFloat scale;             // global control size, already clamped by the caller
+    CGFloat stickRadius;       // the Movement stick radius setting, in points; 0 means the table's own
 } FNVLayoutSpace;
 
 typedef struct {
@@ -105,6 +116,19 @@ CGPoint FNVLayoutDefaultCenter(const FNVControl *c, FNVLayoutSpace space);
 // override on top, then clamped into the safe area. Both the live overlay and the editor call
 // this, so what the editor shows is by construction what the game will draw.
 FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSpace space);
+
+// The table's one FNVControlStick entry, or NULL if the table has none (a test says it has).
+const FNVControl *FNVLayoutStickControl(void);
+
+// The part of `bounds` (the whole view, not the safe area) in which a touch that is not on a
+// button takes hold of the stick; every other touch turns the camera. Untouched it is the
+// left FNV_STICK_ZONE_FRACTION of the view, top to bottom, which is what the overlay used
+// before the stick could be moved. Once the player has moved the stick, that rectangle is
+// carried along by however far the ring moved from the table's home and cut to the view, so
+// the ring always rests inside its own zone and moving the stick one way never takes the
+// zone away from a thumb that follows it. Size does not change the zone, only the ring. The
+// result is CGRectNull if the zone has been carried entirely off the view.
+CGRect FNVLayoutStickZone(const FNVControl *stick, FNVLayoutSet set, FNVLayoutSpace space, CGRect bounds);
 
 @interface FNVLayoutStore : NSObject
 + (instancetype)shared;

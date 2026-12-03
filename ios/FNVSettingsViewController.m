@@ -469,7 +469,7 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         min:FNVSettings.movementRadiusMin max:FNVSettings.movementRadiusMax step:2
         get:^double{ return s.movementRadius; } set:^(double v){ s.movementRadius = (CGFloat)v; }
         text:^NSString *(double v){ return [NSString stringWithFormat:@"%.0f pt", v]; }
-        note:^NSString *{ return @"How far your thumb moves from where it lands for full speed. Smaller reaches full speed sooner."; }];
+        note:^NSString *{ return @"How far your thumb moves from where it lands for full speed. Smaller reaches full speed sooner. Move or resize the stick itself from Edit Control Layout."; }];
 
     FNVRow *edit = [FNVRow new];
     edit.kind = FNVRowAction; edit.title = @"Edit Control Layout…"; edit.disclosure = YES;

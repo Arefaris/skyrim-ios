@@ -26,6 +26,8 @@
     UITouch *_lookTouch;
     NSMapTable *_pressed;            // UITouch -> boxed control index
     CGPoint _moveOrigin, _lookOrigin;
+    CGRect _moveZone;                // where a touch takes hold of the stick, from the layout resolver
+    CGFloat _moveRadius;             // the ring's radius and the distance to full speed, same source
     CGVector _lookDeflect;
     NSMutableArray<FNVControlView *> *_controls;
     UIView *_stickRing, *_stickThumb;
@@ -53,6 +55,8 @@ static const CGFloat kLookDeadZone = 7.0;
     self.backgroundColor = UIColor.clearColor;
     _lookGain = 1.0;
     _movementRadius = 62.0;
+    _moveRadius = _movementRadius;
+    _moveZone = CGRectMake(0, 0, frame.size.width * FNV_STICK_ZONE_FRACTION, frame.size.height);
     _controlScale = 1.0;
     _controlOpacity = 1.0;
     _pressed = [NSMapTable strongToStrongObjectsMapTable];
@@ -140,12 +144,12 @@ static const CGFloat kLookDeadZone = 7.0;
                 w, h, img.size.width, img.size.height, img.origin.x, img.origin.y,
                 fnv_output_width(), fnv_output_height());
     }
-    CGFloat bottom = h - self.safeAreaInsets.bottom;
     CGFloat s = MAX(0.6, MIN(1.6, self.controlScale));
-    FNVLayoutSpace space = { UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets), img, s };
+    FNVLayoutSpace space = { UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets), img, s, self.movementRadius };
 
     for (FNVControlView *v in _controls) {
         const FNVControl *c = &kFNVControls[v.index];
+        if (c->kind == FNVControlStick) { v.hidden = YES; continue; }   // the ring below is its view
         uint8_t mode = _gameMode ? _gameMode : (_weaponDrawn ? FNVModeDrawn : FNVModeSheathed);
         v.hidden = !(c->modes & mode);
         if (c->kind == FNVControlPrimary)
@@ -180,12 +184,21 @@ static const CGFloat kLookDeadZone = 7.0;
         v.caption.font = [UIFont systemFontOfSize:MAX(9.0, rad * 0.30) weight:UIFontWeightSemibold];
     }
 
-    // Up and in from the very corner: a thumb resting on the bottom-left edge of a tablet
-    // cannot reach past the bezel, and the corner is also where a hand grips the slate.
-    if (!_moveTouch) _moveOrigin = CGPointMake(self.safeAreaInsets.left + 150, bottom - 170);
-    _stickRing.bounds = CGRectMake(0, 0, self.movementRadius * 2, self.movementRadius * 2);
+    // The stick is an entry in the control table like the buttons, so where its ring rests, how
+    // big it is and which part of the screen takes hold of it come out of the same resolver the
+    // layout editor draws with. Up and in from the very corner by default: a thumb resting on
+    // the bottom-left edge of a tablet cannot reach past the bezel, and the corner is also where
+    // a hand grips the slate. The ring is positioned from the floating origin while a finger
+    // holds it, and from home otherwise.
+    uint8_t stickMode = _gameMode ? _gameMode : (_weaponDrawn ? FNVModeDrawn : FNVModeSheathed);
+    const FNVControl *stick = FNVLayoutStickControl();
+    FNVPlacement home = FNVLayoutResolve(stick, FNVLayoutSetForMode(stickMode), space);
+    _moveRadius = home.radius;
+    _moveZone = FNVLayoutStickZone(stick, FNVLayoutSetForMode(stickMode), space, self.bounds);
+    if (!_moveTouch) _moveOrigin = home.center;
+    _stickRing.bounds = CGRectMake(0, 0, _moveRadius * 2, _moveRadius * 2);
     _stickRing.center = _moveOrigin;
-    _stickRing.layer.cornerRadius = self.movementRadius;
+    _stickRing.layer.cornerRadius = _moveRadius;
     _stickThumb.bounds = CGRectMake(0, 0, 46, 46);
     if (!_moveTouch) _stickThumb.center = _moveOrigin;
     _stickThumb.layer.cornerRadius = 23;
@@ -255,6 +268,8 @@ static const CGFloat kLookDeadZone = 7.0;
     case FNVControlDPad:
         if (!down) [self dpadTo:CGPointZero in:nil];
         break;
+    case FNVControlStick:
+        return;                   // a zone, not a button: nothing to press, and no view to tint
     default:
         fnv_pad_button(c->mask, down);
         // Ready Weapon changes what the primary button does, but the overlay does not decide
@@ -284,7 +299,7 @@ static const CGFloat kLookDeadZone = 7.0;
             else [self setControl:i down:YES];
             continue;
         }
-        if (p.x < self.bounds.size.width * 0.40) {        // movement half
+        if (CGRectContainsPoint(_moveZone, p)) {          // the stick's zone (FNVLayoutStickZone)
             if (!_moveTouch) {
                 _moveTouch = touch; _moveOrigin = p;
                 _stickRing.center = p; _stickThumb.center = p;
@@ -309,10 +324,10 @@ static const CGFloat kLookDeadZone = 7.0;
         }
         if (touch == _moveTouch) {
             FNVMove m = FNVMoveFromOffset(p.x - _moveOrigin.x, p.y - _moveOrigin.y,
-                                          MAX(1.0, self.movementRadius));
+                                          MAX(1.0, _moveRadius));
             if (self.movementChanged) self.movementChanged((float)m.x, (float)m.y);
-            _stickThumb.center = CGPointMake(_moveOrigin.x + m.x * self.movementRadius,
-                                             _moveOrigin.y - m.y * self.movementRadius);
+            _stickThumb.center = CGPointMake(_moveOrigin.x + m.x * _moveRadius,
+                                             _moveOrigin.y - m.y * _moveRadius);
         } else if (touch == _lookTouch) {
             [self deflectFrom:_lookOrigin to:p];
         }

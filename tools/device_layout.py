@@ -3,6 +3,10 @@
     python3 tools/device_layout.py            # whatever iPad is plugged in
     python3 tools/device_layout.py --json     # the same thing as JSON, for FNV_LAYOUT_PROFILE
 
+The movement stick is a control like the rest (id "stick": its position is where the ring
+rests, its size multiplies the Movement stick radius setting), so it comes out of the device
+and goes into a profile the same way, with no change to the file it reads.
+
 The layout lives in the app's own preferences inside its container, which afcclient can read
 over USB, so getting a profile out of a device needs nothing from the person holding it and no
 button in the app: plug it in and run this. Paste the printed block into the table in
@@ -20,7 +24,7 @@ from pathlib import Path
 SETS = ('play', 'menu')
 FIELDS = ('x', 'y', 'size', 'hide')
 # The order controls appear in kFNVControls, so a pasted block reads like the table does.
-ORDER = ['primary', 'lhand', 'weapon', 'jump', 'sneak', 'pov', 'shout', 'sprint',
+ORDER = ['stick', 'primary', 'lhand', 'weapon', 'jump', 'sneak', 'pov', 'shout', 'sprint',
          'tabl', 'tabr', 'xbutton', 'journal', 'stats']
 
 
