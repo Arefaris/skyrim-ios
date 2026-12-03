@@ -641,6 +641,23 @@ the suspects are the game writing a graphics key back (the open question in item
 not this Mac's. The first launch has run only against fixtures and the real preset files, never on a device. The
 two-part check is in `TOUCH-SETTINGS.md`.
 
+**Answered on the device, 3 December, by the launch line it now prints.** From the owner's own run on
+`96925ef`:
+
+```
+[settings] game graphics at launch: custom, closest Low with 1 of 39 settings differing or missing
+(iShadowMaskQuarter 4 (Low: 3)); iTexMipMapSkip=1 iMaxAnisotropy=1 iShadowMapResolution=512 fShadowDistance=2000.0000
+```
+
+It was never texture detail. The four keys printed beside the verdict hold Low's own values, and the single
+setting that differs is `iShadowMaskQuarter`, at 4 against Low's 3. Of the two suspects named above it is the
+first, and the second is excluded by measurement: the device's own `low.ini` was pulled and reads
+`iShadowMaskQuarter=3`, the same as this Mac's, so the preset file is not the odd one out. The value sitting in
+the device's `SkyrimPrefs.ini` is 4, which is what `high.ini` and `VeryHigh.ini` state and what no preset the
+player applied would have written -- so something wrote it back after the preset was applied, which is item 3's
+open question with a name on it at last. One key, not texture detail, nothing the player can see hanging on it:
+worth half an hour next time someone is in the write path, not a session of its own.
+
 ## 10. The movement stick still cannot be moved -- third time of asking
 
 Roadmap item 5, carried through WORK-PLAN item 6, reported again from the device. The stick is a
@@ -786,6 +803,13 @@ three-finger tap, type a backtick, and the keyboard stays up through the console
 the console closes. If the name box opens and the log has no `text field open`, the signal is wrong
 for the device: read `[overlay] text field state unreadable` and set `FNV_TEXT_FLAG`; the
 three-finger tap raises the keyboard regardless.
+
+**Confirmed on the device, 3 December: the keyboard comes up for the name and the name can be typed.** The
+report was "клавиатура работает", and it is a report from the screen rather than from the log -- the game
+truncates `Documents/fnv.log` at startup and the device was launched again before the log was pulled, so the
+run that proved it is gone. The run that was pulled afterwards never opened a text field, and its two lines are
+the change log doing exactly what it was written to do: `text field state unreadable (keyboard down)` at
+startup, before the guest is mapped, and `text field closed (keyboard down)` once the reading becomes readable.
 
 ## 12. The control layout changes during a load between locations
 
