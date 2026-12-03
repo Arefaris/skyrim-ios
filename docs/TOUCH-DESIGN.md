@@ -74,8 +74,10 @@ this is written from scratch through CoreMotion. Modes: off, only while blocking
 
 ## Settings
 
-A settings screen over the game, opened by a gesture (a four-finger hold is already reserved by the
-original project for recovering the editor).
+A settings screen over the game. **This proposed a gesture to open it; what was built is a button**
+-- a Settings pill shown only while the game is in a menu, because a gesture is invisible and collides
+with a fight, and the four-finger hold named here belonged to the original project and never existed in
+this app. The overlay has no gestures at all (WORK-PLAN item 11).
 
 **Controls:** button size, opacity, position (by dragging), the stick's radius and zone, camera
 sensitivity per axis, inversion, dead zone, gyroscope mode, show or hide individual buttons.

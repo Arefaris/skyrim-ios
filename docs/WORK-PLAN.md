@@ -498,11 +498,12 @@ a damaged autosave.
 Nothing to fix until it comes back. If it does: keep the save that did it, pull `Documents/fnv.log`
 before launching again, and note whether the two switches from item 0 were in place at the time.
 
-## 6. Carried over, unchanged
+## 6. Carried over, unchanged -- both done 3 December, see item 10
 
 The two layout-editor bugs from the phone (roadmap item 5): the movement stick cannot be moved
 because it is a zone rather than a control, and the editor's own top bar covers the buttons
-underneath it on a small screen.
+underneath it on a small screen. Both are fixed in the code and neither has been seen on a device;
+item 10 is the record.
 
 ## 7. The iPad froze in play, and it was one SSE instruction the translator never lowered
 
@@ -665,6 +666,26 @@ zone rather than an entry in `kFNVControls`, so the layout editor has nothing to
 inspector row to show; the editor's own top bar covering the controls beneath it on a small screen
 is the other half of that item.
 
+**Done in the code, 3 December; not yet seen on a device.** The stick is an entry in `kFNVControls`
+(`FNVControlStick`), first in the table so it sits under everything in the editor: a position, where the
+ring rests; a size that multiplies the Movement stick radius setting between 0.7x and 1.6x; and no way to
+hide it. Where a touch takes hold of it is now one definition, `FNVLayoutStickZone` in
+`ios/FNVLayoutStore.m`, which the overlay's `touchesBegan`, `touchesMoved` and `layoutSubviews` and the
+editor all ask; the editor shades that zone behind the controls and carries it with the disc. Untouched
+it is exactly the old behaviour, and that is tested rather than asserted: the zone is compared against the
+old `p.x < 0.40 * width` for every point of five screens a pixel apart, and the ring against the old home
+position at three control sizes and three radius settings. A layout stored before this has no `stick` key
+and gets the table's default, so there is nothing to migrate and no version bump.
+
+The editor's chrome is the other half of the item. The bar and the inspector are now placed where they
+overlap no control, step aside during a drag, and are drawn and hit beneath the controls. Measured on five
+screens in both layouts: the bar covers nothing anywhere, and the inspector never covers its own control
+or the bar -- on a phone it does cover others, because there is no free 400 pt spot, which is what the
+z-order is for. The old fixed bar covered four controls on a 852x393 phone.
+
+**One design call for the owner.** Moving the stick up moves its zone up with it, so the bottom of the
+left strip becomes camera. The alternative is a full-height strip that follows horizontally only.
+
 ## 11. The keyboard does not come up for the character's name
 
 Character creation cannot be finished even with item 1's L, R and X in place, because the name
@@ -730,13 +751,13 @@ it is the engine's own "the keys are text now".
   differently patched executable.
 - **`ios/FNVTextEntry.h`** is the rule that turns the reading into raising and lowering the
   keyboard, free of UIKit so it can be tested. It follows edges, not levels: rising raises, falling
-  puts it away, and in between the three-finger tap is left alone -- so a keyboard dismissed by hand
-  stays dismissed over an open field, a counter stuck at 1 raises it once, and one stuck at 0 leaves
-  the tap in charge. A reading must hold three ticks (50 ms, the figure the layout switch uses), and
+  puts it away, and in between it does nothing -- so a keyboard dismissed by hand stays dismissed over
+  an open field, and a counter stuck at 1 raises it once. (It read "in between the three-finger tap is
+  left alone" until the tap was removed; the reason that survives it is iPadOS's own dismiss key.) A reading must hold three ticks (50 ms, the figure the layout switch uses), and
   an unreadable one changes nothing.
 - **`FNVGameplayTouchView.m`** calls it from the display-link tick, logs every change of the reading
-  and every raise and lower in the `[overlay]` style, and keeps the three-finger tap as it was. The
-  tap's lowering and the automatic one now hand focus back to the view controller (see the code for
+  and every raise and lower in the `[overlay]` style. It carried the three-finger tap when this was
+  written; the tap is gone (below). Lowering hands focus back to the view controller (see the code for
   why: the Mac's hardware-keyboard path lives there). **Seen working end to end on the Mac:** a
   Catalyst build of this branch, driven by the same script, logged `text field open (keyboard
   down)` and `keyboard raised for the text field` at frames 2662 and 3399, and `text field closed
@@ -765,7 +786,8 @@ it is the engine's own "the keys are text now".
    of showing the box.
 4. **The controls set to Never.** The overlay is hidden then, and a hidden view is probably not
    given focus, as for a text field. If so the field opens and no keyboard comes up; the log says
-   `could not take the keyboard` and the three-finger tap is gone with the overlay. Untested.
+   `could not take the keyboard`, and with the overlay hidden there is nothing on the glass to raise
+   it by hand either. Untested.
 5. **The Mac debug build with a hardware keyboard.** Taking focus for the field means keys the view
    controller maps to the pad (WASD, E, R, F, C, V, Q, X, Space, Tab, Return, Escape) never reach
    `insertText:`, so on the Mac those letters cannot be typed into a field. They never could.
@@ -798,11 +820,12 @@ as typed; delete must remove a character; Return must accept it, and the log mus
 ```
 
 with the keyboard gone. Then check that it stays gone: the rest of character creation and the first
-minutes of play must produce no further `text field open` line. The console is the second test:
-three-finger tap, type a backtick, and the keyboard stays up through the console and is put away when
-the console closes. If the name box opens and the log has no `text field open`, the signal is wrong
-for the device: read `[overlay] text field state unreadable` and set `FNV_TEXT_FLAG`; the
-three-finger tap raises the keyboard regardless.
+minutes of play must produce no further `text field open` line. The console is the second test where
+there is still a way to open one -- a hardware keyboard's backtick, now that the tap is gone: the reading
+goes to 1 and the keyboard follows it up and down. If the name box opens and the log has no `text field
+open`, the signal is wrong for the device: read `[overlay] text field state unreadable` and set
+`FNV_TEXT_FLAG`. There is no tap to fall back on any more, so a wrong address now means no keyboard at
+all until the flag is set.
 
 **Confirmed on the device, 3 December: the keyboard comes up for the name and the name can be typed.** The
 report was "клавиатура работает", and it is a report from the screen rather than from the log -- the game
@@ -810,6 +833,20 @@ truncates `Documents/fnv.log` at startup and the device was launched again befor
 run that proved it is gone. The run that was pulled afterwards never opened a text field, and its two lines are
 the change log doing exactly what it was written to do: `text field state unreadable (keyboard down)` at
 startup, before the guest is mapped, and `text field closed (keyboard down)` once the reading becomes readable.
+
+**The three-finger tap is gone, 3 December, on the owner's instruction ("убери совсем жесты").** It was
+the manual way to the keyboard, redundant once the automatic one works -- and it was never only a
+keyboard gesture: it ran on `touchesBegan` with three touches, so with the stick, the camera and a button
+down the third touch was swallowed and the button never fired. A test reproduces that on the old overlay
+and passes on this one, and `tests/ios_layout_test.py` now refuses an overlay whose source mentions
+`allTouches`, `GestureRecognizer`, `tapCount` or `numberOfTouches`. `tests/text_entry_test.c` is reframed
+on the reason the edge rule survives the tap: iPadOS's own dismiss key. What stays is the editor's own pan
+and tap recognisers, which are how a control is dragged and selected.
+
+`TOUCH-CONTROLS.md` also promised a "double-tap with three fingers" standard-controller overlay and a
+four-finger hold to recover the editor, and the README repeated the latter. Neither exists in this app:
+they are inherited text from the Fallout New Vegas shim this touch layer came from (`d2899f2`), the same
+section naming Fire, Aim, VATS, Pip-Boy and two test files that appear in no commit. Both are struck.
 
 ## 12. The control layout changes during a load between locations
 
@@ -819,6 +856,41 @@ it is the rule that is wrong here: a load is not a menu the player can act in, a
 controls under them twice per doorway is worse than leaving them alone. The signal to tell the two
 apart is in hand after item 2: a loading screen draws 29-45 a frame against a menu over a world at
 800-2,300, and `world_state.h` already takes a draw count.
+
+**Done in the code, 3 December; not yet seen on a device.** Ten recorded teleports were read first, and
+they changed the shape of the problem twice. A doorway was **three** layout changes, not two: every log
+prints `dialogue layout` between the menu layout and the gameplay one, because the dialogue byte reads 1
+with the menu count at 0 for at least 67 ms inside the last loading hitch. And neither signal alone would
+have done it -- at the start of a load the count leads the draws by up to a third of a second (the hitch
+frame still presents 842-1,079 world draws), and at the end the draws trail the count (the last loading
+frame presents 36 draws with the count already 0). A plain draw threshold would have got the end wrong.
+
+The rule is `upstream/recomp/host/load_screen.h`, a plain header beside `world_state.h`: a change in the
+menu count is believed only once the world has been drawn for 4 presented frames and 100 ms in a row since
+the count last changed. It holds when the count rises over a world, and when it falls to 0 while what is on
+screen is not a world (that case is "load game" from the pause menu). A frame under 100 draws restarts the
+counts, so a hitch inside a loading screen is not mistaken for the world coming back. It lets go after 15 s
+so a menu that never draws a world cannot be frozen out, and it holds only over a world that `world_state.h`
+says is up, so the main menu and the first load from it are untouched. `FNV_LOAD_HOLD_FRAMES=0` restores the
+old behaviour in the same binary; `FNV_LOAD_HOLD_MS`, `FNV_LOAD_DRAWS` and `FNV_LOAD_MAX_MS` are the rest,
+and all four defaults are untuned.
+
+The cost, and the thing to watch: every menu is believed about 0.1 s later than before, and a menu that
+draws under 100 a frame would keep the previous layout for 15 s. Only the journal (1,667-1,713 draws) and
+the console (847) are measured; the map, the skill screen and the race menu are assumed to clear 100.
+
+**What to look for on the device.** Walking through a door from play should print
+
+```
+[overlay] f=N load screen: 36 draws a frame (< 100) with menu depth 1, layout held
+[overlay] f=M load screen over after ~4 s: a world drawn for 4 frames and 0.1 s again, layout released
+```
+
+with no `menu layout`, `dialogue layout` or `gameplay layout` line between them -- the old build printed
+all three, once each, per load. Opening the journal, inventory, map or skill screen from play should print
+its layout line within about 0.2 s and no `load screen:` line at all, and neither the first load from the
+main menu nor a new game's race menu should print one. Doors themselves are the assumption: only console
+teleports are in the logs.
 
 ## 13. Gamepad support
 
