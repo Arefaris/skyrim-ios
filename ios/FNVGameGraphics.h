@@ -242,6 +242,7 @@ typedef NS_ENUM(NSInteger, FNVStartingOutcome) {
 // In the model, not the view, so the tests can hold the one sentence this whole feature exists
 // to produce.
 - (NSString *)presetStatusText;
+- (NSString *)presetStatusTextShowingPending:(BOOL)showPending;
 
 // Groups.
 - (FNVQualityPreset)presetOfGroup:(FNVGraphicsGroup)g atLaunch:(BOOL)atLaunch;

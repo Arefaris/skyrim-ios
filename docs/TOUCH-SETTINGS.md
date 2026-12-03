@@ -1,5 +1,7 @@
 # Settings screen and layout editor
 
+> **Note:** Pre-launch and restart-required graphics settings (`Game graphics`, `Detail`, and `Render scale`) have since moved into the launcher's **Graphics Settings** screen (`FNVSettingsModeLauncher`, see [IOS-LAUNCHER.md](IOS-LAUNCHER.md)). The in-game **Settings** button now opens `FNVSettingsModeInGame` with live-only controls (`Upscaler`, `Anti-aliasing`, `On-screen controls`, `Edit Control Layout…`).
+
 Code: `ios/FNVSettings.*` (model), `ios/FNVSettingsViewController.*` (screen),
 `ios/FNVGameGraphics.*` (the game's own graphics settings in `SkyrimPrefs.ini`: which preset the
 file is, merging into it, the backup), `ios/FNVLayoutStore.*` (override layer and the shared

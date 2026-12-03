@@ -97,6 +97,16 @@ def main():
         sources += [I/'FNVProbe.c', I/'ProbeRuntime.c']
         sources += [H/(s+'.c') for s in ['d3d9','dinput','com','gheap','input','sm2msl']]
     else:
+        sources += [I/f for f in (
+            'FNVLauncherViewController.m',
+            'steam/FNVProtobuf.c',
+            'steam/FNVSteamVDF.c',
+            'steam/FNVLzmaDec.c',
+            'steam/FNVSteamChunk.m',
+            'steam/FNVSteamStubUnpacker.c',
+            'steam/FNVSteamClient.m',
+            'steam/FNVSteamDownloader.m',
+        )]
         sources += [I/'FNVAudioMixer.c',I/'FNVNativeMedia.m',I/'FNVNativeVideo.m']
         # fallback.c is the Unicorn-based interpreter for functions the static recompiler
         # could not translate. Unicorn is a dynamic translator and needs JIT memory, which
@@ -181,7 +191,7 @@ def main():
             compiled_source=source
             if matched:
                 compiled_source=tmp/('probe-'+source.name);compiled_source.write_bytes(content)
-            flags=[args.opt,'-I',str(H),'-I',str(R),'-I',str(I)]
+            flags=[args.opt,'-I',str(H),'-I',str(R),'-I',str(I),'-I',str(I/'steam')]
             if codec:flags+=['-DFNV_HAVE_VORBIS','-I',str(codec/'include')]
             if ffmpeg and source.name=='xaudio2.c':flags+=['-DSKYRIM_HAVE_FFMPEG','-I',str(ffmpeg/'include')]
             if source.suffix=='.m': flags.append('-fobjc-arc')
@@ -206,10 +216,15 @@ def main():
         if host_check:
             print(f'PASS: compiled {len(objects)} public game-host sources; no game inputs or package')
             return
-        frameworks=['Foundation','UIKit','Metal','MetalFX','QuartzCore','CoreGraphics','AVFoundation','CoreVideo','CoreMedia','ImageIO','UniformTypeIdentifiers']
+        frameworks=['Foundation','UIKit','Metal','MetalFX','QuartzCore','CoreGraphics','CoreImage','AVFoundation','CoreVideo','CoreMedia','ImageIO','UniformTypeIdentifiers']
         libraries=[str(codec/'lib'/('lib'+n+'.a')) for n in ['vorbisfile','vorbis','ogg']] if codec else []
         if ffmpeg:libraries+=[str(ffmpeg/'lib'/('lib'+n+'.a')) for n in ['avcodec','swresample','avutil']]
-        run(base+objects+libraries+[v for f in frameworks for v in ('-framework',f)]+['-o',str(bindir/name)])
+        run(base+objects+libraries+['-lz']+[v for f in frameworks for v in ('-framework',f)]+['-o',str(bindir/name)])
+        bg=I/'Assets'/'LauncherBackground.jpg'
+        if not probe and bg.is_file():
+            res_dir=(app/'Contents'/'Resources') if args.catalyst else app
+            res_dir.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(bg,res_dir/'LauncherBackground.jpg')
         if codec:shutil.copytree(codec/'licenses',app/'Licenses')
         info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable=name,CFBundleName=name,CFBundleDisplayName=name,
                   CFBundleIdentifier='dev.fnvshim.'+args.target,CFBundlePackageType='APPL',CFBundleVersion=os.environ.get('GITHUB_RUN_NUMBER','1'),

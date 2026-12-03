@@ -8,6 +8,9 @@
 #include "FNVNativeMedia.h"
 #endif
 #import "input.h"
+#ifndef FNV_PROBE
+#import "FNVLauncherViewController.h"
+#endif
 #import <CommonCrypto/CommonDigest.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -112,6 +115,51 @@ static NSString *exeHash(NSURL *url) {
     for (size_t i=0; i<sizeof bytes; ++i) [result appendFormat:@"%02x",bytes[i]];
     return result;
 }
+
+static NSString *FNVPrefsPathForGameRoot(NSURL *root) {
+    NSURL *userDir = [root URLByAppendingPathComponent:@"UserDocuments" isDirectory:YES];
+    NSString *myGamesDir = [userDir.path stringByAppendingPathComponent:@"My Games/Skyrim"];
+    return [myGamesDir stringByAppendingPathComponent:@"SkyrimPrefs.ini"];
+}
+
+// Skyrim reads its plugin list and INIs from the guest's LocalAppData / My Games.
+// Without SkyrimLauncher we write plugins.txt ourselves, listing only the masters
+// and DLC whose files are actually present, in the official load order.
+static void FNVPrepareGameDirectory(NSURL *root) {
+    if (!root) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *userDir = [root URLByAppendingPathComponent:@"UserDocuments" isDirectory:YES];
+    NSString *localSkyrimDir = [userDir.path stringByAppendingPathComponent:@"LocalAppData/Skyrim"];
+    [fm createDirectoryAtPath:localSkyrimDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *pluginsTxt = [localSkyrimDir stringByAppendingPathComponent:@"plugins.txt"];
+    if (![fm fileExistsAtPath:pluginsTxt]) {
+        NSMutableArray<NSString *> *plugins = [NSMutableArray array];
+        NSArray<NSString *> *knownOrder = @[
+            @"Skyrim.esm", @"Update.esm", @"Dawnguard.esm", @"HearthFires.esm", @"Dragonborn.esm",
+            @"HighResTexturePack01.esp", @"HighResTexturePack02.esp", @"HighResTexturePack03.esp",
+        ];
+        NSString *dataDir = [root URLByAppendingPathComponent:@"Data"].path;
+        for (NSString *p in knownOrder)
+            if ([fm fileExistsAtPath:[dataDir stringByAppendingPathComponent:p]]) [plugins addObject:p];
+        if (plugins.count > 0)
+            [[[plugins componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"]
+                writeToFile:pluginsTxt atomically:YES encoding:NSISOLatin1StringEncoding error:NULL];
+        fprintf(stderr, "[plugins] wrote %lu entries\n", (unsigned long)plugins.count);
+    }
+
+    NSString *myGamesDir = [userDir.path stringByAppendingPathComponent:@"My Games/Skyrim"];
+    [fm createDirectoryAtPath:myGamesDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *prefs = [myGamesDir stringByAppendingPathComponent:@"SkyrimPrefs.ini"];
+    if (![fm fileExistsAtPath:prefs]) {
+        NSString *defaultPrefs = [root URLByAppendingPathComponent:@"Skyrim/SkyrimPrefs.ini"].path;
+        if ([fm fileExistsAtPath:defaultPrefs]) [fm copyItemAtPath:defaultPrefs toPath:prefs error:NULL];
+    }
+    NSString *skyrimIni = [myGamesDir stringByAppendingPathComponent:@"Skyrim.ini"];
+    if (![fm fileExistsAtPath:skyrimIni]) {
+        NSString *defaultIni = [root URLByAppendingPathComponent:@"Skyrim_default.ini"].path;
+        if ([fm fileExistsAtPath:defaultIni]) [fm copyItemAtPath:defaultIni toPath:skyrimIni error:NULL];
+    }
+}
 #endif
 
 // ---- Mac debug keyboard -------------------------------------------------------------------
@@ -206,23 +254,20 @@ static uint16_t fnv_key_button(long code) {
 @property(nonatomic,strong) UIWindow *window;
 @property(nonatomic,strong) UILabel *status;
 @property(nonatomic,strong) FNVGameplayTouchView *touch;
+@property(nonatomic,strong) NSURL *gameRoot;
+@property(nonatomic,strong) NSURL *logURL;
+@property(nonatomic) CGSize nativeSize;
+@property(nonatomic) BOOL gameStarted;
 @end
 @implementation App
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     return YES;
 }
 
-// iPadOS 26+ terminates apps that still drive the window from the application
-// delegate (EXC_BREAKPOINT in ___UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption),
-// so the window is created here, owned by the connecting window scene.
-- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
-    if (![scene isKindOfClass:UIWindowScene.class]) return;
-    UIWindowScene *windowScene = (UIWindowScene *)scene;
-    self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
-    self.window.frame = windowScene.coordinateSpace.bounds;
+- (void)installGameViewControllerAnimated:(BOOL)animated {
     GameViewController *vc = [GameViewController new];
     MetalView *view = [[MetalView alloc] initWithFrame:self.window.bounds];
-    vc.view = view; self.window.rootViewController = vc;
+    vc.view = view;
     screenLayer = (CAMetalLayer *)view.layer;
     self.touch = [[FNVGameplayTouchView alloc] initWithFrame:view.bounds];
     self.touch.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -240,35 +285,39 @@ static uint16_t fnv_key_button(long code) {
         [self.status.leadingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.leadingAnchor constant:12],
         [self.status.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
         [self.status.trailingAnchor constraintLessThanOrEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-8]]];
+    if (animated && self.window.rootViewController) {
+        [UIView transitionWithView:self.window
+                          duration:0.25
+                           options:UIViewAnimationOptionTransitionCrossDissolve
+                        animations:^{ self.window.rootViewController = vc; }
+                        completion:nil];
+    } else {
+        self.window.rootViewController = vc;
+    }
     [self.window makeKeyAndVisible];
-    NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *log = [docs URLByAppendingPathComponent:@"fnv.log"];
-    freopen(log.fileSystemRepresentation, "w", stderr); setvbuf(stderr, NULL, _IONBF, 0);
-    FNVApplyEnvFile(docs);
-    NSString *revision=[NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVBuildSourceCommit"]?:@"unknown";
-    NSString *buildVersion=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"unknown";
-    fprintf(stderr,"[build] source=%s version=%s\n",revision.UTF8String,buildVersion.UTF8String);
-    CGSize native=UIScreen.mainScreen.nativeBounds.size;fnv_display_configure((unsigned)native.width,(unsigned)native.height);
-#ifdef FNV_PROBE
-    fnv_use_analog(1);
-    self.status.text = @"Input / Metal probe · Swipe right half to change red and green. Hold left stick to change blue.";
-#else
-    // --- Skyrim (32-bit LE, TESV.exe 1.9.32.0.8) -----------------------------
+}
+
+#ifndef FNV_PROBE
+- (void)launchGame {
+    if (self.gameStarted) return;
+    self.gameStarted = YES;
+    [self installGameViewControllerAnimated:(self.window.rootViewController != nil)];
+
+    NSURL *root = self.gameRoot;
+    NSURL *log = self.logURL;
     NSFileManager *fm = NSFileManager.defaultManager;
-    // A pre-set SKYRIM_ROOT wins, which is how the Mac Catalyst debug build points straight
-    // at the game data already installed on this machine instead of needing its own copy.
-    const char *envRoot = getenv("SKYRIM_ROOT");
-    NSURL *root = (envRoot && *envRoot) ? [NSURL fileURLWithPath:[NSString stringWithUTF8String:envRoot]]
-                                        : [docs URLByAppendingPathComponent:@"Skyrim" isDirectory:YES];
     NSURL *exe = [root URLByAppendingPathComponent:@"TESV.exe"];
     if (![fm fileExistsAtPath:[root URLByAppendingPathComponent:@"Data/Skyrim.esm"].path] ||
         ![fm fileExistsAtPath:exe.path]) {
         self.status.text = @"Copy your TESV.exe and Data folder into Documents/Skyrim, then reopen.";
         return;
     }
-    if (chdir(root.fileSystemRepresentation)) { self.status.text = @"Could not open the game directory."; return; }
+    if (chdir(root.fileSystemRepresentation)) {
+        self.status.text = @"Could not open the game directory.";
+        return;
+    }
     NSString *expected = [NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVExecutableSHA256"];
-    if (![expected isEqualToString:exeHash(exe)]) {
+    if (expected.length && ![expected isEqualToString:exeHash(exe)]) {
         self.status.text = @"TESV.exe does not match this build. Use the executable the build was generated from.";
         return;
     }
@@ -276,68 +325,21 @@ static uint16_t fnv_key_button(long code) {
     setenv("FNV_ROOT", root.fileSystemRepresentation, 1);
     fnv_use_analog(1);
 
-    // Skyrim reads its plugin list and INIs from the guest's LocalAppData / My Games.
-    // Without SkyrimLauncher we write plugins.txt ourselves, listing only the masters
-    // and DLC whose files are actually present, in the official load order.
-    NSURL *userDir = [root URLByAppendingPathComponent:@"UserDocuments" isDirectory:YES];
-    NSString *localSkyrimDir = [userDir.path stringByAppendingPathComponent:@"LocalAppData/Skyrim"];
-    [fm createDirectoryAtPath:localSkyrimDir withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSString *pluginsTxt = [localSkyrimDir stringByAppendingPathComponent:@"plugins.txt"];
-    if (![fm fileExistsAtPath:pluginsTxt]) {
-        NSMutableArray<NSString *> *plugins = [NSMutableArray array];
-        NSArray<NSString *> *knownOrder = @[
-            @"Skyrim.esm", @"Update.esm", @"Dawnguard.esm", @"HearthFires.esm", @"Dragonborn.esm",
-            @"HighResTexturePack01.esp", @"HighResTexturePack02.esp", @"HighResTexturePack03.esp",
-        ];
-        NSString *dataDir = [root URLByAppendingPathComponent:@"Data"].path;
-        for (NSString *p in knownOrder)
-            if ([fm fileExistsAtPath:[dataDir stringByAppendingPathComponent:p]]) [plugins addObject:p];
-        if (plugins.count > 0)
-            [[[plugins componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"]
-                writeToFile:pluginsTxt atomically:YES encoding:NSISOLatin1StringEncoding error:NULL];
-        fprintf(stderr, "[plugins] wrote %lu entries\n", (unsigned long)plugins.count);
-    }
+    FNVPrepareGameDirectory(root);
 
-    NSString *myGamesDir = [userDir.path stringByAppendingPathComponent:@"My Games/Skyrim"];
-    [fm createDirectoryAtPath:myGamesDir withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSString *prefs = [myGamesDir stringByAppendingPathComponent:@"SkyrimPrefs.ini"];
-    if (![fm fileExistsAtPath:prefs]) {
-        NSString *defaultPrefs = [root URLByAppendingPathComponent:@"Skyrim/SkyrimPrefs.ini"].path;
-        if ([fm fileExistsAtPath:defaultPrefs]) [fm copyItemAtPath:defaultPrefs toPath:prefs error:NULL];
-    }
-    NSString *skyrimIni = [myGamesDir stringByAppendingPathComponent:@"Skyrim.ini"];
-    if (![fm fileExistsAtPath:skyrimIni]) {
-        NSString *defaultIni = [root URLByAppendingPathComponent:@"Skyrim_default.ini"].path;
-        if ([fm fileExistsAtPath:defaultIni]) [fm copyItemAtPath:defaultIni toPath:skyrimIni error:NULL];
-    }
-
-    // Render scale, upscaler and AA come from the settings screen. The defaults are what used
-    // to be hard-coded here (65% with MetalFX Spatial, no AA: an A16 has far less GPU headroom
-    // than the M-series this engine was tested on). The scale also has to be written into
-    // SkyrimPrefs.ini, which is where the guest really takes its resolution from. The game
-    // root is passed too: low.ini, medium.ini, high.ini and VeryHigh.ini sit next to TESV.exe,
-    // and the settings screen recognises and applies them from there. The first launch with no
-    // recorded graphics choice also gives the file its starting point, the Low preset with texture
-    // detail at Half, here and once (on a fresh install the file was only just seeded from the
-    // shipped default, which is no preset at all). What the file holds once this returns is what
-    // the game is started with.
-    FNVSettingsConfigureDisplay(native, prefs, root.path);
+    NSString *prefs = FNVPrefsPathForGameRoot(root);
+    FNVSettingsConfigureDisplay(self.nativeSize, prefs, root.path);
     fprintf(stderr, "[display] render %ux%u -> output %ux%u\n",
             fnv_display_width(), fnv_display_height(), fnv_output_width(), fnv_output_height());
     fnv_audio_start();
     self.status.text = nil;
-#endif
+
     NSThread *thread = [[NSThread alloc] initWithBlock:^{
         @autoreleasepool {
             fnv_wait_active();
-#ifdef FNV_PROBE
-            extern int fnv_probe(unsigned);
-            int rc = fnv_probe(0);
-#else
             extern int fnv_run_game(int, char **);
             char *argv[] = {"skyrim-ios", "TESV.exe", NULL};
             int rc = fnv_run_game(2, argv);
-#endif
             __block NSString *failureDetail = nil;
             if (rc) {
                 NSString *diagnostic = [NSString stringWithContentsOfURL:log encoding:NSUTF8StringEncoding error:NULL];
@@ -353,23 +355,109 @@ static uint16_t fnv_key_button(long code) {
     thread.stackSize = 8 * 1024 * 1024;
     [thread start];
 }
-- (void)sceneWillResignActive:(UIScene *)scene { [self.touch resetTouches];
-#ifndef FNV_PROBE
-    fnv_media_active(0);
-    for (int i=0; i<2; ++i) input_mouse_button(i, 0);
-    int keys[] = {0xc8,0xd0,0x1c,0x01,0x12,0x0f};
-    for (unsigned i=0; i<sizeof keys/sizeof keys[0]; ++i) input_key(keys[i],0);
 #endif
-    setActive(NO); }
+
+// iPadOS 26+ terminates apps that still drive the window from the application
+// delegate (EXC_BREAKPOINT in ___UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption),
+// so the window is created here, owned by the connecting window scene.
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    if (![scene isKindOfClass:UIWindowScene.class]) return;
+    UIWindowScene *windowScene = (UIWindowScene *)scene;
+    self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
+    self.window.frame = windowScene.coordinateSpace.bounds;
+
+    NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *log = [docs URLByAppendingPathComponent:@"fnv.log"];
+    self.logURL = log;
+    freopen(log.fileSystemRepresentation, "w", stderr); setvbuf(stderr, NULL, _IONBF, 0);
+    FNVApplyEnvFile(docs);
+    NSString *revision=[NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVBuildSourceCommit"]?:@"unknown";
+    NSString *buildVersion=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"unknown";
+    fprintf(stderr,"[build] source=%s version=%s\n",revision.UTF8String,buildVersion.UTF8String);
+    CGSize native=UIScreen.mainScreen.nativeBounds.size;
+    self.nativeSize = native;
+    fnv_display_configure((unsigned)native.width,(unsigned)native.height);
+
+#ifdef FNV_PROBE
+    self.gameStarted = YES;
+    [self installGameViewControllerAnimated:NO];
+    fnv_use_analog(1);
+    self.status.text = @"Input / Metal probe · Swipe right half to change red and green. Hold left stick to change blue.";
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            fnv_wait_active();
+            extern int fnv_probe(unsigned);
+            int rc = fnv_probe(0);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.status.text = [NSString stringWithFormat:@"Host returned %d. See Documents/fnv.log.",rc];
+            });
+        }
+    }];
+    thread.stackSize = 8 * 1024 * 1024;
+    [thread start];
+#else
+    // --- Skyrim (32-bit LE, TESV.exe 1.9.32.0.8) -----------------------------
+    // A pre-set SKYRIM_ROOT wins, which is how the Mac Catalyst debug build points straight
+    // at the game data already installed on this machine instead of needing its own copy.
+    const char *envRoot = getenv("SKYRIM_ROOT");
+    NSURL *root = (envRoot && *envRoot) ? [NSURL fileURLWithPath:[NSString stringWithUTF8String:envRoot]]
+                                        : [docs URLByAppendingPathComponent:@"Skyrim" isDirectory:YES];
+    self.gameRoot = root;
+    NSString *expected = [NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVExecutableSHA256"];
+
+    const char *skip = getenv("SKYRIM_SKIP_LAUNCHER");
+    if (skip && strcmp(skip, "1") == 0 &&
+        FNVLauncherInspectGameRoot(root, expected, NULL) == FNVLauncherGameStateReady) {
+        [self launchGame];
+        return;
+    }
+
+    if (FNVLauncherInspectGameRoot(root, expected, NULL) == FNVLauncherGameStateReady) {
+        FNVPrepareGameDirectory(root);
+        FNVSettingsPrepareLauncher(native, FNVPrefsPathForGameRoot(root), root.path);
+    }
+
+    __weak typeof(self) weakSelf = self;
+    FNVLauncherViewController *launcher =
+        [[FNVLauncherViewController alloc] initWithGameRoot:root
+                                          expectedExeSHA256:expected
+                                            prepareCallback:^(NSURL *readyRoot) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        FNVPrepareGameDirectory(readyRoot);
+        FNVSettingsPrepareLauncher(s.nativeSize, FNVPrefsPathForGameRoot(readyRoot), readyRoot.path);
+    } playCallback:^{
+        [weakSelf launchGame];
+    }];
+    self.window.rootViewController = launcher;
+    [self.window makeKeyAndVisible];
+#endif
+}
+- (void)sceneWillResignActive:(UIScene *)scene {
+    if (self.gameStarted) {
+        [self.touch resetTouches];
+#ifndef FNV_PROBE
+        fnv_media_active(0);
+        for (int i=0; i<2; ++i) input_mouse_button(i, 0);
+        int keys[] = {0xc8,0xd0,0x1c,0x01,0x12,0x0f};
+        for (unsigned i=0; i<sizeof keys/sizeof keys[0]; ++i) input_key(keys[i],0);
+#endif
+    }
+    setActive(NO);
+}
 // Off the screen, so a second spent writing the pipeline archive costs the player nothing.
 // Resign-active would be too early: it also fires for a notification banner or a swipe at
 // Control Centre, and those are moments the game is still visible in.
-- (void)sceneDidEnterBackground:(UIScene *)scene { (void)scene; d3d_save_pipeline_cache(); }
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    (void)scene;
+    if (self.gameStarted) d3d_save_pipeline_cache();
+}
 - (void)sceneDidBecomeActive:(UIScene *)scene {
 #ifndef FNV_PROBE
-    fnv_media_active(1);
+    if (self.gameStarted) fnv_media_active(1);
 #endif
-    setActive(YES); }
+    setActive(YES);
+}
 @end
 
 int main(int argc, char **argv) {

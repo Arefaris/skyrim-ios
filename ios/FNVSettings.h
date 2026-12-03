@@ -86,6 +86,7 @@ extern const BOOL FNVSettingsControllerDetectionWired;
 
 - (void)resetControlSettings;
 - (void)resetGraphicsSettings;
+- (void)resetLiveRenderingSettings;
 
 // Limits, shared with the UI so a slider and the setter cannot disagree.
 + (NSInteger)renderScaleMin;  + (NSInteger)renderScaleMax;
@@ -110,6 +111,11 @@ extern const BOOL FNVSettingsControllerDetectionWired;
 // detail's own default (Half) to the file, before anything else is written to it, and records
 // that. A launch after that, or on a file the settings screen has already changed, never does.
 void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath, NSString *presetDirectory);
+
+// Called when the launcher opens before the game starts: configures the display dimensions
+// for the render scale preview, seeds the initial Low preset on a fresh install if needed,
+// and prepares `gameGraphics` without writing iSize W/H until Play is pressed.
+void FNVSettingsPrepareLauncher(CGSize native, NSString *prefsPath, NSString *presetDirectory);
 
 @class FNVGameplayTouchView;
 // Wires the settings screen to the app: applies the saved control settings to `touch`, keeps

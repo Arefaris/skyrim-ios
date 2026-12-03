@@ -1,0 +1,572 @@
+#import <UIKit/UIKit.h>
+#import <CommonCrypto/CommonCryptor.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <zlib.h>
+#import "FNVProtobuf.h"
+#import "FNVSteamVDF.h"
+#import "FNVLzmaDec.h"
+#import "FNVSteamChunk.h"
+#import "FNVSteamStubUnpacker.h"
+#import "FNVSteamClient.h"
+#import "FNVSteamDownloader.h"
+#import "FNVLauncherViewController.h"
+#import "FNVSettings.h"
+
+int fnv_pad_connected(void) { return 0; }
+
+static int failures = 0;
+#define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d  ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static void Wr16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void Wr32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static uint32_t Rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static NSData *SteamEncryptAES(NSData *plain, NSData *depotKey, NSData *realIV) {
+    uint8_t encIV[16];
+    size_t ivOut = 0;
+    CCCryptorStatus st = CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionECBMode,
+                                 depotKey.bytes, depotKey.length, NULL,
+                                 realIV.bytes, 16, encIV, sizeof(encIV), &ivOut);
+    CHECK(st == kCCSuccess && ivOut == 16, "AES-ECB IV encrypt failed (%d)", (int)st);
+
+    NSMutableData *cipher = [NSMutableData dataWithLength:plain.length + 32];
+    size_t cipherOut = 0;
+    st = CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding,
+                 depotKey.bytes, depotKey.length, realIV.bytes,
+                 plain.bytes, plain.length,
+                 cipher.mutableBytes, cipher.length, &cipherOut);
+    CHECK(st == kCCSuccess, "AES-CBC encrypt failed (%d)", (int)st);
+    cipher.length = cipherOut;
+
+    NSMutableData *out = [NSMutableData dataWithBytes:encIV length:16];
+    [out appendData:cipher];
+    return out;
+}
+
+static NSData *SteamGzip(NSData *plain) {
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    CHECK(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK,
+          "deflateInit2 failed");
+    zs.next_in = (Bytef *)plain.bytes;
+    zs.avail_in = (uInt)plain.length;
+    NSMutableData *out = [NSMutableData dataWithLength:plain.length + 128];
+    zs.next_out = (Bytef *)out.mutableBytes;
+    zs.avail_out = (uInt)out.length;
+    int rc = deflate(&zs, Z_FINISH);
+    CHECK(rc == Z_STREAM_END, "deflate failed (%d)", rc);
+    out.length = (NSUInteger)zs.total_out;
+    deflateEnd(&zs);
+    return out;
+}
+
+#pragma mark - 1. Protobuf
+
+static void TestProtobuf(void) {
+    FNVPBEncoder enc;
+    fnv_pb_init(&enc);
+    fnv_pb_write_varint(&enc, 1, 72850);
+    fnv_pb_write_fixed64(&enc, 2, 0x1122334455667788ULL);
+    fnv_pb_write_string(&enc, 3, "Skyrim");
+    fnv_pb_write_fixed32(&enc, 4, 0x40A00000u); // float 5.0
+    fnv_pb_write_bool(&enc, 5, true);
+    CHECK(!enc.error && enc.len > 0, "pb encode error");
+
+    FNVPBReader r;
+    fnv_pb_reader_init(&r, enc.buf, enc.len);
+    FNVPBField f;
+    uint64_t f1 = 0, f2 = 0;
+    uint32_t f4 = 0;
+    BOOL f5 = NO;
+    NSString *f3 = nil;
+    while (fnv_pb_next(&r, &f)) {
+        if (f.field == 1 && f.wire_type == FNV_PB_WIRE_VARINT) f1 = f.varint;
+        else if (f.field == 2 && f.wire_type == FNV_PB_WIRE_FIXED64) f2 = f.fixed64;
+        else if (f.field == 3 && f.wire_type == FNV_PB_WIRE_BYTES) {
+            f3 = [[NSString alloc] initWithBytes:f.bytes length:f.bytes_len encoding:NSUTF8StringEncoding];
+        } else if (f.field == 4 && f.wire_type == FNV_PB_WIRE_FIXED32) f4 = f.fixed32;
+        else if (f.field == 5 && f.wire_type == FNV_PB_WIRE_VARINT) f5 = (f.varint != 0);
+    }
+    CHECK(!r.error, "pb decode error");
+    CHECK(f1 == 72850 && f2 == 0x1122334455667788ULL && [f3 isEqualToString:@"Skyrim"] && f4 == 0x40A00000u && f5,
+          "pb round-trip values wrong");
+    fnv_pb_free(&enc);
+}
+
+#pragma mark - 2. VDF Binary + Text
+
+static void AppendBinVDFStr(NSMutableData *d, uint8_t type, const char *key) {
+    [d appendBytes:&type length:1];
+    [d appendBytes:key length:strlen(key) + 1];
+}
+
+static void TestVDF(void) {
+    // Binary KeyValues (4-byte PICS header + root "packageinfo" { "appids" { "0" int32(72850), "1" int32(211720) }, "name" "Skyrim" })
+    NSMutableData *bin = [NSMutableData data];
+    uint8_t hdr4[4] = {0x01, 0x02, 0x03, 0x04};
+    [bin appendBytes:hdr4 length:4];
+    AppendBinVDFStr(bin, 0x00, "packageinfo"); // object
+    AppendBinVDFStr(bin, 0x01, "name");
+    [bin appendBytes:"Skyrim\0" length:7];
+    AppendBinVDFStr(bin, 0x00, "appids");
+    AppendBinVDFStr(bin, 0x02, "0");
+    uint8_t aid0[4]; Wr32(aid0, 72850); [bin appendBytes:aid0 length:4];
+    AppendBinVDFStr(bin, 0x02, "1");
+    uint8_t aid1[4]; Wr32(aid1, 211720); [bin appendBytes:aid1 length:4];
+    uint8_t endObj = 0x08;
+    [bin appendBytes:&endObj length:1]; // end appids
+    [bin appendBytes:&endObj length:1]; // end packageinfo
+    [bin appendBytes:&endObj length:1]; // root EOF
+
+    uint32_t appids[16];
+    size_t na = fnv_vdf_bin_extract_appids(bin.bytes, bin.length, appids, 16);
+    CHECK(na == 2 && appids[0] == 72850u && appids[1] == 211720u, "bin vdf appids count=%zu", na);
+
+    // Text AppInfo VDF
+    const char *text =
+        "\"appinfo\"\n{\n"
+        "  \"appid\" \"72850\"\n"
+        "  \"depots\"\n  {\n"
+        "    \"72851\"\n    {\n"
+        "      \"config\" { \"oslist\" \"windows\" }\n"
+        "      \"manifests\" { \"public\" { \"gid\" \"111222333444555666\" \"size\" \"5000000000\" \"download\" \"4000000000\" } }\n"
+        "    }\n"
+        "    \"72853\"\n    {\n"
+        "      \"config\" { \"language\" \"english\" \"oslist\" \"windows\" }\n"
+        "      \"manifests\" { \"public\" { \"gid\" \"999888777666555\" \"size\" \"1200000000\" } }\n"
+        "    }\n"
+        "    \"211721\"\n    {\n"
+        "      \"dlcappid\" \"211720\"\n"
+        "      \"manifests\" { \"public\" { \"gid\" \"444555666777\" \"size\" \"800000000\" } }\n"
+        "    }\n"
+        "  }\n"
+        "}\n";
+    FNVSteamDepotInfo depots[8];
+    size_t nd = fnv_vdf_text_parse_depots(text, strlen(text), depots, 8);
+    CHECK(nd == 3, "text vdf depot count=%zu", nd);
+    if (nd == 3) {
+        CHECK(depots[0].depot_id == 72851u && depots[0].manifest_id == 111222333444555666ULL &&
+              depots[0].size_bytes == 5000000000ULL && strcmp(depots[0].oslist, "windows") == 0,
+              "depot 72851 mismatch");
+        CHECK(depots[1].depot_id == 72853u && strcmp(depots[1].language, "english") == 0,
+              "depot 72853 language mismatch");
+        CHECK(depots[2].depot_id == 211721u && depots[2].dlc_app_id == 211720u,
+              "depot 211721 dlcappid mismatch");
+    }
+}
+
+#pragma mark - 3. Chunks, LZMA1 VZip, ZIP, Filename Decrypt, Gunzip, JWT
+
+static void TestChunksAndCrypto(NSString *fixtureDir) {
+    NSData *plain = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"vzip_plain.bin"]];
+    NSData *vzip  = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"vzip_blob.bin"]];
+    NSData *zchunk = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"chunk.zip"]];
+    CHECK(plain.length > 0 && vzip.length > 0 && zchunk.length > 0, "missing fixtures");
+
+    uint8_t keyBytes[32];
+    for (int i = 0; i < 32; i++) keyBytes[i] = (uint8_t)(0x10 + i);
+    NSData *depotKey = [NSData dataWithBytes:keyBytes length:32];
+    uint8_t ivBytes[16];
+    for (int i = 0; i < 16; i++) ivBytes[i] = (uint8_t)(0xA0 + i);
+    NSData *iv = [NSData dataWithBytes:ivBytes length:16];
+
+    uint8_t sha[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1(plain.bytes, (CC_LONG)plain.length, sha);
+    NSData *shaData = [NSData dataWithBytes:sha length:CC_SHA1_DIGEST_LENGTH];
+    uint32_t adler = FNVSteamAdler32(plain.bytes, plain.length);
+
+    NSError *err = nil;
+    NSData *encVZip = SteamEncryptAES(vzip, depotKey, iv);
+    NSData *gotVZip = FNVSteamProcessChunk(encVZip, depotKey, (uint32_t)plain.length, shaData, YES, adler, &err);
+    CHECK([gotVZip isEqualToData:plain], "VZip process chunk failed: %s", err.localizedDescription.UTF8String);
+
+    err = nil;
+    NSData *encZip = SteamEncryptAES(zchunk, depotKey, iv);
+    NSData *gotZip = FNVSteamProcessChunk(encZip, depotKey, (uint32_t)plain.length, shaData, YES, adler, &err);
+    CHECK([gotZip isEqualToData:plain], "ZIP process chunk failed: %s", err.localizedDescription.UTF8String);
+
+    // Filename decryption
+    NSData *encName = SteamEncryptAES([@"Data\\Meshes\\Actor.nif" dataUsingEncoding:NSUTF8StringEncoding], depotKey, iv);
+    NSString *b64Name = [encName base64EncodedStringWithOptions:0];
+    NSString *decName = FNVSteamDecryptFilename(b64Name, depotKey, &err);
+    CHECK([decName isEqualToString:@"Data/Meshes/Actor.nif"], "decrypt filename got '%s'", decName.UTF8String);
+
+    // Gzip EMsgMulti helper
+    NSData *gz = SteamGzip(plain);
+    NSData *ungz = FNVSteamGunzip(gz, plain.length, &err);
+    CHECK([ungz isEqualToData:plain], "gunzip failed: %s", err.localizedDescription.UTF8String);
+
+    // JWT steamID extraction
+    NSString *hdrB64 = @"eyJhbGciOiJFZERTQSJ9";
+    NSString *payJSON = @"{\"sub\":\"76561198000000001\",\"exp\":1900000000}";
+    NSString *payB64 = [[payJSON dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    payB64 = [[[payB64 stringByReplacingOccurrencesOfString:@"+" withString:@"-"]
+               stringByReplacingOccurrencesOfString:@"/" withString:@"_"]
+              stringByReplacingOccurrencesOfString:@"=" withString:@""];
+    NSString *jwt = [NSString stringWithFormat:@"%@.%@.sig", hdrB64, payB64];
+    CHECK(FNVSteamIDFromRefreshTokenJWT(jwt) == 76561198000000001ULL, "JWT steamID extraction failed");
+    CHECK(FNVSteamIDFromRefreshTokenJWT(@"invalid") == 0, "malformed JWT accepted");
+}
+
+#pragma mark - 4. Manifest Parsing
+
+static void TestManifestParsing(NSString *fixtureDir) {
+    NSData *zipManifest = [NSData dataWithContentsOfFile:[fixtureDir stringByAppendingPathComponent:@"manifest.zip"]];
+    NSError *err = nil;
+    NSArray<FNVSteamManifestFile *> *files = FNVSteamParseManifestData(zipManifest, nil, &err);
+    CHECK(files.count == 1, "ZIP manifest file count=%lu (%s)", (unsigned long)files.count, err.localizedDescription.UTF8String);
+    if (files.count == 1) {
+        FNVSteamManifestFile *mf = files[0];
+        CHECK([mf.relativePath isEqualToString:@"Data/Skyrim.esm"] && mf.sizeBytes == 512 &&
+              !mf.isDirectory && mf.chunks.count == 1 &&
+              mf.chunks[0].hasAdler32 && mf.chunks[0].adler32 == 0x12345678u,
+              "manifest file fields wrong: %s", mf.relativePath.UTF8String);
+    }
+
+    // Encrypted filenames + path traversal rejection
+    uint8_t keyBytes[32]; memset(keyBytes, 0x42, 32);
+    NSData *key = [NSData dataWithBytes:keyBytes length:32];
+    uint8_t ivBytes[16]; memset(ivBytes, 0x24, 16);
+    NSData *iv = [NSData dataWithBytes:ivBytes length:16];
+    NSString *evilB64 = [SteamEncryptAES([@"..\\..\\evil.exe" dataUsingEncoding:NSUTF8StringEncoding], key, iv)
+                         base64EncodedStringWithOptions:0];
+
+    FNVPBEncoder mapEnc, payEnc, metaEnc;
+    fnv_pb_init(&mapEnc); fnv_pb_init(&payEnc); fnv_pb_init(&metaEnc);
+    fnv_pb_write_string(&mapEnc, 1, evilB64.UTF8String);
+    fnv_pb_write_varint(&mapEnc, 2, 0);
+    fnv_pb_write_varint(&mapEnc, 3, 0);
+    fnv_pb_write_bytes(&payEnc, 1, mapEnc.buf, mapEnc.len);
+    fnv_pb_write_varint(&metaEnc, 5, 1);
+
+    NSMutableData *badMan = [NSMutableData data];
+    uint8_t b4[4];
+    Wr32(b4, 0x71F617D0u); [badMan appendBytes:b4 length:4];
+    Wr32(b4, (uint32_t)payEnc.len); [badMan appendBytes:b4 length:4];
+    [badMan appendBytes:payEnc.buf length:payEnc.len];
+    Wr32(b4, 0x1F4812BEu); [badMan appendBytes:b4 length:4];
+    Wr32(b4, (uint32_t)metaEnc.len); [badMan appendBytes:b4 length:4];
+    [badMan appendBytes:metaEnc.buf length:metaEnc.len];
+    Wr32(b4, 0x32C415ABu); [badMan appendBytes:b4 length:4];
+    fnv_pb_free(&mapEnc); fnv_pb_free(&payEnc); fnv_pb_free(&metaEnc);
+
+    err = nil;
+    NSArray *rejected = FNVSteamParseManifestData(badMan, key, &err);
+    CHECK(rejected == nil && err != nil, "path traversal was not rejected");
+}
+
+#pragma mark - 5. SteamStub v2.1 Synthetic PE32 Unpacker End-to-End
+
+static void SteamXorEncode(uint8_t *buf, size_t len, uint32_t *inOutKey) {
+    uint32_t key = *inOutKey;
+    for (size_t i = 0; i + 4 <= len; i += 4) {
+        uint32_t plain = Rd32(buf + i);
+        uint32_t enc = plain ^ key;
+        Wr32(buf + i, enc);
+        key = enc;
+    }
+    *inOutKey = key;
+}
+
+static void XteaEncryptPass1(uint8_t *buf, size_t len, const uint32_t keys[4]) {
+    uint32_t c0 = 0x55555555u, c1 = 0x55555555u;
+    const uint32_t delta = 0x9E3779B9u;
+    for (size_t i = 0; i + 8 <= len; i += 8) {
+        uint32_t v1 = Rd32(buf + i) ^ c0;
+        uint32_t v2 = Rd32(buf + i + 4) ^ c1;
+        uint32_t sum = 0;
+        for (int r = 0; r < 32; r++) {
+            v1 += (((v2 << 4) ^ (v2 >> 5)) + v2) ^ (sum + keys[sum & 3u]);
+            sum += delta;
+            v2 += (((v1 << 4) ^ (v1 >> 5)) + v1) ^ (sum + keys[(sum >> 11) & 3u]);
+        }
+        Wr32(buf + i, v1);
+        Wr32(buf + i + 4, v2);
+        c0 = v1;
+        c1 = v2;
+    }
+}
+
+static void TestSteamStubUnpacker(NSString *fixtureDir) {
+    // Build a synthetic PE32 wrapped by SteamStub Variant 2.1 with .text, .rdata, .bind
+    const uint32_t imageBase = 0x00400000u;
+    const uint32_t textRVA = 0x1000u, textRawOff = 0x400u, textSz = 0x200u;
+    const uint32_t rdataRVA = 0x2000u, rdataRawOff = 0x600u, rdataSz = 0x200u;
+    const uint32_t bindRVA = 0x3000u, bindRawOff = 0x800u, bindSz = 0x800u;
+    const uint32_t epRVA = 0x3020u, oepRVA = 0x1040u;
+    const uint32_t codeEncSz = 256u;
+
+    uint8_t origText[0x200];
+    for (size_t i = 0; i < sizeof(origText); i++) origText[i] = (uint8_t)((i * 37u + 0x5Au) & 0xFFu);
+
+    uint8_t aesKey[32], realIV[16], encIV[16];
+    for (int i = 0; i < 32; i++) aesKey[i] = (uint8_t)(0x70 + i);
+    for (int i = 0; i < 16; i++) realIV[i] = (uint8_t)(0x21 + i);
+
+    size_t outLen = 0;
+    CHECK(CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionECBMode, aesKey, 32, NULL,
+                  realIV, 16, encIV, 16, &outLen) == kCCSuccess && outLen == 16, "AES ECB iv");
+
+    // In Variant 2.1 CBC PaddingMode.None: enc_buf = stolen(16) || text[0..codeEncSz-1]
+    // Encrypt plainWithPad (16 + codeEncSz bytes) where first 256 bytes match origText[0..255]:
+    uint8_t plainFull[16 + 256];
+    memcpy(plainFull, origText, 256);
+    memset(plainFull + 256, 0xCC, 16);
+    uint8_t cipherFull[16 + 256];
+    outLen = 0;
+    CHECK(CCCrypt(kCCEncrypt, kCCAlgorithmAES, 0, aesKey, 32, realIV,
+                  plainFull, sizeof(plainFull), cipherFull, sizeof(cipherFull), &outLen) == kCCSuccess &&
+          outLen == sizeof(cipherFull), "AES CBC code encrypt");
+    const uint8_t *stolen = cipherFull; // first 16 bytes
+    uint8_t wrappedText[0x200];
+    memcpy(wrappedText, origText, sizeof(origText));
+    memcpy(wrappedText, cipherFull + 16, codeEncSz);
+
+    // Prepare SteamDRMP.dll containing kDrmpPat1 + the 7 payload offsets
+    uint8_t drmpPlain[256];
+    memset(drmpPlain, 0x90, sizeof(drmpPlain));
+    // Match kDrmpPat1 at offset 32 with pos_normal = { 2, 14, 26, 38, 50, 62, 67 }
+    const size_t p0 = 32;
+    uint8_t patBytes[] = {
+        0x8B, 0x80, 0,0,0,0, 0x89, 0x85, 0,0,0,0,
+        0x8B, 0x88, 0,0,0,0, 0x89, 0x8D, 0,0,0,0,
+        0x8B, 0x90, 0,0,0,0, 0x89, 0x95, 0,0,0,0,
+        0x8B, 0x98, 0,0,0,0, 0x89, 0x9D, 0,0,0,0,
+        0x8B, 0xA0, 0,0,0,0, 0x89, 0xA5, 0,0,0,0,
+        0x8D, 0x80, 0,0,0,0, 0x05, 0,0,0,0
+    };
+    memcpy(drmpPlain + p0, patBytes, sizeof(patBytes));
+    // Payload offsets inside 256-byte PayloadData
+    const int32_t payOffFlags = 16;
+    const int32_t payOffUnused1 = 20;
+    const int32_t payOffOEP = 24;
+    const int32_t payOffCodeVA = 28;
+    const int32_t payOffCodeEncSz = 32;
+    const int32_t payOffAesKey = 40;  // 32 bytes
+    const int32_t payOffEncIV = 80;   // 16 bytes, stolen is +16 => 96
+    Wr32(drmpPlain + p0 + 2,  (uint32_t)payOffFlags);
+    Wr32(drmpPlain + p0 + 14, (uint32_t)payOffUnused1);
+    Wr32(drmpPlain + p0 + 26, (uint32_t)payOffOEP);
+    Wr32(drmpPlain + p0 + 38, (uint32_t)payOffCodeVA);
+    Wr32(drmpPlain + p0 + 50, (uint32_t)payOffCodeEncSz);
+    Wr32(drmpPlain + p0 + 62, (uint32_t)payOffAesKey);
+    Wr32(drmpPlain + p0 + 67, (uint32_t)payOffEncIV);
+
+    uint32_t xteaKeys[4] = { 0x11112222u, 0x33334444u, 0x55556666u, 0x77778888u };
+    uint8_t drmpEnc[256];
+    memcpy(drmpEnc, drmpPlain, sizeof(drmpPlain));
+    XteaEncryptPass1(drmpEnc, sizeof(drmpEnc), xteaKeys);
+
+    // Layout inside .bind (RVA 0x3000, Raw 0x800):
+    //   0x01C: 0xC0DEC0DE (4 bytes before EP at 0x020)
+    //   0x020: EP stub instructions
+    //   0x100: XOR-encoded StubHeader (80 bytes)
+    //   0x200: XOR-encoded PayloadData (256 bytes)
+    //   0x400: XTEA-encoded SteamDRMP.dll (256 bytes)
+    uint8_t payload[256];
+    memset(payload, 0, sizeof(payload));
+    const uint32_t drmpVAOff = 0, drmpSzOff = 4, xteaPayOff = 128;
+    Wr32(payload + drmpVAOff, imageBase + bindRVA + 0x400u);
+    Wr32(payload + drmpSzOff, sizeof(drmpEnc));
+    for (int k = 0; k < 4; k++) Wr32(payload + xteaPayOff + (size_t)k * 4u, xteaKeys[k]);
+    Wr32(payload + payOffFlags, 0u);
+    Wr32(payload + payOffOEP, imageBase + oepRVA);
+    Wr32(payload + payOffCodeVA, imageBase + textRVA);
+    Wr32(payload + payOffCodeEncSz, codeEncSz);
+    memcpy(payload + payOffAesKey, aesKey, 32);
+    memcpy(payload + payOffEncIV, encIV, 16);
+    memcpy(payload + payOffEncIV + 16, stolen, 16);
+
+    uint8_t stubHdr[72];
+    memset(stubHdr, 0, sizeof(stubHdr));
+    // SteamStubVar21Header offsets:
+    //  36: PayloadDataVirtualAddress, 40: PayloadDataSize, 60: SteamDRMPDllVirtualAddress (off in payload), 64: SteamDRMPDllSize (off in payload), 68: XTeaKeys
+    Wr32(stubHdr + 36, imageBase + bindRVA + 0x200u);
+    Wr32(stubHdr + 40, sizeof(payload));
+    Wr32(stubHdr + 60, drmpVAOff);
+    Wr32(stubHdr + 64, drmpSzOff);
+    Wr32(stubHdr + 68, xteaPayOff);
+
+    uint32_t initXorKey = 0xCAFEBABEu;
+    uint32_t keyChain = initXorKey;
+    SteamXorEncode(stubHdr, sizeof(stubHdr), &keyChain);
+    SteamXorEncode(payload, sizeof(payload), &keyChain);
+
+    NSMutableData *pe = [NSMutableData dataWithLength:bindRawOff + bindSz];
+    uint8_t *p = (uint8_t *)pe.mutableBytes;
+    Wr16(p, 0x5A4Du);                 // MZ
+    Wr32(p + 0x3Cu, 0x80u);           // lfanew
+    Wr32(p + 0x80u, 0x00004550u);     // PE\0\0
+    Wr16(p + 0x84u, 0x014Cu);         // Machine i386
+    Wr16(p + 0x86u, 3u);              // NumberOfSections
+    Wr16(p + 0x94u, 0xE0u);           // SizeOfOptionalHeader
+    uint8_t *opt = p + 0x98u;
+    Wr16(opt, 0x010Bu);               // PE32 magic
+    Wr32(opt + 16, epRVA);            // AddressOfEntryPoint
+    Wr32(opt + 28, imageBase);        // ImageBase
+    Wr32(opt + 32, 0x1000u);          // SectionAlignment
+    Wr32(opt + 36, 0x200u);           // FileAlignment
+    Wr32(opt + 56, 0x4000u);          // SizeOfImage
+    Wr32(opt + 64, 0x99999999u);      // CheckSum
+
+    uint8_t *secTbl = p + 0x98u + 0xE0u;
+    memcpy(secTbl + 0,  ".text\0\0\0", 8);
+    Wr32(secTbl + 8,  textSz); Wr32(secTbl + 12, textRVA); Wr32(secTbl + 16, textSz); Wr32(secTbl + 20, textRawOff);
+    memcpy(secTbl + 40, ".rdata\0\0", 8);
+    Wr32(secTbl + 48, rdataSz); Wr32(secTbl + 52, rdataRVA); Wr32(secTbl + 56, rdataSz); Wr32(secTbl + 60, rdataRawOff);
+    memcpy(secTbl + 80, ".bind\0\0\0", 8);
+    Wr32(secTbl + 88, bindSz); Wr32(secTbl + 92, bindRVA); Wr32(secTbl + 96, bindSz); Wr32(secTbl + 100, bindRawOff);
+
+    memcpy(p + textRawOff, wrappedText, textSz);
+    memset(p + rdataRawOff, 0x33, rdataSz);
+
+    // Build .bind content
+    Wr32(p + bindRawOff + 0x1Cu, 0xC0DEC0DEu);
+    uint8_t *epStub = p + bindRawOff + 0x20u;
+    // Standard SteamStub v2.1 EP prologue matching kBindSig (14 bytes) before movs
+    static const uint8_t kEpPrologue[14] = {
+        0x53, 0x51, 0x52, 0x56, 0x57, 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x00, 0x10, 0x00, 0x00
+    };
+    memcpy(epStub, kEpPrologue, sizeof(kEpPrologue));
+    size_t sOff = sizeof(kEpPrologue);
+    // mov [mem], hdr_va (C7 05 <mem> <hdr_va>)
+    epStub[sOff + 0] = 0xC7; epStub[sOff + 1] = 0x05; Wr32(epStub + sOff + 2, 0x00403500u); Wr32(epStub + sOff + 6, imageBase + bindRVA + 0x100u);
+    // mov ecx, sizeof(stubHdr)/4 (B9 <imm32>)
+    epStub[sOff + 10] = 0xB9; Wr32(epStub + sOff + 11, sizeof(stubHdr) / 4u);
+    // mov [mem], initXorKey (C7 05 <mem> <initXorKey>)
+    epStub[sOff + 15] = 0xC7; epStub[sOff + 16] = 0x05; Wr32(epStub + sOff + 17, 0x00403504u); Wr32(epStub + sOff + 21, initXorKey);
+
+    memcpy(p + bindRawOff + 0x100u, stubHdr, sizeof(stubHdr));
+    memcpy(p + bindRawOff + 0x200u, payload, sizeof(payload));
+    memcpy(p + bindRawOff + 0x400u, drmpEnc, sizeof(drmpEnc));
+
+    NSString *srcPath = [fixtureDir stringByAppendingPathComponent:@"TESV_wrapped.exe"];
+    NSString *dstPath = [fixtureDir stringByAppendingPathComponent:@"TESV_unpacked.exe"];
+    CHECK([pe writeToFile:srcPath atomically:YES], "write wrapped exe");
+    CHECK(fnv_steamstub_has_bind_section(srcPath.fileSystemRepresentation), "bind section not detected");
+
+    char errBuf[256] = {0};
+    BOOL ok = fnv_steamstub_unpack_file(srcPath.fileSystemRepresentation,
+                                        dstPath.fileSystemRepresentation,
+                                        errBuf, sizeof(errBuf));
+    CHECK(ok, "SteamStub unpack failed: %s", errBuf);
+    if (ok) {
+        CHECK(!fnv_steamstub_has_bind_section(dstPath.fileSystemRepresentation), "bind section remained");
+        NSData *outPE = [NSData dataWithContentsOfFile:dstPath];
+        const uint8_t *op = (const uint8_t *)outPE.bytes;
+        uint16_t outSecs = (uint16_t)op[0x86] | ((uint16_t)op[0x87] << 8);
+        uint32_t outOEP = Rd32(op + 0x98u + 16);
+        uint32_t outChk = Rd32(op + 0x98u + 64);
+        CHECK(outSecs == 2 && outOEP == oepRVA && outChk == 0,
+              "unpacked PE headers mismatch (secs=%u oep=%#x chk=%u)", outSecs, outOEP, outChk);
+        CHECK(memcmp(op + textRawOff, origText, textSz) == 0, "decrypted .text mismatch");
+    }
+}
+
+#pragma mark - 6. Launcher Inspection, QR Generation & ViewController States
+
+static NSString *SHA256Hex(NSData *data) {
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *s = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [s appendFormat:@"%02x", digest[i]];
+    return s;
+}
+
+static void TestLauncherInspectionAndUI(NSString *fixtureDir) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *gameRoot = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"skyrim_root"] isDirectory:YES];
+    [fm createDirectoryAtURL:gameRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    NSString *detail = nil;
+    CHECK(FNVLauncherInspectGameRoot(gameRoot, nil, &detail) == FNVLauncherGameStateMissingGame, "empty root not MissingGame");
+
+    // Check QR image helper
+    UIImage *qr = FNVQRCodeImageForString(@"https://s.team/q/1/12345678", 200);
+    CHECK(qr != nil && qr.size.width == 200 && qr.size.height == 200,
+          "QR code image generation failed (qr=%p size=%.1fx%.1f)", qr, qr.size.width, qr.size.height);
+
+    // Instantiate VC in MissingGame state
+    FNVLauncherViewController *missingVC =
+        [[FNVLauncherViewController alloc] initWithGameRoot:gameRoot
+                                          expectedExeSHA256:nil
+                                            prepareCallback:nil
+                                               playCallback:^{}];
+    [missingVC loadViewIfNeeded];
+    missingVC.view.frame = CGRectMake(0, 0, 1024, 768);
+    [missingVC.view layoutIfNeeded];
+    CHECK(missingVC.gameState == FNVLauncherGameStateMissingGame, "missingVC state mismatch");
+    missingVC = nil;
+
+    // Populate wrapped TESV.exe + Data/Skyrim.esm -> NeedsUnpack
+    NSURL *dataDir = [gameRoot URLByAppendingPathComponent:@"Data" isDirectory:YES];
+    [fm createDirectoryAtURL:dataDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [[@"ESM" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:[dataDir URLByAppendingPathComponent:@"Skyrim.esm"] atomically:YES];
+    NSString *wrappedSrc = [fixtureDir stringByAppendingPathComponent:@"TESV_wrapped.exe"];
+    NSURL *exeURL = [gameRoot URLByAppendingPathComponent:@"TESV.exe"];
+    [fm copyItemAtPath:wrappedSrc toPath:exeURL.path error:NULL];
+    CHECK(FNVLauncherInspectGameRoot(gameRoot, nil, NULL) == FNVLauncherGameStateNeedsUnpack, "wrapped exe not NeedsUnpack");
+
+    // Replace with unpacked exe -> check HashMismatch and Ready
+    NSString *unpackedSrc = [fixtureDir stringByAppendingPathComponent:@"TESV_unpacked.exe"];
+    [fm removeItemAtURL:exeURL error:NULL];
+    [fm copyItemAtPath:unpackedSrc toPath:exeURL.path error:NULL];
+    NSData *exeBytes = [NSData dataWithContentsOfURL:exeURL];
+    NSString *goodSHA = SHA256Hex(exeBytes);
+
+    CHECK(FNVLauncherInspectGameRoot(gameRoot, @"00000000", NULL) == FNVLauncherGameStateHashMismatch, "wrong hash not HashMismatch");
+    CHECK(FNVLauncherInspectGameRoot(gameRoot, goodSHA, NULL) == FNVLauncherGameStateReady, "good exe not Ready");
+
+    __block BOOL prepared = NO;
+    __block BOOL played = NO;
+    FNVLauncherViewController *readyVC =
+        [[FNVLauncherViewController alloc] initWithGameRoot:gameRoot
+                                          expectedExeSHA256:goodSHA
+                                            prepareCallback:^(NSURL *r) { (void)r; prepared = YES; }
+                                               playCallback:^{ played = YES; }];
+    [readyVC loadViewIfNeeded];
+    readyVC.view.frame = CGRectMake(0, 0, 1024, 768);
+    [readyVC.view layoutIfNeeded];
+    CHECK(readyVC.gameState == FNVLauncherGameStateReady && prepared, "readyVC did not prepare");
+    CHECK(readyVC.playButton && readyVC.graphicsButton && readyVC.modsButton, "readyVC missing menu buttons");
+    CHECK(!readyVC.playButton.hidden && !readyVC.graphicsButton.hidden && !readyVC.modsButton.hidden, "readyVC menu buttons hidden");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [readyVC performSelector:NSSelectorFromString(@"playTapped")];
+#pragma clang diagnostic pop
+    CHECK(played, "playTapped did not invoke playCallback");
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (argc < 2) {
+            fprintf(stderr, "Usage: ios_launcher_test <fixture_dir>\n");
+            return 2;
+        }
+        NSString *fixtureDir = [NSString stringWithUTF8String:argv[1]];
+        TestProtobuf();
+        TestVDF();
+        TestChunksAndCrypto(fixtureDir);
+        TestManifestParsing(fixtureDir);
+        TestSteamStubUnpacker(fixtureDir);
+        TestLauncherInspectionAndUI(fixtureDir);
+    }
+    if (failures) {
+        printf("ios_launcher_test: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("ios_launcher_test: all checks passed\n");
+    return 0;
+}
