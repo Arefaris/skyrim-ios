@@ -145,10 +145,12 @@ static void recorded(void) {
     CHECK(!up, "recorded run: the keyboard was left up in play");
     CHECK(!up_with_no_field, "recorded run: the keyboard was up on %d frames with no field open", up_with_no_field);
 
-    // The same run with the keyboard up the whole time because the player raised it by hand
-    // (three fingers) before the console and put it away after the name: the fields' own edges
-    // must not fight that -- no second raise over an already-up keyboard, and a lower when the
-    // field closes, which is what "goes away when the field does" means.
+    // The same run with the keyboard already up when the first field opens -- the view held focus
+    // before the rule did anything, which the rule is told as a fact and has no business arguing
+    // with -- and up again before the second, after the first one's close had taken it down. The
+    // fields' own edges must not fight that: no second raise over a keyboard that is already up,
+    // and a lower when each field closes, which is what "goes away when the field does" means.
+    // Between the fields, with no field open and the reading steady at 0, it is left alone.
     memset(&s, 0, sizeof s);
     up = 1; r = 0; nr = nl = 0;
     for (int f = 1; f <= 3800; f++) {
@@ -156,11 +158,12 @@ static void recorded(void) {
         FNVTextAction a = fnv_text_entry_step(&s, race1[r].counter, up);
         if (a == FNVTextRaise) { up = 1; nr++; }
         if (a == FNVTextLower) { up = 0; nl++; }
-        if (f == 2700 || f == 3500) CHECK(up, "manual raise: keyboard gone at frame %d, inside a field", f);
-        if (f == 2900) { CHECK(!up, "manual raise: kept the keyboard past the console closing"); up = 1; }  // the player raises it again
+        if (f == 2700 || f == 3500) CHECK(up, "already up: keyboard gone at frame %d, inside a field", f);
+        if (f == 2900) { CHECK(!up, "already up: kept the keyboard past the console closing"); up = 1; }  // focus given back, no field open
+        if (f == 3300) CHECK(up, "already up: taken down at frame 3300 with no field open and nothing changed");
     }
-    CHECK(nr == 0, "manual raise: %d automatic raises over a keyboard that was already up", nr);
-    CHECK(nl == 2, "manual raise: %d lowers, expected 2 (one when each field closed)", nl);
+    CHECK(nr == 0, "already up: %d automatic raises over a keyboard that was already up", nr);
+    CHECK(nl == 2, "already up: %d lowers, expected 2 (one when each field closed)", nl);
 }
 
 static void must_not_appear(void) {
@@ -180,8 +183,7 @@ static void must_not_appear(void) {
     for (int f = 0; f < 600; f++) tick(&s, f & 1, &up, &t, f);
     CHECK(t.raised == 0, "a flickering counter raised the keyboard %d times", t.raised);
 
-    // Unreadable, for as long as you like: nothing happens, and the keyboard the player raised
-    // stays raised.
+    // Unreadable, for as long as you like: nothing happens, and a keyboard that is up stays up.
     memset(&s, 0, sizeof s); memset(&t, 0, sizeof t); up = 1;
     for (int f = 0; f < 600; f++) tick(&s, -1, &up, &t, f);
     CHECK(t.raised == 0 && t.lowered == 0 && up, "an unreadable counter moved the keyboard");
@@ -195,12 +197,19 @@ static void must_not_appear(void) {
     CHECK(n_at == 4, "1 1 -1 -1 1 raised at index %d, expected 4", n_at);
 }
 
-static void manual_wins_in_between(void) {
+// The rule acts on edges of what the game reports and never on the keyboard's state alone, so it
+// does not fight anyone else who has a say in where the keyboard is. There are two such, and one
+// of them is real: the player's own dismiss key while a field is still open, and whatever leaves
+// the view with focus when no field is open (nothing in the app does today; iPadOS has its own
+// focus handling, and a rule that took a keyboard down on level would be one more thing to be
+// wrong about it). A keyboard dismissed by hand must not be put straight back, and one that is up
+// with no field open is left alone.
+static void acts_on_edges_not_levels(void) {
     FNVTextEntry s; Tally t; int up;
 
-    // The player puts the keyboard away while the field is still open (iPadOS's own key does that
-    // too). It must stay away: following the level would put it straight back, and the manual tap
-    // would then be useless in the very case it exists for.
+    // The player puts the keyboard away with its own key while the field is still open. It must
+    // stay away: following the level would put it straight back, within three ticks, every time,
+    // and a keyboard that cannot be dismissed is worse than one that is asked for by the next field.
     memset(&s, 0, sizeof s); memset(&t, 0, sizeof t); up = 0;
     for (int f = 0; f < 50; f++) tick(&s, 1, &up, &t, f);
     CHECK(t.raised == 1 && up, "field open: %d raises, up %d", t.raised, up);
@@ -212,8 +221,8 @@ static void manual_wins_in_between(void) {
     for (int f = 3050; f < 3100; f++) tick(&s, 1, &up, &t, f);   // and the next one raises it again
     CHECK(t.raised == 2 && up, "the next field did not raise the keyboard (%d raises)", t.raised);
 
-    // The signal is stuck at 1 (a counter that leaked): one raise, the player puts it away, and it
-    // does not come back for as long as the leak lasts.
+    // The signal is stuck at 1 (a counter that leaked): one raise, the player puts it away with
+    // its own key, and it does not come back for as long as the leak lasts.
     memset(&s, 0, sizeof s); memset(&t, 0, sizeof t); up = 0;
     for (int f = 0; f < 10; f++) tick(&s, 1, &up, &t, f);
     up = 0;
@@ -221,12 +230,13 @@ static void manual_wins_in_between(void) {
     CHECK(t.raised == 1 && !up, "a counter stuck at 1 raised the keyboard %d times", t.raised);
 
     // The signal is stuck at 0 (the pointer is wrong for this build, or a field the game does not
-    // count): the player raises it by hand, and nothing automatic takes it down.
+    // count) and the keyboard is up anyway, because something other than the rule gave the view
+    // focus: with no edge to act on, nothing takes it down, for as long as you like.
     memset(&s, 0, sizeof s); memset(&t, 0, sizeof t); up = 0;
     for (int f = 0; f < 100; f++) tick(&s, 0, &up, &t, f);
     up = 1;
     for (int f = 100; f < 100000; f++) tick(&s, 0, &up, &t, f);
-    CHECK(t.lowered == 0 && up, "a counter stuck at 0 took down a keyboard the player raised");
+    CHECK(t.lowered == 0 && up, "a counter stuck at 0 took down a keyboard the rule had not raised");
 }
 
 static void raise_that_failed(void) {
@@ -260,7 +270,7 @@ int main(int argc, char **argv) {
         host_reads(0);
         recorded();
         must_not_appear();
-        manual_wins_in_between();
+        acts_on_edges_not_levels();
         raise_that_failed();
     }
     if (failures) { printf("%d failure(s)\n", failures); return 1; }

@@ -13,9 +13,9 @@ menu (the overlay's own game-driven state, `-isMenuOpen`). It is never on screen
 it cannot be hit in a fight. Press Menu in play to open the Tween menu and it is there. It
 stays available when the on-screen controls are set to Never.
 
-Not a gesture: three fingers is the keyboard's, more fingers collide with a real fight
-(stick, camera, attack and block are four contacts already), and a gesture cannot be found
-by someone who has not read this.
+Not a gesture: more fingers collide with a real fight (stick, camera, attack and block are
+four contacts already), and a gesture cannot be found by someone who has not read this. The
+overlay has no gestures at all; the one it had, three fingers for the keyboard, is gone.
 
 ## What takes effect when
 
@@ -418,10 +418,10 @@ yet, so that is always 0 and **Automatic currently behaves like Always**; the sc
 so. When the GameController wiring lands Automatic starts working with no change here; flip
 `FNVSettingsControllerDetectionWired` so the wording follows.
 
-With the overlay hidden the three-finger keyboard gesture is gone too (it lives on the
-overlay), and the keyboard that comes up by itself for a text field probably is as well: a hidden
-view is not given focus, which is how UIKit treats a hidden text field and has not been tried
-here. See "System keyboard" in `TOUCH-CONTROLS.md`. A hardware keyboard is unaffected.
+With the overlay hidden, the keyboard that comes up by itself for a text field probably does not
+come up either: the overlay is what takes focus for it, and a hidden view is not given focus,
+which is how UIKit treats a hidden text field and has not been tried here. See "System keyboard"
+in `TOUCH-CONTROLS.md`. A hardware keyboard is unaffected.
 
 ## Layout overrides
 
@@ -450,6 +450,24 @@ were.
   the glyph. Size is 0.5 to 2x, same as everything else.
 * **Controls the main menu shows cannot be hidden** (Interact/Accept and Menu/Back): they
   are the only way through the intro and out of the menu's sub-screens.
+* **The movement stick is a control (`stick`), and the only one that is not a button.** It
+  floats: a touch that is not on a button, and begins inside the stick's zone, puts the stick
+  down where the finger landed, and lifting the finger returns movement to neutral and the ring
+  to its resting place, where it stays drawn. Its stored position is where that ring rests, as
+  a fraction of the safe area like the others; its size multiplies the *Movement stick radius*
+  setting rather than the global control size, and the ring is drawn at that radius and full
+  speed is that far from where the finger landed. The zone is the left 40% of the view until
+  the stick is moved; after that it is that rectangle carried along by however far the ring
+  moved from its default home, cut to the view, so the ring is always inside its own zone.
+  `FNVLayoutStickZone` is the one definition, and the overlay's touch handling and the editor
+  (which shades it) both ask it. It is in both layouts, with a position and size of its own in
+  each, it cannot be hidden, and it needed no new key and no migration: a layout stored before
+  has no `stick` entry and so gets the table's default, which is what the overlay did before.
+  A device profile may place it like any control; the iPad (A16) one does not.
+* **The editor's panels keep off the controls.** The bar (with its sentence inside it) and the
+  inspector are placed by searching for a spot that covers none of them, in the bar's case also
+  trying a shorter form; they step aside while a control is dragged, and the controls are drawn
+  and hit above them. See `PlacePanel` in `FNVLayoutEditorController.m`.
 * **A device profile underneath, where there is one.** `ios/FNVLayoutProfiles.m` holds
   layouts arranged by hand for particular models, matched on the model identifier
   (`iPad15,7`). A profile is a default, not stored changes: it sits between the table and the

@@ -4,7 +4,7 @@
 @property (nonatomic, copy) void (^movementChanged)(float right, float forward);
 @property (nonatomic, copy) void (^lookChanged)(float x, float y);   // stick deflection, -1..1
 @property (nonatomic) CGFloat lookGain;        // multiplies camera deflection
-@property (nonatomic) CGFloat movementRadius;  // UIKit points
+@property (nonatomic) CGFloat movementRadius;  // UIKit points; the stick's own size in the layout editor multiplies it
 @property (nonatomic) CGFloat controlScale;    // size and spacing of the on-screen controls
 @property (nonatomic) CGFloat controlOpacity;
 - (void)resetTouches;

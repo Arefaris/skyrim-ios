@@ -110,22 +110,50 @@ before it ships.
 The iPad (A16) profile ships, read off the device it was arranged on (`iPad15,7`, and
 `iPad15,8` for the cellular half of the same machine).
 
-## 5. Layout editor: two more from the phone
+## 5. Layout editor: two more from the phone (done in the code, not yet seen on a device)
 
-Reported from the iPhone, where the screen is small enough that both actually bite. Next after
-the performance work.
+Reported from the iPhone, where the screen is small enough that both actually bite, and then
+from the iPad, three times (WORK-PLAN items 6 and 10).
 
-**The movement stick cannot be moved.** Every button is editable and the stick is not, because
-it is a zone rather than a control: it has no entry in the table, and the editor has no handle
-to grab. On a phone held in two hands the zone wants to sit lower and further in than it does.
-It needs an entry of its own -- position, size, and the same per-layout storage as the rest --
-and a visible handle while the editor is open.
+**The movement stick could not be moved.** Every button was editable and the stick was not,
+because it was a zone in the overlay's touch handling (`p.x < width * 0.40`) and not a control:
+no entry in the table, so the editor had nothing to pick up. It is an entry now (`stick`,
+`FNVControlStick`, first in `FNVTouchLayout.h`), with a position, a size and the same per-layout
+storage as the rest, and both the overlay and the editor read where it is, how big it is and
+which part of the screen takes hold of it from one place, `FNVLayoutStickZone` in
+`FNVLayoutStore.m`. In the editor it is a disc at the ring's resting place, labelled Stick, with
+the zone shaded behind everything; dragging the disc carries the zone with it. Untouched, it is
+exactly what the overlay did before: the ring 150 pt in and 170 pt up from the safe area's
+bottom-left corner, and the left 40% of the view for the zone. Size multiplies the Movement
+stick radius setting (0.7-1.6x, so the product stays between 28 and 176 pt) and the ring is
+that big in play, and full speed is a ring's radius away from where the finger landed. It cannot
+be hidden. A layout stored before this is read as it was: the stick has no key in it, and a
+control with no key is the table's default; the key is still `fnv.layout.overrides.v2`.
 
-**The editor's own bar hides the buttons under it.** Gameplay / Menus, Reset to Defaults and
-Done sit across the top, and on a phone they cover the controls arranged up there: a button
-beneath the bar cannot be grabbed to be dragged out from under it. The bar has to get out of
-the way on a small screen -- float it over a corner, let it be dragged, or hide it while a drag
-is in progress; whichever, no control may be unreachable because of it.
+**The editor's own bar hid the buttons under it.** Gameplay / Menus, Reset to Defaults and
+Done sat across the top, and on a phone the table's own top-row buttons (View, Menu, Journal are
+clamped to the top edge there) were under them; the sentence beneath was a second strip as wide
+as the screen. The bar and the inspector are now put where they cover no control, searched for
+rather than fixed (`PlacePanel` in `FNVLayoutEditorController.m`): the sentence is inside the
+bar, the bar has a shorter form that is tried when the long one has nowhere free, the inspector
+is two columns on a short screen and never sits on the control it is editing, both step aside
+while a control is being dragged and come back around where it landed, and the controls are
+drawn above both, so where nothing is free a panel's corner is hidden and not a control.
+
+Covered by `tests/ios_layout_test.py`, which builds the real overlay and the real editor and
+drives them without a window: fake touches into the overlay's own `touchesBegan`/`Moved`/`Ended`,
+the editor on a view of five screen sizes (11- and 13-inch iPad, a Mac window, a phone held
+sideways at two sizes) with its own safe-area insets, and the editor's own pan handler handed a
+recogniser that says where a finger went. Both halves were run against the old behaviour and fail
+against it (the old bar covers at least three controls on the phone; the old 40% test takes the
+stick after it has been moved away).
+
+**Not verified on a device, and not verifiable here:** that a thumb finds the shaded area where
+the editor draws it; how the panels look when they cannot find a free place on a phone; that
+the layout stored on the owner's iPad comes out as it went in, which `TestStickMigration`
+shows for a layout of the same shape and not for that file; and `tools/device_layout.py`
+reading the stick off a real device, which needs one on USB (its handling of the stick, its
+merge and its print order are checked).
 
 ## 6. What is in the left hand
 

@@ -48,9 +48,16 @@ BOOL FNVControlIsEssential(const FNVControl *c) { return (c->modes & FNVModeFron
 // off it, a limit justified by the glyph would be a limit on buttons no longer next to one.
 // The hook stays per control for the next one that needs it.
 void FNVControlSizeRange(const FNVControl *c, CGFloat *lo, CGFloat *hi) {
-    (void)c;
     if (lo) *lo = kSizeLo;
     if (hi) *hi = kSizeHi;
+    // The stick's size multiplies a radius the player already sets from 40 to 110 pt in
+    // Settings, so a second full 0.5-2x on top would reach 20 pt, a ring smaller than the
+    // thumb dot drawn inside it (23 pt), and 220 pt, most of an iPad's height. This keeps
+    // the product between 28 and 176 pt.
+    if (c && c->kind == FNVControlStick) {
+        if (lo) *lo = 0.7;
+        if (hi) *hi = 1.6;
+    }
 }
 
 // ---- placement ----------------------------------------------------------------------------
@@ -68,6 +75,10 @@ CGRect FNVLayoutImageRect(CGRect b) {
 // ask for them too: bottom-right-relative points scaled by the global size, or a fraction of
 // the picture for the controls that start on the game's own glyphs.
 CGPoint FNVLayoutDefaultCenter(const FNVControl *c, FNVLayoutSpace sp) {
+    // The stick rests up and in from the bottom-LEFT corner, and does not follow the control
+    // size: where the overlay always put it.
+    if (c->kind == FNVControlStick)
+        return CGPointMake(CGRectGetMinX(sp.safe) + c->ax, CGRectGetMaxY(sp.safe) - c->ay);
     if (c->fx > 0)
         return CGPointMake(CGRectGetMinX(sp.image) + sp.image.size.width * c->fx,
                            CGRectGetMinY(sp.image) + sp.image.size.height * c->fy);
@@ -91,7 +102,12 @@ FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSp
     FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c inSet:set];
     CGFloat lo, hi; FNVControlSizeRange(c, &lo, &hi);
     FNVPlacement out;
-    out.radius = c->radius * sp.scale * Clamp(o.size, lo, hi);
+    // A button is its table radius at the global control size. The stick is the Movement
+    // stick radius setting, which the caller passes in; the table's radius is only what it
+    // falls back to when the caller has no setting to give.
+    out.radius = c->kind == FNVControlStick
+                     ? (sp.stickRadius > 0 ? sp.stickRadius : c->radius) * Clamp(o.size, lo, hi)
+                     : c->radius * sp.scale * Clamp(o.size, lo, hi);
     out.hidden = !FNVControlIsEssential(c) && o.hidden;
     if (o.hasPosition) {
         out.center = KeepInside(CGPointMake(CGRectGetMinX(sp.safe) + sp.safe.size.width * o.fx,
@@ -108,6 +124,23 @@ FNVPlacement FNVLayoutResolve(const FNVControl *c, FNVLayoutSet set, FNVLayoutSp
         out.center = KeepInside(FNVLayoutDefaultCenter(c, sp), out.radius, sp.safe);
     }
     return out;
+}
+
+const FNVControl *FNVLayoutStickControl(void) {
+    for (NSUInteger i = 0; i < kFNVControlCount; i++)
+        if (kFNVControls[i].kind == FNVControlStick) return &kFNVControls[i];
+    return NULL;
+}
+
+CGRect FNVLayoutStickZone(const FNVControl *c, FNVLayoutSet set, FNVLayoutSpace sp, CGRect bounds) {
+    CGRect zone = CGRectMake(bounds.origin.x, bounds.origin.y,
+                             bounds.size.width * FNV_STICK_ZONE_FRACTION, bounds.size.height);
+    // No position stored (or from the device's profile): the zone nothing has ever moved.
+    // Decided by whether there is a position, not by comparing numbers, so that a ring the
+    // resolver had to clamp on a very small window does not drag the zone with it.
+    if (!c || ![FNVLayoutStore.shared overrideForControl:c inSet:set].hasPosition) return zone;
+    CGPoint home = FNVLayoutDefaultCenter(c, sp), now = FNVLayoutResolve(c, set, sp).center;
+    return CGRectIntersection(CGRectOffset(zone, now.x - home.x, now.y - home.y), bounds);
 }
 
 // ---- the store ----------------------------------------------------------------------------

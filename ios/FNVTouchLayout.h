@@ -22,6 +22,7 @@ typedef enum {
     FNVControlTriggerRight,
     FNVControlPrimary,        // Attack when the weapon is out, Interact when it is away
     FNVControlDPad,           // one disc, four directions, slide between them
+    FNVControlStick,          // the movement stick: not a button, see its entry below
 } FNVControlKind;
 
 // A conversation gets a set of its own, and it is two buttons: the one that picks a reply and
@@ -52,7 +53,7 @@ typedef struct {
     FNVControlKind kind;
     uint16_t mask;
     float radius;
-    float ax, ay;             // points from the bottom-right of the safe area
+    float ax, ay;             // points from the bottom-right of the safe area (the stick: bottom-LEFT)
     int camera_drag;
     uint8_t modes;
     // Controls that have to line up with something the game itself draws are placed as a
@@ -64,7 +65,30 @@ typedef struct {
     uint8_t toggle;
 } FNVControl;
 
+// The movement stick floats. A touch that begins inside the stick's ZONE and not on a button
+// puts the stick down where the finger landed, and lifting the finger takes movement back to
+// neutral; between touches the ring rests at the stick's home. Until the player moves it, the
+// zone is the left 40% of the view, top to bottom, and the home is 150 pt in from the safe
+// area's left edge and 170 pt up from its bottom -- what the overlay did before the stick was
+// an entry here, and what a layout stored before then still gets.
+//
+// The zone and the home are one thing as far as the player is concerned: dragging the stick in
+// the layout editor carries the zone with it (FNVLayoutStickZone, FNVLayoutStore.h), and the
+// overlay and the editor both ask the same resolver, so the editor draws what a finger will do.
+#define FNV_STICK_ZONE_FRACTION 0.40
+
 static const FNVControl kFNVControls[] = {
+    // --- the stick ----------------------------------------------------------------------------
+    // First, so that in the editor it is the lowest layer and every button over it stays
+    // pickable. `radius` is the radius the Movement stick radius setting starts at, and that
+    // setting, not this number and not the global control size, is what the ring is drawn at
+    // and what full speed is measured over; the stick's own size in the editor multiplies it.
+    // ax/ay are points from the bottom-LEFT of the safe area, unscaled. It is in every mode:
+    // the touch zone it replaces never looked at the mode, so the stick has always worked on
+    // the main menu and in a conversation as well as in play, and the editor cannot hide it
+    // (the table's `modes` include the frontend, which is what makes a control essential).
+    { "stick",   "Stick",    FNVControlStick,        0,      62, 150, 170, 0, FNVModeAlways | FNVModeDialogue },
+
     // --- the primary action, everywhere -------------------------------------------------------
     // Right hand: attack with the weapon out, Interact with it away, Accept inside a menu.
     // Skyrim's own Menu Mode bindings make A the Accept key, so this is the same button

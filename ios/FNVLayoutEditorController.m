@@ -17,15 +17,77 @@
 @interface FNVLayoutEditorController () <UIGestureRecognizerDelegate>
 @end
 
+// ---- where the editor's own panels go -----------------------------------------------------
+// The panels are there to edit the controls, so they must never be what stands between a
+// finger and one. A panel is put where it overlaps none of them, searched for rather than
+// fixed: on an iPad the top centre is empty, but on a phone the table's own top-row buttons are
+// clamped into the strip a fixed bar would have sat on, and there is no corner that is free in
+// every layout either. When nothing is free the cost below picks the place that hides least,
+// and the controls are drawn above the panels (see viewDidLoad), so one can still be grabbed.
+static const CGFloat kPanelClear = 8;       // gap kept between a panel and any control
+static const CGFloat kPanelEdge = 10;       // gap kept between a panel and the safe area's edge
+
+static CGFloat OverlapArea(CGRect a, CGRect b) {
+    CGRect i = CGRectIntersection(a, b);
+    return CGRectIsNull(i) ? 0 : i.size.width * i.size.height;
+}
+
+// What a panel at `r` costs: the area it would cover of the controls in `hard` (one that must
+// stay clear, 1000 times as bad) and in `soft`, each grown by the gap. Zero means free.
+static CGFloat PanelCost(CGRect r, NSArray<NSValue *> *hard, NSArray<NSValue *> *soft) {
+    CGFloat cost = 0;
+    for (NSValue *v in hard) cost += 1000 * OverlapArea(r, CGRectInset(v.CGRectValue, -kPanelClear, -kPanelClear));
+    for (NSValue *v in soft) cost += OverlapArea(r, CGRectInset(v.CGRectValue, -kPanelClear, -kPanelClear));
+    return cost;
+}
+
+// Where a panel of `size` goes inside `safe`: the six places a hand expects one -- centre, left
+// and right, along the top and along the bottom, whichever edge `bottomFirst` says comes first
+// -- and then a sweep of the whole area for anything better. The first of equal costs wins, so
+// the answer is stable and a layout that leaves the preferred place free always gets it.
+static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
+                         NSArray<NSValue *> *hard, NSArray<NSValue *> *soft, CGFloat *costOut) {
+    size.width = MIN(size.width, safe.size.width);
+    size.height = MIN(size.height, safe.size.height);
+    CGFloat lo[2] = { CGRectGetMinX(safe), CGRectGetMinY(safe) };
+    CGFloat hi[2] = { CGRectGetMaxX(safe) - size.width, CGRectGetMaxY(safe) - size.height };
+    CGFloat edge = MIN(kPanelEdge, MAX(0, (safe.size.height - size.height) / 2));
+    CGFloat xs[3] = { (lo[0] + hi[0]) / 2, lo[0] + MIN(kPanelEdge, hi[0] - lo[0]), hi[0] - MIN(kPanelEdge, hi[0] - lo[0]) };
+    CGFloat top = lo[1] + edge, bottom = hi[1] - edge;
+    CGFloat ys[2] = { bottomFirst ? bottom : top, bottomFirst ? top : bottom };
+
+    CGRect best = CGRectZero; CGFloat bestCost = CGFLOAT_MAX;
+    #define TRY(rx, ry) do { CGRect r_ = CGRectMake(rx, ry, size.width, size.height); \
+        CGFloat c_ = PanelCost(r_, hard, soft); if (c_ < bestCost) { bestCost = c_; best = r_; } } while (0)
+    for (int row = 0; row < 2; row++) for (int col = 0; col < 3; col++) TRY(xs[col], ys[row]);
+    if (bestCost > 0) {
+        // Row by row from the preferred edge, and from the middle of each row outwards.
+        for (CGFloat y = ys[0];; y += (bottomFirst ? -12 : 12)) {
+            if (y < lo[1] || y > hi[1]) break;
+            for (CGFloat dx = 0; xs[0] - dx >= lo[0] || xs[0] + dx <= hi[0]; dx += 12) {
+                if (xs[0] - dx >= lo[0]) TRY(xs[0] - dx, y);
+                if (dx > 0 && xs[0] + dx <= hi[0]) TRY(xs[0] + dx, y);
+            }
+            if (bestCost == 0) break;
+        }
+    }
+    #undef TRY
+    if (costOut) *costOut = bestCost;
+    return best;
+}
+
 @implementation FNVLayoutEditorController {
     NSMutableArray<FNVEditorDisc *> *_discs;
     FNVEditorDisc *_selected;
     CGPoint _dragStart;
+    BOOL _dragging;                  // a drag is under way: the panels are out of its way
 
+    UIView *_zone;                   // where a touch takes hold of the stick, shaded under the controls
     UIVisualEffectView *_bar;
     UISegmentedControl *_setPicker;
     UIButton *_resetAll;
     UILabel *_hint;
+    UIStackView *_barStack;
 
     UIVisualEffectView *_inspector;
     UILabel *_inspTitle, *_inspSub, *_inspNote, *_sizeValue, *_shownLabel;
@@ -53,6 +115,18 @@
     // against the picture, while the real overlay (hidden by the owner) is not drawn twice.
     self.view.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.42];
 
+    // Back to front: the stick's zone, the panels, then the controls. The controls are what
+    // the panels exist to edit, so they are drawn and hit above them -- a panel that has to
+    // sit over one (see PlacePanel) hides the panel's corner, never the control.
+    _zone = [UIView new];
+    _zone.userInteractionEnabled = NO;
+    _zone.layer.cornerRadius = 14;
+    _zone.layer.borderWidth = 1.5;
+    _zone.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.08];
+    [self.view addSubview:_zone];
+    [self buildBar];
+    [self buildInspector];
+
     _discs = [NSMutableArray array];
     for (NSUInteger i = 0; i < kFNVControlCount; i++) {
         FNVEditorDisc *d = [FNVEditorDisc new];
@@ -75,8 +149,6 @@
     bg.delegate = self;
     [self.view addGestureRecognizer:bg];
 
-    [self buildBar];
-    [self buildInspector];
     _setPicker.selectedSegmentIndex = self.layoutSet == FNVLayoutSetMenu ? 1 : 0;
     [self select:nil];
 }
@@ -100,21 +172,27 @@
 
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[_setPicker, _resetAll, done]];
     row.spacing = 10; row.alignment = UIStackViewAlignmentCenter;
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    [_bar.contentView addSubview:row];
-    [NSLayoutConstraint activateConstraints:@[
-        [row.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:10],
-        [row.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-10],
-        [row.centerYAnchor constraintEqualToAnchor:_bar.contentView.centerYAnchor],
-    ]];
-    [self.view addSubview:_bar];
 
+    // The hint is inside the bar. It used to be a label of its own, as wide as the screen,
+    // under the bar -- a second strip across every control that happened to sit there.
     _hint = [UILabel new];
-    _hint.text = @"Drag a button to move it. Tap one to resize or hide it.";
+    _hint.text = @"Drag a button or the stick to move it. Tap one to resize or hide it.";
     _hint.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     _hint.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.85];
     _hint.textAlignment = NSTextAlignmentCenter;
-    [self.view addSubview:_hint];
+
+    _barStack = [[UIStackView alloc] initWithArrangedSubviews:@[row, _hint]];
+    _barStack.axis = UILayoutConstraintAxisVertical; _barStack.spacing = 4;
+    _barStack.alignment = UIStackViewAlignmentCenter;
+    _barStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_bar.contentView addSubview:_barStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [_barStack.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:10],
+        [_barStack.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-10],
+        [_barStack.topAnchor constraintEqualToAnchor:_bar.contentView.topAnchor constant:8],
+        [_barStack.bottomAnchor constraintEqualToAnchor:_bar.contentView.bottomAnchor constant:-8],
+    ]];
+    [self.view addSubview:_bar];
 }
 
 - (void)buildInspector {
@@ -131,6 +209,10 @@
     UILabel *sizeName = [UILabel new]; sizeName.text = @"Size"; sizeName.font = [UIFont systemFontOfSize:15];
     _sizeSlider = [UISlider new];
     [_sizeSlider addTarget:self action:@selector(sizeMoved) forControlEvents:UIControlEventValueChanged];
+    // The inspector holds still while the slider is under a finger -- it is what the finger is
+    // on -- and finds its place again once the finger lifts.
+    [_sizeSlider addTarget:self action:@selector(placeChrome)
+          forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     _sizeValue = [UILabel new];
     _sizeValue.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightRegular];
     _sizeValue.textColor = UIColor.secondaryLabelColor;
@@ -155,7 +237,13 @@
     _resetOne.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
     [_resetOne addTarget:self action:@selector(resetOne) forControlEvents:UIControlEventTouchUpInside];
 
-    _inspStack = [[UIStackView alloc] initWithArrangedSubviews:@[head, sizeRow, shownRow, _inspNote, _resetOne]];
+    // Two groups, stacked on a tall screen and side by side on a short one (see placeInspector):
+    // the panel that edits a button used to be 260 pt tall, which on a phone held sideways is
+    // most of the screen.
+    UIStackView *left = [[UIStackView alloc] initWithArrangedSubviews:@[head, sizeRow, shownRow]];
+    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[_inspNote, _resetOne]];
+    for (UIStackView *g in @[left, right]) { g.axis = UILayoutConstraintAxisVertical; g.spacing = 8; }
+    _inspStack = [[UIStackView alloc] initWithArrangedSubviews:@[left, right]];
     _inspStack.axis = UILayoutConstraintAxisVertical; _inspStack.spacing = 8;
     _inspStack.translatesAutoresizingMaskIntoConstraints = NO;
     [_inspector.contentView addSubview:_inspStack];
@@ -173,7 +261,8 @@
 - (FNVLayoutSpace)space {
     // The same clamp layoutSubviews applies to the size setting.
     CGFloat s = MAX(0.6, MIN(1.6, FNVSettings.shared.controlScale));
-    return (FNVLayoutSpace){ [self safeRect], FNVLayoutImageRect(self.view.bounds), s };
+    return (FNVLayoutSpace){ [self safeRect], FNVLayoutImageRect(self.view.bounds), s,
+                             FNVSettings.shared.movementRadius };
 }
 
 - (FNVLayoutSet)currentSet { return _setPicker.selectedSegmentIndex == 1 ? FNVLayoutSetMenu : FNVLayoutSetPlay; }
@@ -188,12 +277,8 @@
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGRect safe = [self safeRect];
-    CGFloat bw = MIN(safe.size.width - 32, 560);
-    _bar.frame = CGRectMake(CGRectGetMidX(safe) - bw / 2, safe.origin.y + 10, bw, 54);
-    _hint.frame = CGRectMake(safe.origin.x, CGRectGetMaxY(_bar.frame) + 6, safe.size.width, 20);
     [self layoutDiscs];
-    [self placeInspector];
+    [self placeChrome];
 }
 
 - (void)layoutDiscs {
@@ -202,6 +287,17 @@
     // The overlay's own opacity setting is honoured, but not below a floor: a control the
     // player has made 20% opaque is invisible here, which is the one place it must be found.
     CGFloat alpha = MAX(0.6, FNVSettings.shared.controlOpacity);
+    // The stick's zone is drawn under everything, as the same rectangle the overlay's touch
+    // handling asks for, so the shaded area is exactly where a finger takes hold of the stick.
+    const FNVControl *stick = FNVLayoutStickControl();
+    CGRect zone = FNVLayoutStickZone(stick, set, sp, self.view.bounds);
+    _zone.hidden = CGRectIsNull(zone) || !stick || !FNVControlInSet(stick, set);
+    if (!_zone.hidden) _zone.frame = zone;
+    // By kind, not by address: the table is a `static const` array in a header, so every file
+    // that includes it has a copy of its own, and FNVLayoutStickControl() points into the store's.
+    BOOL stickSelected = _selected && _selected.control->kind == FNVControlStick;
+    _zone.layer.borderColor = (stickSelected ? UIColor.systemYellowColor
+                                             : [UIColor.whiteColor colorWithAlphaComponent:0.28]).CGColor;
     for (FNVEditorDisc *d in _discs) {
         const FNVControl *c = d.control;
         d.hidden = !FNVControlInSet(c, set);
@@ -223,21 +319,72 @@
     }
 }
 
+// The frames of the controls on the canvas, for the panels to keep clear of.
+- (NSArray<NSValue *> *)controlFramesExcept:(FNVEditorDisc *)skip {
+    NSMutableArray *out = [NSMutableArray array];
+    for (FNVEditorDisc *d in _discs)
+        if (!d.hidden && d != skip) [out addObject:[NSValue valueWithCGRect:d.frame]];
+    return out;
+}
+
+- (void)placeChrome {
+    if (_dragging) return;           // -setChromeAway:NO puts them back when the drag ends
+    [self placeBar];
+    [self placeInspector];
+}
+
+// The bar, at the first of its two sizes that finds a place clear of every control. It is
+// laid out by frame rather than by constraints so that it can go anywhere on the canvas, and
+// it measures itself first: its stack knows how wide the buttons it holds really are.
+- (void)placeBar {
+    CGRect safe = [self safeRect];
+    NSArray<NSValue *> *controls = [self controlFramesExcept:nil];
+    CGRect spot = CGRectZero;
+    for (int compact = 0; compact < 2; compact++) {
+        // Compact is the same bar with the sentence gone and the long button shortened. The
+        // sentence is a courtesy; the buttons are not.
+        UIButtonConfiguration *rc = _resetAll.configuration;
+        rc.title = compact ? @"Reset" : @"Reset to Defaults";
+        _resetAll.configuration = rc;
+        _hint.hidden = compact || _selected != nil;
+        CGSize fit = [_barStack systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+        CGFloat cost;
+        spot = PlacePanel(CGSizeMake(fit.width + 20, fit.height + 16), safe, NO, @[], controls, &cost);
+        if (cost == 0) break;
+    }
+    _bar.frame = spot;
+}
+
+// The inspector keeps clear of the control it is editing as a hard rule, and of the rest as
+// far as there is room; either way not of the bar. It used to sit at the bottom centre unless
+// the control being edited was there, and cover whatever else was.
 - (void)placeInspector {
     _inspector.hidden = _selected == nil;
     if (!_selected) return;
     CGRect safe = [self safeRect];
-    CGFloat w = MIN(safe.size.width - 32, 430);
-    CGFloat inner = w - 32;
-    CGSize fit = [_inspStack systemLayoutSizeFittingSize:CGSizeMake(inner, UILayoutFittingCompressedSize.height)
-                          withHorizontalFittingPriority:UILayoutPriorityRequired
-                                verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat h = fit.height + 24;
-    CGRect bottom = CGRectMake(CGRectGetMidX(safe) - w / 2, CGRectGetMaxY(safe) - h - 12, w, h);
-    CGRect top = CGRectMake(bottom.origin.x, CGRectGetMaxY(_bar.frame) + 30, w, h);
-    // Bottom centre is the quietest part of the default layout, but a control the player has
-    // moved there should not be hidden under the panel that edits it.
-    _inspector.frame = CGRectIntersectsRect(bottom, _selected.frame) ? top : bottom;
+    BOOL wide = safe.size.height < 520;            // a phone held sideways: two columns, not one
+    _inspStack.axis = wide ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    _inspStack.spacing = wide ? 20 : 8;
+    _inspStack.distribution = wide ? UIStackViewDistributionFillEqually : UIStackViewDistributionFill;
+    _inspStack.alignment = wide ? UIStackViewAlignmentTop : UIStackViewAlignmentFill;
+    NSArray<NSValue *> *hard = @[ [NSValue valueWithCGRect:_selected.frame], [NSValue valueWithCGRect:_bar.frame] ];
+    NSArray<NSValue *> *soft = [self controlFramesExcept:_selected];
+    // On a short screen the widest panel is the shortest, and the narrower ones are what fit
+    // between the controls; take the first width that finds a clear place, else the one that
+    // covers least.
+    CGFloat widths[] = { wide ? 700 : 430, 520, 400 };
+    CGRect best = CGRectZero; CGFloat bestCost = CGFLOAT_MAX;
+    for (int i = 0; i < (wide ? 3 : 1); i++) {
+        CGFloat w = MIN(safe.size.width - 32, widths[i]);
+        CGSize fit = [_inspStack systemLayoutSizeFittingSize:CGSizeMake(w - 32, UILayoutFittingCompressedSize.height)
+                              withHorizontalFittingPriority:UILayoutPriorityRequired
+                                    verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+        CGFloat cost;
+        CGRect r = PlacePanel(CGSizeMake(w, fit.height + 24), safe, YES, hard, soft, &cost);
+        if (cost < bestCost) { bestCost = cost; best = r; }
+        if (cost == 0) break;
+    }
+    _inspector.frame = best;
 }
 
 // ---- selection and inspector --------------------------------------------------------------
@@ -246,7 +393,7 @@
     _hint.hidden = d != nil;
     if (d) [self refreshInspector];
     [self layoutDiscs];
-    [self placeInspector];
+    [self placeChrome];
 }
 
 - (void)refreshInspector {
@@ -257,8 +404,10 @@
     BOOL both = FNVControlInSet(c, FNVLayoutSetPlay) && FNVControlInSet(c, FNVLayoutSetMenu);
     NSString *here = set == FNVLayoutSetPlay ? @"Gameplay" : @"Menus";
 
+    BOOL stick = c->kind == FNVControlStick;
     _inspTitle.text = [self captionFor:c];
-    _inspSub.text = c->modes == FNVModeDrawn ? @"with the weapon drawn"
+    _inspSub.text = stick ? @"movement"
+                  : c->modes == FNVModeDrawn ? @"with the weapon drawn"
                   : c->modes == FNVModeMenu ? @"in menus, not on the main menu" : @"";
     CGFloat lo, hi; FNVControlSizeRange(c, &lo, &hi);
     _sizeSlider.minimumValue = (float)lo; _sizeSlider.maximumValue = (float)hi;
@@ -269,9 +418,12 @@
     _shown.enabled = !essential;
 
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
+    if (stick) [notes addObject:@"The shaded area is where a touch takes hold of the stick, and it moves with the stick. A touch anywhere else turns the camera."];
     if (anchored) [notes addObject:@"Starts beside the game's own tab icon and follows the picture while it is there. Drag it anywhere; Reset puts it back on the icon."];
-    if (essential) [notes addObject:@"Always shown: it is the only way to accept and go back on the main menu."];
-    if (both) [notes addObject:[NSString stringWithFormat:@"The same button appears in both layouts, with its own position, size and visibility in each. You are editing %@.", here]];
+    if (essential) [notes addObject:stick ? @"Always shown: the character cannot walk without it."
+                                          : @"Always shown: it is the only way to accept and go back on the main menu."];
+    if (both) [notes addObject:stick ? [NSString stringWithFormat:@"Gameplay and Menus each keep their own position and size. You are editing %@.", here]
+                                     : [NSString stringWithFormat:@"The same button appears in both layouts, with its own position, size and visibility in each. You are editing %@.", here]];
     _inspNote.text = [notes componentsJoinedByString:@" "];
     _inspNote.hidden = notes.count == 0;
 
@@ -298,21 +450,32 @@
 }
 
 // ---- editing ------------------------------------------------------------------------------
+// While a control is being dragged the panels step aside, and when it is let go they find
+// their place again around where it landed. The drag used to be held off the top bar instead,
+// which kept the bar's strip empty of anything the player put there but did nothing for a
+// control that started under it, and took that strip away from the player on a small screen.
+- (void)setChromeAway:(BOOL)away {
+    _dragging = away;
+    [UIView animateWithDuration:0.12 animations:^{
+        self->_bar.alpha = self->_inspector.alpha = away ? 0 : 1;
+    }];
+    if (!away) [self placeChrome];
+}
+
 - (void)pan:(UIPanGestureRecognizer *)g {
     FNVEditorDisc *d = (FNVEditorDisc *)g.view;
-    if (g.state == UIGestureRecognizerStateBegan) { [self select:d]; _dragStart = d.center; }
+    if (g.state == UIGestureRecognizerStateBegan) {
+        [self setChromeAway:YES];
+        [self select:d]; _dragStart = d.center;
+    }
     if (g.state != UIGestureRecognizerStateChanged && g.state != UIGestureRecognizerStateBegan) {
         if (g.state == UIGestureRecognizerStateEnded) [FNVLayoutStore.shared flush];
+        if (_dragging) [self setChromeAway:NO];
         return;
     }
     const FNVControl *c = d.control;
     CGPoint t = [g translationInView:self.view];
     CGPoint p = CGPointMake(_dragStart.x + t.x, _dragStart.y + t.y);
-    CGFloat r = d.bounds.size.width / 2;
-    // Stay clear of the top bar. A control dropped underneath it could not be picked up again.
-    CGRect bar = CGRectInset(_bar.frame, -4, -4);
-    if (p.x + r > CGRectGetMinX(bar) && p.x - r < CGRectGetMaxX(bar))
-        p.y = MAX(p.y, CGRectGetMaxY(bar) + r);
     CGRect safe = [self safeRect];
     FNVLayoutSet set = [self currentSet];
     FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c inSet:set];
@@ -321,7 +484,6 @@
     o.fy = safe.size.height > 0 ? (p.y - CGRectGetMinY(safe)) / safe.size.height : 0.5;
     [FNVLayoutStore.shared setOverride:o forControl:c inSet:set];
     [self layoutDiscs];
-    [self placeInspector];
     _resetOne.enabled = YES;
 }
 
@@ -336,7 +498,6 @@
     _sizeValue.text = [NSString stringWithFormat:@"%.0f%%", v * 100];
     _resetOne.enabled = [FNVLayoutStore.shared isModifiedControl:c inSet:set];
     [self layoutDiscs];
-    [self placeInspector];
 }
 
 - (void)shownToggled {
@@ -355,7 +516,7 @@
     [FNVLayoutStore.shared resetControl:_selected.control inSet:[self currentSet]];
     [self refreshInspector];
     [self layoutDiscs];
-    [self placeInspector];
+    [self placeChrome];
 }
 
 - (void)confirmResetAll {
@@ -371,7 +532,7 @@
         [FNVLayoutStore.shared resetAll];
         if (self->_selected) [self refreshInspector];
         [self layoutDiscs];
-        [self placeInspector];
+        [self placeChrome];
     }]];
     [self presentViewController:a animated:YES completion:nil];
 }
