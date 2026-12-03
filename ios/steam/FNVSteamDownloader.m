@@ -240,7 +240,7 @@ NSArray<FNVSteamManifestFile *> *FNVSteamParseManifestData(NSData *rawData,
 @end
 
 @interface FNVDownloadChunkWork : NSObject
-@property (nonatomic, weak) FNVDownloadFileState *fileState;
+@property (nonatomic, strong) FNVDownloadFileState *fileState;
 @property (nonatomic, strong) FNVSteamManifestChunk *chunk;
 @end
 
@@ -533,6 +533,7 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
         uint32_t totalDepots = (uint32_t)depots.count;
         emitProgress(@"Discovering CDN servers...", @"", 0, 0, 0, 0, totalDepots);
         NSArray<NSString *> *vhosts = [self fetchCDNVHostsForCellID:cellID];
+        fprintf(stderr, "[steam] CDN servers=%lu for %u depot(s)\n", (unsigned long)vhosts.count, totalDepots);
 
         NSMutableDictionary<NSString *, NSDictionary *> *checkpoint = [self loadCheckpoint];
         NSMutableArray<NSArray<FNVSteamManifestFile *> *> *depotManifests = [NSMutableArray arrayWithCapacity:depots.count];
@@ -606,6 +607,7 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
             finish(NO, spaceErr);
             return;
         }
+        fprintf(stderr, "[steam] starting download: total=%llu remaining=%llu bytes\n", totalAllBytes, remainingAllBytes);
 
         __block uint64_t bytesDownloaded = completedInitialBytes;
         NSDate *startTime = [NSDate date];
@@ -837,9 +839,11 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
                 finish(NO, DlErr(e, @"Could not move unpacked TESV.exe into place"));
                 return;
             }
+            fprintf(stderr, "[steam] unpacked SteamStub on TESV.exe\n");
         }
 
         [fm removeItemAtURL:[self checkpointURL] error:NULL];
+        fprintf(stderr, "[steam] download complete\n");
         emitProgress(@"Ready", @"", totalAllBytes, totalAllBytes, 0, totalDepots, totalDepots);
         finish(YES, nil);
     });

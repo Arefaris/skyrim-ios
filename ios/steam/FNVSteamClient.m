@@ -748,6 +748,7 @@ typedef BOOL (^FNVPacketWaiterHandler)(uint32_t emsg, const FNVDecodedPBHeader *
             if (hdr->sessionID != 0) s.clientSessionID = hdr->sessionID;
             s.cellID = cell;
             s.loggedOn = YES;
+            fprintf(stderr, "[steam] logged on CM (cell=%u)\n", cell);
             [s startHeartbeatTimerOnQueue:heartbeat];
             completion(nil);
             return YES;
@@ -804,6 +805,87 @@ typedef BOOL (^FNVPacketWaiterHandler)(uint32_t emsg, const FNVDecodedPBHeader *
     });
 }
 
+- (void)fetchOwnedAppIDsBatchOnQueue:(NSArray<FNVSteamLicense *> *)licenses
+                               index:(NSUInteger)startIdx
+                               owned:(NSMutableSet<NSNumber *> *)owned
+                          completion:(void (^)(NSSet<NSNumber *> *ownedAppIDs, NSError * _Nullable error))completion {
+    if (startIdx >= licenses.count) {
+        completion(owned, nil);
+        return;
+    }
+    NSUInteger endIdx = MIN(startIdx + 64, licenses.count);
+    uint64_t jobID = self.nextJobID++;
+
+    FNVPBEncoder enc;
+    fnv_pb_init(&enc);
+    for (NSUInteger i = startIdx; i < endIdx; i++) {
+        FNVSteamLicense *lic = licenses[i];
+        FNVPBEncoder p;
+        fnv_pb_init(&p);
+        fnv_pb_write_varint(&p, 1, lic.packageID);
+        if (lic.accessToken != 0) fnv_pb_write_varint(&p, 2, lic.accessToken);
+        fnv_pb_write_bytes(&enc, 1, p.buf, p.len);
+        fnv_pb_free(&p);
+    }
+    fnv_pb_write_bool(&enc, 3, false); // meta_data_only
+    NSData *reqBody = [NSData dataWithBytes:enc.buf length:enc.len];
+    fnv_pb_free(&enc);
+
+    __weak typeof(self) weakSelf = self;
+    [self addWaiterForEMsgOnQueue:FNVEMsgClientPICSProductInfoResponse
+                            jobID:jobID
+                    filterDepotID:0
+                          timeout:20.0
+                          handler:^BOOL(uint32_t emsg, const FNVDecodedPBHeader *hdr, NSData *body) {
+        (void)hdr;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return YES;
+        if (emsg == 0) {
+            completion(owned, SteamErr(21, @"Disconnected while reading package info"));
+            return YES;
+        }
+        BOOL pending = NO;
+        FNVPBReader r;
+        fnv_pb_reader_init(&r, body.bytes, body.length);
+        FNVPBField f;
+        while (fnv_pb_next(&r, &f)) {
+            if (f.field == 3 && f.wire_type == FNV_PB_WIRE_BYTES) {
+                const uint8_t *vdfBuf = NULL;
+                size_t vdfLen = 0;
+                FNVPBReader pr;
+                fnv_pb_reader_init(&pr, f.bytes, f.bytes_len);
+                FNVPBField pf;
+                while (fnv_pb_next(&pr, &pf)) {
+                    if (pf.field == 5 && pf.wire_type == FNV_PB_WIRE_BYTES) {
+                        vdfBuf = pf.bytes;
+                        vdfLen = pf.bytes_len;
+                    }
+                }
+                if (vdfBuf && vdfLen > 4) {
+                    const size_t maxAppIDs = 4096;
+                    uint32_t *appids = (uint32_t *)malloc(maxAppIDs * sizeof(uint32_t));
+                    if (appids) {
+                        size_t n = fnv_vdf_bin_extract_appids(vdfBuf, vdfLen, appids, maxAppIDs);
+                        for (size_t k = 0; k < n; k++) [owned addObject:@(appids[k])];
+                        free(appids);
+                    }
+                }
+            } else if (f.field == 6 && f.wire_type == FNV_PB_WIRE_VARINT) {
+                pending = (f.varint != 0);
+            }
+        }
+        if (!pending) {
+            [s fetchOwnedAppIDsBatchOnQueue:licenses index:endIdx owned:owned completion:completion];
+            return YES;
+        }
+        return NO;
+    } onTimeout:^{
+        completion(owned, SteamErr(22, @"Timed out reading Steam package info"));
+    }];
+
+    [self sendProtoEMsgOnQueue:FNVEMsgClientPICSProductInfoRequest jobID:jobID targetJobName:nil body:reqBody completion:nil];
+}
+
 - (void)fetchOwnedAppIDsFromLicensesOnQueue:(NSArray<FNVSteamLicense *> *)licenses
                                  completion:(void (^)(NSSet<NSNumber *> *ownedAppIDs, NSError * _Nullable error))completion {
     NSMutableSet<NSNumber *> *owned = [NSMutableSet set];
@@ -811,85 +893,7 @@ typedef BOOL (^FNVPacketWaiterHandler)(uint32_t emsg, const FNVDecodedPBHeader *
         completion(owned, nil);
         return;
     }
-
-    __block void (^fetchBatch)(NSUInteger startIdx) = nil;
-    __weak typeof(self) weakSelf = self;
-    fetchBatch = ^(NSUInteger startIdx) {
-        __strong typeof(self) s = weakSelf;
-        if (!s) return;
-        if (startIdx >= licenses.count) {
-            fetchBatch = nil;
-            completion(owned, nil);
-            return;
-        }
-        NSUInteger endIdx = MIN(startIdx + 64, licenses.count);
-        uint64_t jobID = s.nextJobID++;
-
-        FNVPBEncoder enc;
-        fnv_pb_init(&enc);
-        for (NSUInteger i = startIdx; i < endIdx; i++) {
-            FNVSteamLicense *lic = licenses[i];
-            FNVPBEncoder p;
-            fnv_pb_init(&p);
-            fnv_pb_write_varint(&p, 1, lic.packageID);
-            if (lic.accessToken != 0) fnv_pb_write_varint(&p, 2, lic.accessToken);
-            fnv_pb_write_bytes(&enc, 1, p.buf, p.len);
-            fnv_pb_free(&p);
-        }
-        fnv_pb_write_bool(&enc, 3, false); // meta_data_only
-        NSData *reqBody = [NSData dataWithBytes:enc.buf length:enc.len];
-        fnv_pb_free(&enc);
-
-        [s addWaiterForEMsgOnQueue:FNVEMsgClientPICSProductInfoResponse
-                             jobID:jobID
-                     filterDepotID:0
-                           timeout:20.0
-                           handler:^BOOL(uint32_t emsg, const FNVDecodedPBHeader *hdr, NSData *body) {
-            (void)hdr;
-            if (emsg == 0) {
-                fetchBatch = nil;
-                completion(owned, SteamErr(21, @"Disconnected while reading package info"));
-                return YES;
-            }
-            BOOL pending = NO;
-            FNVPBReader r;
-            fnv_pb_reader_init(&r, body.bytes, body.length);
-            FNVPBField f;
-            while (fnv_pb_next(&r, &f)) {
-                if (f.field == 3 && f.wire_type == FNV_PB_WIRE_BYTES) {
-                    const uint8_t *vdfBuf = NULL;
-                    size_t vdfLen = 0;
-                    FNVPBReader pr;
-                    fnv_pb_reader_init(&pr, f.bytes, f.bytes_len);
-                    FNVPBField pf;
-                    while (fnv_pb_next(&pr, &pf)) {
-                        if (pf.field == 5 && pf.wire_type == FNV_PB_WIRE_BYTES) {
-                            vdfBuf = pf.bytes;
-                            vdfLen = pf.bytes_len;
-                        }
-                    }
-                    if (vdfBuf && vdfLen > 4) {
-                        uint32_t appids[256];
-                        size_t n = fnv_vdf_bin_extract_appids(vdfBuf, vdfLen, appids, 256);
-                        for (size_t k = 0; k < n; k++) [owned addObject:@(appids[k])];
-                    }
-                } else if (f.field == 6 && f.wire_type == FNV_PB_WIRE_VARINT) {
-                    pending = (f.varint != 0);
-                }
-            }
-            if (!pending) {
-                fetchBatch(endIdx);
-                return YES;
-            }
-            return NO;
-        } onTimeout:^{
-            fetchBatch = nil;
-            completion(owned, SteamErr(22, @"Timed out reading Steam package info"));
-        }];
-
-        [s sendProtoEMsgOnQueue:FNVEMsgClientPICSProductInfoRequest jobID:jobID targetJobName:nil body:reqBody completion:nil];
-    };
-    fetchBatch(0);
+    [self fetchOwnedAppIDsBatchOnQueue:licenses index:0 owned:owned completion:completion];
 }
 
 - (void)fetchAppAccessTokenOnQueue:(uint32_t)appID completion:(void (^)(uint64_t token, NSError * _Nullable error))completion {
@@ -1098,11 +1102,15 @@ static BOOL IsAllowedDLCAppID(uint32_t dlcAppID) {
             }
             reportStatus(@"Checking Skyrim (2011) license...");
             [self waitForLicenseListOnQueue:^(NSArray<FNVSteamLicense *> *licenses) {
+                fprintf(stderr, "[steam] received %lu license(s)\n", (unsigned long)licenses.count);
                 [self fetchOwnedAppIDsFromLicensesOnQueue:licenses completion:^(NSSet<NSNumber *> *ownedAppIDs, NSError *pkgErr) {
                     if (pkgErr) {
                         dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, pkgErr); });
                         return;
                     }
+                    fprintf(stderr, "[steam] owned appids count=%lu, owns72850=%d\n",
+                            (unsigned long)ownedAppIDs.count,
+                            [ownedAppIDs containsObject:@(kFNVSkyrim2011AppID)] ? 1 : 0);
                     reportStatus(@"Loading Skyrim (2011) depot manifests...");
                     [self fetchAppAccessTokenOnQueue:kFNVSkyrim2011AppID completion:^(uint64_t appTok, NSError *tokErr) {
                         if (tokErr) {
@@ -1167,6 +1175,7 @@ static BOOL IsAllowedDLCAppID(uint32_t dlcAppID) {
                             }
 
                             reportStatus(@"Requesting depot decryption keys...");
+                            fprintf(stderr, "[steam] candidate depots=%lu\n", (unsigned long)candidates.count);
                             NSMutableArray<FNVSteamDepotPlan *> *accepted = [NSMutableArray array];
                             [self fetchKeysForCandidateDepotsOnQueue:candidates index:0 accepted:accepted
                                                           completion:^(NSArray<FNVSteamDepotPlan *> *depots, BOOL anyDenied, NSError *keyErr) {
@@ -1179,6 +1188,8 @@ static BOOL IsAllowedDLCAppID(uint32_t dlcAppID) {
                                     if (p.depotID == 72851u) hasBaseContent = YES;
                                     if (p.depotID == 72852u) hasBaseExe = YES;
                                 }
+                                fprintf(stderr, "[steam] accepted depots=%lu (baseContent=%d baseExe=%d denied=%d)\n",
+                                        (unsigned long)depots.count, hasBaseContent ? 1 : 0, hasBaseExe ? 1 : 0, anyDenied ? 1 : 0);
                                 FNVSteamOwnershipResult *res = [FNVSteamOwnershipResult new];
                                 res.cellID = self.cellID;
                                 res.accountName = auth.accountName ?: @"";
