@@ -114,6 +114,50 @@ controller opens a menu. Entering a menu releases touch-owned combat and camera
 state before returning its first input snapshot. Existing fingers are quarantined
 until a fresh touch. Physical-controller contributions have separate ownership.
 
+**Which layout, and when it changes** (`onTick` in `ios/FNVGameplayTouchView.m`, once per display
+tick). Five modes, from the game's own state: *frontend* while no world is up (intro videos, the main
+menu, the load list, the load of a save), *gameplay* with a world and nothing holding input, *menu*
+with a world and a menu holding input (the *journal* is a menu with one more bit), and *dialogue*
+for a conversation, which holds no menu. The readings are `fnv_menu_depth()` (the game's count of
+menus holding input), `fnv_world_loaded()` (a world is up: the game's flag, or draws a frame
+holding at 100 or more for 0.1 s, `world_state.h`), `fnv_journal_open()` and `fnv_dialogue_open()`.
+A mode has to hold for 3 display ticks (50 ms) before the overlay acts on it (`fnv_layout_settle()`
+in `load_screen.h`), so that a bit the game sets for a moment part-way through a frame changes
+nothing.
+
+**A load between locations is not a menu.** A loading screen holds input, so the menu count is above
+0 for the whole of one, and the overlay used to swap to the menu layout for it, show the dialogue
+layout in the last hitch (the dialogue byte reads 1 there), and swap back: three changes under the
+player's thumbs per doorway. `fnv_load_screen()` now says when what holds input is a load, and the
+layout then stays exactly as it was. The signal is the draw count, which tells a load from a menu
+over a world (a loading screen draws 36 a frame, 29-45 in every log; a menu over a world draws what
+the world does behind it, the journal 1,667-1,713 and the console 847, the rest not measured) and
+which `world_state.h` already used: a change in the menu count is
+believed only once the world has been drawn, for 4 presented frames and 100 ms in a row, since the
+count last changed. The count leads the draws at the start of a load, by the one hitch frame (190-360
+ms on the device) that still presents the world, and trails them at the end, by the last hitch
+(140-430 ms) that still presents the loading screen; the rule holds across both, at both ends, and
+gives up after 15 s so that a menu which draws no world is not held for ever. Everything is in
+`upstream/recomp/host/load_screen.h`, with the logs it comes from, and tested by
+`tests/world_state_test.py`. What it costs: every menu is believed about 0.1 s after it opens, so its
+layout arrives that much later than the 50 ms settle alone; and a menu that draws under 100 a frame
+(nothing measured does; the map, the skill screen and the race menu are the ones not yet measured)
+keeps the previous layout for 15 s before it gets its own, which on a new game would be the race
+menu without its L, R and X.
+
+The overlay's own lines in `Documents/fnv.log` say what it did. During a load from play, these
+appear and the layout lines do not:
+
+```
+[overlay] f=2949 load screen: 36 draws a frame (< 100) with menu depth 1, layout held
+[overlay] f=3071 load screen over after 4.1 s: a world drawn for 4 frames and 0.1 s again, layout released (menu depth 0, 2033 draws a frame)
+```
+
+and no `menu layout`, `dialogue layout` or `gameplay layout` line between them. A `load screen held
+15.0 s and no world drawn (N draws a frame ...)` line means a menu drew N under 100: if N is above the
+loading screen's 45, `FNV_LOAD_DRAWS` set above 45 and at or below N in `fnv.env` takes it for a
+world, and `FNV_LOAD_HOLD_FRAMES=0` turns the hold off (the old behaviour in the same binary). `FNV_LOAD_HOLD_MS` and `FNV_LOAD_MAX_MS` set the 100 ms and the 15 s.
+
 | Context | Inputs |
 | --- | --- |
 | Pip-Boy | LT/RT previous/next section; navigation, A confirm/use, B back/close, X/Y item actions |

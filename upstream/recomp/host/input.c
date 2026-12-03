@@ -6,6 +6,7 @@
 #include <time.h>
 #include "input.h"
 #include "world_state.h"
+#include "load_screen.h"
 #include <stdint.h>
 
 // --- debug: snapshot the guest's .data section -------------------------------------------------
@@ -191,9 +192,11 @@ static volatile int dump_req;
 int input_take_dump_request(void) { int r = dump_req; dump_req = 0; return r; }               // added to step frames once a waitdraws has been satisfied
 static uint64_t last_draws, stable_run, steady_draws, steady_run;
 static int draws_fed;      // a frame has been presented, so last_draws means something (the overlay's thread reads both)
+static uint64_t frames_presented;   // and how many have been: fnv_load_screen() has to tell a new frame from the one it saw
 void input_frame_draws(uint64_t draws_this_frame) {
     __atomic_store_n(&last_draws, draws_this_frame, __ATOMIC_RELAXED);
     __atomic_store_n(&draws_fed, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&frames_presented, 1, __ATOMIC_RELAXED);
 }
 static void load_script(void) {
     static int loaded;
@@ -438,6 +441,17 @@ static int overlay_log_ok(uint64_t now_ms) {
     return 0;
 }
 
+// The last presented frame's draw calls, -1 until a frame has been presented: the draw count of a
+// game that has not drawn is not 0.
+static int64_t last_frame_draws(void) {
+    return __atomic_load_n(&draws_fed, __ATOMIC_RELAXED) ? (int64_t)__atomic_load_n(&last_draws, __ATOMIC_RELAXED) : -1;
+}
+
+static uint64_t monotonic_ms(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
 // Called once per display tick from the overlay's thread, and from nowhere else: the state in
 // here is not locked.
 int fnv_world_loaded(void) {
@@ -456,11 +470,8 @@ int fnv_world_loaded(void) {
     uint32_t v;
     memcpy(&v, MEM + host_image_base + (addr - 0x400000u), 4);
     int depth = fnv_menu_depth();
-    // -1 until a frame has been presented: the draw count of a game that has not drawn is not 0.
-    int64_t draws = __atomic_load_n(&draws_fed, __ATOMIC_RELAXED)
-                  ? (int64_t)__atomic_load_n(&last_draws, __ATOMIC_RELAXED) : -1;
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t now = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    int64_t draws = last_frame_draws();
+    uint64_t now = monotonic_ms();
     int world = fnv_world_step(&st, depth, v <= 1u ? (int)v : -1, draws, now, &cfg);
 
     unsigned long long f = (unsigned long long)__atomic_load_n(&overlay_frame, __ATOMIC_RELAXED);
@@ -491,6 +502,48 @@ int fnv_world_loaded(void) {
             fprintf(stderr, "[overlay] f=%llu world flag rose with no world taken as up before it\n", f);
     }
     return world;
+}
+
+// Whether what holds input over the world is a load between locations rather than a menu, which
+// is the overlay's cue to leave its layout alone: a loading screen holds input, so the menu count
+// is above 0 for the whole of one, and the overlay swapped to the menu layout for it. The rule and
+// the logs it comes from are in load_screen.h. Pass it what fnv_menu_depth() and fnv_world_loaded()
+// just returned; same thread, same tick. 1 to keep the layout, 0 to believe the menu count, -1
+// when either reading is not usable.
+//   FNV_LOAD_HOLD_FRAMES  frames in a row that must draw a world before a change in the menu count is
+//                         believed (4); 0 turns the hold off, which is the behaviour before it existed
+//                         -- the A/B for a device run
+//   FNV_LOAD_HOLD_MS      and this long (100)
+//   FNV_LOAD_DRAWS        draws a frame at or above which a frame shows a world (100)
+//   FNV_LOAD_MAX_MS       the longest a hold lasts before the screen is taken to be a menu (15000)
+// None of them has been tuned on the device.
+int fnv_load_screen(int depth, int world) {
+    static FNVLoadCfg cfg = FNV_LOAD_CFG_DEFAULT;
+    static FNVLoadState st;
+    static int configured;
+    if (!configured) {
+        configured = 1;
+        cfg.world_draws = env_u32("FNV_LOAD_DRAWS", cfg.world_draws);
+        cfg.confirm_frames = env_u32("FNV_LOAD_HOLD_FRAMES", cfg.confirm_frames);
+        cfg.confirm_ms = env_u32("FNV_LOAD_HOLD_MS", cfg.confirm_ms);
+        cfg.max_ms = env_u32("FNV_LOAD_MAX_MS", cfg.max_ms);
+    }
+    int64_t draws = last_frame_draws();
+    uint64_t frames = __atomic_load_n(&frames_presented, __ATOMIC_RELAXED);
+    uint64_t now = monotonic_ms();
+    int hold = fnv_load_step(&st, depth, world, draws, frames, now, &cfg);
+
+    unsigned long long f = (unsigned long long)__atomic_load_n(&overlay_frame, __ATOMIC_RELAXED);
+    if (st.ev_load && overlay_log_ok(now))
+        fprintf(stderr, "[overlay] f=%llu load screen: %lld draws a frame (< %u) with menu depth %d, layout held\n",
+                f, (long long)draws, cfg.world_draws, depth);
+    if (st.ev_over && overlay_log_ok(now))
+        fprintf(stderr, "[overlay] f=%llu load screen over after %.1f s: a world drawn for %u frames and %.1f s again, layout released (menu depth %d, %lld draws a frame)\n",
+                f, (double)st.ev_ms / 1000.0, cfg.confirm_frames, (double)cfg.confirm_ms / 1000.0, depth, (long long)draws);
+    if (st.ev_timeout && overlay_log_ok(now))
+        fprintf(stderr, "[overlay] f=%llu load screen held %.1f s and no world drawn (%lld draws a frame, lowest %lld): taken as a menu (menu depth %d)\n",
+                f, (double)st.ev_ms / 1000.0, (long long)draws, (long long)st.lowest, depth);
+    return hold;
 }
 
 // --- FNV_MENU_PROBE: watch guest .data dwords and log every change -----------------------

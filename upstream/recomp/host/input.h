@@ -38,6 +38,11 @@ int fnv_journal_open(void);
 // takes the world to be up once frames hold 100 or more draws for 0.1 s, and gives it up on the
 // main menu's own few. Call it from one thread.
 int fnv_world_loaded(void);
+// 1 while what holds input over a world is a load between locations and not a menu the player can
+// act in, so the overlay should keep the layout it has; 0 when the menu count is to be believed; -1
+// when depth or world is unreadable. Pass it the readings fnv_menu_depth() and fnv_world_loaded()
+// just gave, from the same thread and the same tick. load_screen.h has the rule.
+int fnv_load_screen(int depth, int world);
 // 1 while a conversation is on screen, -1 if unknown. Also 1 on the main menu, so ask it only
 // with a world loaded and no menu holding input.
 int fnv_dialogue_open(void);

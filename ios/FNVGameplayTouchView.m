@@ -4,6 +4,7 @@
 #import "FNVLayoutStore.h"
 #import "FNVTextEntry.h"
 #include "input.h"
+#include "load_screen.h"
 #include "FNVPad.h"
 #include "FNVDisplay.h"
 #import <QuartzCore/QuartzCore.h>
@@ -399,6 +400,13 @@ static const CGFloat kLookDeadZone = 7.0;
         // Gameplay layout only when a world is up and nothing is holding input. On the main
         // menu the count dips to zero for a frame or two while the menu is being built, and
         // without the world check the overlay would flash the gameplay set there.
+        //
+        // A load between locations holds input as well, so the count reads it as a menu, and
+        // the controls used to swap to the menu set for the length of it and back afterwards.
+        // fnv_load_screen() says when what holds input is a load and not a menu the player can
+        // act in (load_screen.h has how), and while it does the layout stays exactly as it is.
+        int loading = fnv_load_screen(depth, world) == 1;
+
         // Three states, not two. Before a world is up -- intro videos, the main menu, the load
         // that follows -- Journal, Back and the tab arrows have nothing to act on, so the
         // frontend gets the primary button alone.
@@ -417,11 +425,9 @@ static const CGFloat kLookDeadZone = 7.0;
         // journal -- sampling once per guest frame never sees it, sampling on the display link
         // does -- and the tab arrows flickered in the Tween menu because of it. A value has to
         // hold for a few ticks before the overlay acts on it. Three at 60 Hz is 50 ms: too
-        // short to notice, long enough that no transient survives it.
-        if (mode != _pendingMode) { _pendingMode = mode; _pendingTicks = 0; }
-        else if (_pendingTicks < 3) _pendingTicks++;
-        if (_pendingTicks >= 3 && mode != _gameMode) {
-            _gameMode = mode;
+        // short to notice, long enough that no transient survives it. The rule is
+        // fnv_layout_settle(), so that the test replays the code that runs here.
+        if (fnv_layout_settle(&_gameMode, &_pendingMode, &_pendingTicks, mode, loading)) {
             fprintf(stderr, "[overlay] %s (menu depth %d, world %d)\n",
                     mode == FNVModeFrontend ? "frontend layout"
                     : (mode & FNVModeDialogue) ? "dialogue layout"
