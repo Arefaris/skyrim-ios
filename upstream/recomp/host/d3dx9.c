@@ -241,13 +241,14 @@ static void D3DXLoadSurfaceFromMemory_(CPU *c) {
     int ok = src ? d3d9_surface_load_fmt(surf, MEM + src, pitch, w, h, srcfmt) : 0;
     RET(c, ok ? 0 : D3DXERR_INVALIDDATA, 10);
 }
-// Still not implemented, and the gap is live rather than theoretical: TESV.exe's import table
-// carries this function, and a destination surface is allocated zeroed (d3d9.c, "the first pin
-// allocates them"), so anything the game copies this way comes out black while we return S_OK.
-// That makes it the first suspect for the black face of 2 December (WORK-PLAN item 14): a head's
-// tint is composited and has to reach the head's texture, while body textures come straight from
-// DDS through dds_load, which works -- the same shape as the interface-colour bug, which was also
-// one argument ignored in one d3dx stub.
+// Still not implemented, and the gap is real in principle: TESV.exe's import table carries this
+// function, and a destination surface is allocated zeroed (d3d9.c, "the first pin allocates
+// them"), so anything the game copies this way comes out black while we return S_OK.
+//
+// It was the first suspect for the player's black face (WORK-PLAN item 14) and it is not the cause:
+// the log below recorded zero calls in sessions that had the black face on screen. The face was a
+// draw dropped while its pipeline compiled (d3d9_metal.m, "A draw into an auxiliary texture").
+// What is left is a stub nothing has been seen to call, which is why it stays a TODO.
 //
 // What is logged is what decides the implementation, so that one run settles it instead of two
 // guesses. Both surfaces' size, format, usage and pool say whether this is a GPU target that

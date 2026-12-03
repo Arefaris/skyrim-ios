@@ -327,16 +327,31 @@ static void Cube_LockRect(CPU *c) {
 }
 static void Cube_UnlockRect(CPU *c) { uint32_t s = tex_surf(COM_THIS(c), ARG(c, 1), ARG(c, 2)); if (s) { surf_unpin(s); d3d_backend_dirty(s); } RET(c, 0, 3); }
 static void Tex_GetAutoGen(CPU *c) { RET(c, 2 /* D3DTEXF_LINEAR */, 1); }
+// IDirect3DBaseTexture9::GenerateMipSubLevels used to be the generic "return success" stub. It is
+// logged, once per distinct texture shape, because whether the game calls it for a texture that
+// was rendered into is exactly what decides whether that texture's smaller mips are ever filled.
+static void Tex_GenerateMipSubLevels(CPU *c) {
+    uint32_t t = COM_THIS(c);
+    static uint32_t seen[16]; static unsigned n;
+    uint32_t key = G32(OBJ_F(t, T_W)) * 31u + G32(OBJ_F(t, T_H)) * 131u + G32(OBJ_F(t, T_FMT)) * 7919u + G32(OBJ_F(t, T_USAGE)) * 65537u;
+    unsigned i; for (i = 0; i < n; i++) if (seen[i] == key) break;
+    if (i == n && n < 16) {
+        seen[n++] = key;
+        fprintf(stderr, "[d3d9] GenerateMipSubLevels %ux%u levels=%u fmt=%#x usage=%#x pool=%u -- not implemented\n", G32(OBJ_F(t, T_W)), G32(OBJ_F(t, T_H)),
+                G32(OBJ_F(t, T_LEVELS)), G32(OBJ_F(t, T_FMT)), G32(OBJ_F(t, T_USAGE)), G32(OBJ_F(t, T_POOL)));
+    }
+    RET(c, 0, 1);
+}
 static const Ov tex_ov[] = {
     {"QueryInterface", Unk_QueryInterface}, {"AddRef", Unk_AddRef}, {"Release", Unk_Release}, {"GetDevice", Res_GetDevice},
     {"GetPriority", Res_GetPriority}, {"GetType", Res_GetType}, {"SetLOD", Tex_SetLOD}, {"GetLOD", Tex_GetLOD},
-    {"GetLevelCount", Tex_GetLevelCount}, {"GetAutoGenFilterType", Tex_GetAutoGen}, {"GetLevelDesc", Tex_GetLevelDesc},
+    {"GetLevelCount", Tex_GetLevelCount}, {"GetAutoGenFilterType", Tex_GetAutoGen}, {"GenerateMipSubLevels", Tex_GenerateMipSubLevels}, {"GetLevelDesc", Tex_GetLevelDesc},
     {"GetSurfaceLevel", Tex_GetSurfaceLevel}, {"LockRect", Tex_LockRect}, {"UnlockRect", Tex_UnlockRect},
 };
 static const Ov cube_ov[] = {
     {"QueryInterface", Unk_QueryInterface}, {"AddRef", Unk_AddRef}, {"Release", Unk_Release}, {"GetDevice", Res_GetDevice},
     {"GetPriority", Res_GetPriority}, {"GetType", Res_GetType}, {"SetLOD", Tex_SetLOD}, {"GetLOD", Tex_GetLOD},
-    {"GetLevelCount", Tex_GetLevelCount}, {"GetAutoGenFilterType", Tex_GetAutoGen}, {"GetLevelDesc", Tex_GetLevelDesc},
+    {"GetLevelCount", Tex_GetLevelCount}, {"GetAutoGenFilterType", Tex_GetAutoGen}, {"GenerateMipSubLevels", Tex_GenerateMipSubLevels}, {"GetLevelDesc", Tex_GetLevelDesc},
     {"GetCubeMapSurface", Cube_GetCubeMapSurface}, {"LockRect", Cube_LockRect}, {"UnlockRect", Cube_UnlockRect},
 };
 
@@ -502,6 +517,13 @@ static void Dev_GetRasterStatus(CPU *c) { memset(MEM + ARG(c, 2), 0, 8); RET(c, 
 static void Dev_CreateTexture(CPU *c) {
     uint32_t t = new_texture(COM_THIS(c), K_TEX, ARG(c, 1), ARG(c, 2), ARG(c, 3), ARG(c, 4), ARG(c, 5), ARG(c, 6));
     if (trace_d3d()) fprintf(stderr, "[d3d9] CreateTexture %ux%u lv%u fmt %#x usage %#x -> %#x\n", ARG(c, 1), ARG(c, 2), ARG(c, 3), ARG(c, 5), ARG(c, 4), t);
+    else if ((ARG(c, 4) & 3) && ARG(c, 5) != FOURCC('N', 'U', 'L', 'L')) {
+        // A texture the game can render into. Few are made and each one's levels and usage decide
+        // how it is sampled later, so the first 64 are always listed (FNV_RT_DIAG reports passes).
+        static unsigned nrt; unsigned k = __atomic_fetch_add(&nrt, 1, __ATOMIC_RELAXED);
+        if (k < 64) fprintf(stderr, "[d3d9] CreateTexture (render target #%u) %ux%u lv%u fmt %#x usage %#x pool %u -> %#x\n", k + 1,
+                            ARG(c, 1), ARG(c, 2), ARG(c, 3), ARG(c, 5), ARG(c, 4), ARG(c, 6), t);
+    }
     P32(ARG(c, 7), t); RET(c, 0, 9);
 }
 static void Dev_CreateVolumeTexture(CPU *c) {

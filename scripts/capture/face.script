@@ -1,0 +1,52 @@
+# face -- load a save and look at the player's head in the race menu. See mkface.py.
+# Nothing here changes the character: the race menu is opened and then left on screen.
+# The script quits without pressing Done, so no name is written and nothing is saved.
+#
+# Load the save. Without these two presses the game sits in its menu.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+#
+# The world, before anything is opened. If this is not the world the load was late.
+2580 dump
+#
+# The race menu: the head fills the screen. Three looks, a few seconds apart, so a
+#
+# composite that lands late is told from one that never lands.
+#   console: showracemenu
+2600 key 41 down   # open console
+2602 key 41 up
+2634 key 31 down   # s
+2636 key 31 up
+2638 key 35 down   # h
+2640 key 35 up
+2642 key 24 down   # o
+2644 key 24 up
+2646 key 17 down   # w
+2648 key 17 up
+2650 key 19 down   # r
+2652 key 19 up
+2654 key 30 down   # a
+2656 key 30 up
+2658 key 46 down   # c
+2660 key 46 up
+2662 key 18 down   # e
+2664 key 18 up
+2666 key 50 down   # m
+2668 key 50 up
+2670 key 18 down   # e
+2672 key 18 up
+2674 key 49 down   # n
+2676 key 49 up
+2678 key 22 down   # u
+2680 key 22 up
+2682 key 28 down   # run
+2684 key 28 up
+2706 key 41 down   # close console
+2708 key 41 up
+3010 dump
+3210 dump
+3610 dump
+3710 quit

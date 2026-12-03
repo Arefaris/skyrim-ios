@@ -4,7 +4,10 @@
 //
 //   1. a draw whose pipeline is not ready does not stall the frame, and does not draw;
 //   2. the same draw renders once the pipeline lands -- nothing is lost, only late;
-//   3. past the deadline the frame waits for the pipeline rather than skipping it forever.
+//   3. past the deadline the frame waits for the pipeline rather than skipping it forever;
+//   4. a draw into a texture the game fills once -- the player's face -- is the exception to 1:
+//      it is never skipped, because nothing would ever draw it again, while a draw into the scene's
+//      own target still is, because that is where the first run's pipelines come from.
 //
 // The shaders are written here as D3D9 bytecode rather than taken from the game: the repository
 // holds no game data, and a four-instruction shader is enough to tell one pipeline from another.
@@ -121,21 +124,24 @@ typedef struct { float x, y, z, w; } Vertex;
 // One triangle that covers the whole clip-space box, so every pixel of the target is written.
 static const Vertex triangle[3] = {{-3, -1, 0, 1}, {3, -1, 0, 1}, {0, 3, 0, 1}};
 
-static NSData *read_pixels(void) {
+static unsigned read_w = TEST_W, read_h = TEST_H;      // the size of the target read_pixels last read
+static NSData *read_pixels_wh(unsigned w, unsigned h) {
     end_pass(); ensure_cmd();
     NSUInteger level, slice;
     id<MTLTexture> target = surf_target(g_d3d.rt[0], &level, &slice); assert(target);
-    NSUInteger pitch = TEST_W * 4;
-    id<MTLBuffer> buffer = [dev newBufferWithLength:pitch * TEST_H options:MTLResourceStorageModeShared];
+    NSUInteger pitch = w * 4;
+    id<MTLBuffer> buffer = [dev newBufferWithLength:pitch * h options:MTLResourceStorageModeShared];
     id<MTLBlitCommandEncoder> blitter = [cmd blitCommandEncoder];
     [blitter copyFromTexture:target sourceSlice:slice sourceLevel:level sourceOrigin:MTLOriginMake(0, 0, 0)
-                  sourceSize:MTLSizeMake(TEST_W, TEST_H, 1) toBuffer:buffer destinationOffset:0
-       destinationBytesPerRow:pitch destinationBytesPerImage:pitch * TEST_H];
+                  sourceSize:MTLSizeMake(w, h, 1) toBuffer:buffer destinationOffset:0
+       destinationBytesPerRow:pitch destinationBytesPerImage:pitch * h];
     [blitter endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
     if (cmd.error) fprintf(stderr, "Metal: %s\n", cmd.error.localizedDescription.UTF8String);
     cmd = nil;
-    return [NSData dataWithBytes:buffer.contents length:pitch * TEST_H];
+    read_w = w; read_h = h;
+    return [NSData dataWithBytes:buffer.contents length:pitch * h];
 }
+static NSData *read_pixels(void) { return read_pixels_wh(TEST_W, TEST_H); }
 // Draw the triangle with the given pixel shader and read the middle pixel back.
 static void draw_once(uint32_t vs, uint32_t ps) {
     uint32_t data = gmalloc(sizeof triangle); memcpy(MEM + data, triangle, sizeof triangle);
@@ -146,7 +152,7 @@ static void draw_once(uint32_t vs, uint32_t ps) {
     gfree(data);
 }
 static void clear_black(void) { HR(device, 43, 0, 0, 1, 0xff000000, float_bits(1), 0); }
-static void centre(NSData *d, uint8_t out[4]) { memcpy(out, (const uint8_t *)d.bytes + 4 * ((TEST_H / 2) * TEST_W + TEST_W / 2), 4); }
+static void centre(NSData *d, uint8_t out[4]) { memcpy(out, (const uint8_t *)d.bytes + 4 * ((read_h / 2) * read_w + read_w / 2), 4); }
 static int is_black(NSData *d) { uint8_t p[4]; centre(d, p); return !p[0] && !p[1] && !p[2]; }
 static int near_bgr(NSData *d, int b, int g, int r) {
     uint8_t p[4]; centre(d, p);
@@ -164,6 +170,21 @@ static int pipeline_ready_for(uint32_t ps) {
     for (uint32_t i = 0; i < PIPE_TAB; i++)
         if (__atomic_load_n(&pipe_tab[i].state, __ATOMIC_ACQUIRE) == PIPE_PENDING) return 0;
     return 1;
+}
+
+// ps_3_0: mov oC0, c<n> -- one more pixel shader, for a pipeline nothing above has built.
+static uint32_t pixel_shader_for_const(unsigned n) {
+    const uint32_t code[4] = {0xFFFF0300u, INS(O_MOV, 2), DST(T_COLOROUT, 0, 0xF), SRC(T_CONST, n)};
+    return upload_shader(code, 4, 1);
+}
+// A render-target texture of the given size, and its one surface, which is what SetRenderTarget takes.
+static uint32_t make_target_texture(unsigned w, unsigned h) {
+    uint32_t out = gmalloc(4);
+    HR(device, 23, w, h, 1, 1, 21, 0, out, 0);       // CreateTexture: one level, D3DUSAGE_RENDERTARGET, A8R8G8B8, default pool
+    uint32_t tex = G32(out); assert(tex);
+    HR(tex, 18, 0, out);                              // GetSurfaceLevel(0)
+    uint32_t surf = G32(out); assert(surf); gfree(out);
+    return surf;
 }
 
 int main(void) {
@@ -292,6 +313,79 @@ int main(void) {
         check("but one expensive job anywhere in the run keeps it asynchronous",
               pipe_async == async_before + 1 && pipe_draws_skipped == skipped_before + 1 && is_black(read_pixels()));
         pipe_jobs_done = keep_done; pipe_jobs_ns = keep_ns; pipe_cheap_streak = keep_streak;
+
+        // ---- 8: a draw into a texture the game fills once is not dropped ---------------------
+        //
+        // Skipping a draw is safe because the same draw comes round again next frame. The
+        // player's face is composited once, into a 256x256 texture, with a single draw whose
+        // pipeline was still being built: it was skipped, nothing drew it again, and the head
+        // sampled the texture as it was allocated -- black -- for the rest of the session.
+        // A texture much smaller than the screen is therefore built for, not skipped for.
+        // The scene's own target (a texture here too) is not exempt: it is where a first run's
+        // pipelines come from and it is redrawn every frame.
+        uint32_t backbuffer = 0;
+        { uint32_t out = gmalloc(4); HR(device, 18, 0, 0, 0, out); backbuffer = G32(out); gfree(out); assert(backbuffer); }
+        uint32_t aux = make_target_texture(TEST_W / 4, TEST_H / 4);        // face-like: well under half the screen
+        uint32_t scene = make_target_texture(TEST_W, TEST_H);              // scene-like: the size of the back buffer
+        uint32_t psA = pixel_shader_for_const(5), psB = pixel_shader_for_const(6), psC = pixel_shader_for_const(7);
+        set_ps_const(5, 1, 0, 1); set_ps_const(6, 1, 1, 1); set_ps_const(7, 0, 1, 0);
+        for (int i = 0; i < 1200 && __atomic_load_n(&compile_bg_count, __ATOMIC_RELAXED) < 11; i++) usleep(5000);   // their prewarms
+        uint64_t keep_streak8 = pipe_cheap_streak; pipe_cheap_streak = 0;   // building in the draw is not "free" here
+        pipe_pump_max = 0;                                                  // and no job can run behind the draw's back
+
+        // 8a: no pipeline, none being built. Into the face-sized texture it is built in the draw.
+        FORGET_VARIANT(psA);
+        HR(device, 37, 0, aux);
+        skipped_before = pipe_draws_skipped; async_before = pipe_async; fg_before = __atomic_load_n(&compile_fg_count, __ATOMIC_RELAXED);
+        clear_black(); draw_once(vs, psA);
+        NSData *face = read_pixels_wh(TEST_W / 4, TEST_H / 4);
+        check("a draw into a texture much smaller than the screen renders in the frame that wanted it", near_bgr(face, 255, 0, 255));
+        check("it was built in the draw, not asked for and not skipped",
+              pipe_async == async_before && pipe_draws_skipped == skipped_before &&
+              __atomic_load_n(&compile_fg_count, __ATOMIC_RELAXED) > fg_before);
+
+        // 8b: the same shapes aimed at the scene-sized texture are skipped, exactly as before.
+        pipe_cheap_streak = 0;                  // a job that finished fast would otherwise make building here "free"
+        FORGET_VARIANT(psB);
+        HR(device, 37, 0, scene);
+        skipped_before = pipe_draws_skipped; async_before = pipe_async;
+        clear_black(); draw_once(vs, psB);
+        check("a draw into a texture the size of the screen is still skipped while its pipeline is built",
+              pipe_draws_skipped == skipped_before + 1 && pipe_async == async_before + 1 && is_black(read_pixels()));
+
+        // 8c: that pipeline is now being built, with nobody running the job. The face-sized texture
+        // wants the very same pipeline, so its draw finds it pending -- and waits for it, past the
+        // frame's budget, instead of dropping a draw that nothing will repeat. The job is let go
+        // while the draw is waiting, which is what a compile thread finishing looks like.
+        HR(device, 37, 0, aux);
+        uint64_t waits_8 = pipe_waits; skipped_before = pipe_draws_skipped;
+        pipe_wait_spent = pipe_wait_budget_ns;                              // the frame has already spent its budget
+        uint64_t keep_texture_wait = pipe_texture_wait_ns; pipe_texture_wait_ns = 800000000;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                       ^{ pipe_pump_max = 1; pipe_post(^{}, 1); });
+        clear_black();
+        uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        draw_once(vs, psB);
+        uint64_t waited8 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0;
+        NSData *face2 = read_pixels_wh(TEST_W / 4, TEST_H / 4);
+        check("a draw into the small texture waits for a pipeline that is being built", pipe_waits == waits_8 + 1 && waited8 >= 60000000);
+        check("however little of the frame's budget is left, and not for ever", waited8 < 700000000);
+        check("and then renders rather than being dropped", pipe_draws_skipped == skipped_before && near_bgr(face2, 255, 255, 255));
+        pipe_texture_wait_ns = keep_texture_wait; pipe_wait_spent = 0;
+
+        // 8d: the switch that restores the old behaviour, which is how the black face is reproduced.
+        pipe_pump_max = 0;
+        pipe_cheap_streak = 0;                  // 8c's job was quick on a warm machine, which counts as cheap
+        FORGET_VARIANT(psC);
+        pipe_skip_texture = 1;
+        skipped_before = pipe_draws_skipped;
+        clear_black(); draw_once(vs, psC);
+        check("FNV_PIPELINE_SKIP_TEXTURE brings back the dropped draw and the black texture",
+              pipe_draws_skipped == skipped_before + 1 && is_black(read_pixels_wh(TEST_W / 4, TEST_H / 4)));
+        pipe_skip_texture = 0;
+
+        HR(device, 37, 0, backbuffer);
+        pipe_pump_max = 1; pipe_cheap_streak = keep_streak8;
     }
     return failures ? 1 : 0;
 }

@@ -1,0 +1,34 @@
+# face3p -- load a save, third person, orbit the camera round the player. See mkface.py.
+# The race menu shows the head at full size; this is the head at the size the game draws it
+# while playing. A face that is right large and wrong small (or the reverse) is a different
+# bug from one that is wrong at every size, so both are looked at.
+#
+# Load the save.
+0 waitsteady 60
+1020 pad 4096 down
+1026 pad 4096 up
+1400 pad 4096 down
+1406 pad 4096 up
+2580 dump
+#
+# Pressing the right stick (0x80) toggles the point of view; the camera then sits behind the
+#
+# player. The F key did nothing here: Skyrim ignores gameplay keys while bGamepadEnable is set.
+2600 pad 128 down
+2606 pad 128 up
+2780 dump
+#
+# The right stick sweeps the camera round; a dump every 45 frames shows the front of the head.
+2780 look 70 0
+2825 dump
+2870 dump
+2915 dump
+2960 dump
+3005 dump
+3050 dump
+3095 dump
+3140 dump
+3185 dump
+3230 dump
+3231 look 0 0
+3290 quit

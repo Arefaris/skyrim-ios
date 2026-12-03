@@ -126,7 +126,9 @@ static void host_drop(uint32_t o) {
     P32(host_field(o), 0);
 }
 
-static uint64_t ff_skipped, draws_done;
+static uint64_t ff_skipped, draws_done, draws_encoded;   // draws_done is reset for the fps line; draws_encoded never is
+static int rt_colorfill;                                   // set around ColorFill so FNV_RT_DIAG can say so
+static uint64_t present_count;                             // presented frames (defined with the pipeline deadline below)
 static int trace_metal;
 static pthread_mutex_t blk;
 static pthread_once_t blk_once = PTHREAD_ONCE_INIT;
@@ -913,7 +915,7 @@ static id<MTLFunction> shader_compile(HShader *h, const uint32_t *tok, uint32_t 
 // The draw diagnostics are read once. They sit in setup_draw, which runs for every draw of
 // every frame, and getenv walks the environment each call -- cheap on its own, ruinous there.
 static int diag_draw, diag_palette, diag_decl, diag_find;
-static int diag_rt;
+static int diag_rt;                      // FNV_RT_DIAG: 1 = one line per distinct target shape, 2 = every pass
 static float find_x, find_y;
 static void diag_init_once(void) {
     static int done;
@@ -923,7 +925,7 @@ static void diag_init_once(void) {
     diag_palette = getenv("FNV_DUMP_PALETTE") != NULL;
     const char *d = getenv("FNV_DECL_DIAG");
     diag_decl = d ? atoi(d) : 0;
-    diag_rt = getenv("FNV_RT_DIAG") != NULL;
+    { const char *r = getenv("FNV_RT_DIAG"); diag_rt = r ? (atoi(r) > 1 ? 2 : 1) : 0; }
     const char *f = getenv("FNV_FIND_DRAW");
     diag_find = f && sscanf(f, "%f,%f", &find_x, &find_y) == 2;
 }
@@ -1068,17 +1070,55 @@ static MTLStencilOperation stencilop(uint32_t o) {
 // shadow maps and water reflections cannot drown the one that matters. The two outcomes that
 // settle the question: a pass that clears to black and draws nothing is the bug itself, and a pass
 // full of draws moves the hunt to whatever samples the result afterwards.
+//
+// FNV_RT_DIAG=2 prints a pass whenever it differs from the last pass into the SAME TEXTURE (the
+// guest object, not just its shape) in what it did -- cleared, how many draws, how many encoded --
+// and says how many identical passes came before it. Level 1 reports the first pass of each shape
+// only, so a later pass that shares a shape with an earlier one is invisible in it (a face
+// composite and a shadow cascade can both be 1024x1024), and a texture redrawn every frame would
+// flood a log that prints every pass.
+//
+// Three numbers per pass rather than one, because a draw can be counted without being drawn:
+//   issued   draws that reached this pass (the game called DrawPrimitive and it got as far as a
+//            render pass; draws refused before that, such as unsupported fixed-function ones, are
+//            counted by ff-skipped instead)
+//   encoded  of those, the ones that reached the encoder
+//   skipped  of the rest, the ones dropped because their pipeline was still compiling in the
+//            background
+// The first version of this printed the difference of the draw counter across the pass, which is
+// wrong twice: the counter moves before anything is checked, so it counted draws that were refused,
+// and a pass opened by a draw begins after that draw was counted, so the draw that opened it was
+// missing from the difference unless the pass happened to end on the next pass's first draw ("0
+// draws" for a pass with one, in the device log that sent the hunt here). A pass drawn once into a
+// texture is never drawn again, so a draw skipped there is lost for good.
+typedef struct { uint32_t cont, level, clear, issued, enc, skip, repeats; } RtLast;
+static RtLast rt_last[128]; static int rt_nlast;
 static uint32_t rt_sig[32]; static int rt_sigs;
-static D3DState *rt_state; static uint64_t rt_draws0;
-static uint32_t rt_w, rt_h, rt_fmt, rt_lv, rt_clear, rt_color; static int rt_live;
+static uint64_t rt_enc0, rt_skip0; static uint32_t rt_pass_issued;
+static uint32_t rt_w, rt_h, rt_fmt, rt_lv, rt_lvs, rt_usage, rt_clear, rt_color, rt_ds, rt_cont; static int rt_live, rt_fill;
+static uint64_t rt_frame;
 
 static void rt_diag_end(void) {
     if (!rt_live) return;
     rt_live = 0;
-    unsigned long long n = rt_state ? rt_state->draws - rt_draws0 : 0;
-    fprintf(stderr, "[rt] into a texture: %ux%u fmt=%u level=%u, cleared=%u colour=%#08x, %llu draw(s)%s\n",
-            rt_w, rt_h, rt_fmt, rt_lv, rt_clear, rt_color, n,
-            n ? "" : "  <- nothing was drawn into it");
+    uint32_t issued = rt_pass_issued, enc = (uint32_t)(draws_encoded - rt_enc0), skip = (uint32_t)(pipe_draws_skipped - rt_skip0);
+    uint32_t repeats = 0;
+    if (diag_rt > 1) {
+        RtLast *l = NULL;
+        for (int i = 0; i < rt_nlast; i++) if (rt_last[i].cont == rt_cont && rt_last[i].level == rt_lv) { l = &rt_last[i]; break; }
+        if (!l && rt_nlast < 128) { l = &rt_last[rt_nlast++]; memset(l, 0, sizeof *l); l->cont = rt_cont; l->level = rt_lv; l->clear = 2; }
+        if (l) {
+            if (l->clear == rt_clear + rt_fill * 2u && l->issued == issued && l->enc == enc && l->skip == skip) { l->repeats++; return; }
+            repeats = l->repeats; l->repeats = 0;
+            l->clear = rt_clear + rt_fill * 2u; l->issued = issued; l->enc = enc; l->skip = skip;
+        }
+    }
+    const char *verdict = enc ? "" : issued ? "  <- draws reached the pass and none was encoded" : "  <- nothing was drawn into it";
+    fprintf(stderr, "[rt] frame %llu texture %#x: %ux%u fmt=%u level=%u/%u usage=%#x ds=%s, %s colour=%#08x, issued %u encoded %u skipped-for-pipeline %u%s",
+            (unsigned long long)rt_frame, rt_cont, rt_w, rt_h, rt_fmt, rt_lv, rt_lvs, rt_usage, rt_ds ? "yes" : "no",
+            rt_fill ? "ColorFill" : rt_clear ? "cleared" : "not cleared", rt_color, issued, enc, skip, verdict);
+    if (repeats) fprintf(stderr, "  (%u identical passes before this one)", repeats);
+    fprintf(stderr, "\n");
 }
 
 static void end_pass(void) { if (enc) { [enc endEncoding]; enc = nil; } rt_diag_end(); }
@@ -1116,15 +1156,20 @@ static void begin_pass(D3DState *s, uint32_t clear_flags, uint32_t color, float 
     memcpy(enc_rt, s->rt, sizeof enc_rt); enc_ds = s->ds;
     if (diag_rt && s->rt[0] && OBJ_KIND(s->rt[0]) == K_SURF && G32(OBJ_F(s->rt[0], S_CONT))) {
         uint32_t w = G32(OBJ_F(s->rt[0], S_W)), h = G32(OBJ_F(s->rt[0], S_H)), fmt = G32(OBJ_F(s->rt[0], S_FMT));
-        uint32_t lv = G32(OBJ_F(s->rt[0], S_LEVEL)) & 0xFFFF;
+        uint32_t lv = G32(OBJ_F(s->rt[0], S_LEVEL)) & 0xFFFF, cont = G32(OBJ_F(s->rt[0], S_CONT));
         uint32_t sig = w * 31u + h * 131u + fmt * 7919u + lv;
-        int seen = 0;
-        for (int i = 0; i < rt_sigs; i++) if (rt_sig[i] == sig) { seen = 1; break; }
-        if (!seen && rt_sigs < 32) {
-            rt_sig[rt_sigs++] = sig;
-            rt_w = w; rt_h = h; rt_fmt = fmt; rt_lv = lv;
-            rt_clear = (clear_flags & 1) ? 1 : 0; rt_color = color;
-            rt_state = s; rt_draws0 = s->draws; rt_live = 1;
+        int take = 0;
+        if (diag_rt > 1) take = 1;
+        else {
+            int seen = 0;
+            for (int i = 0; i < rt_sigs; i++) if (rt_sig[i] == sig) { seen = 1; break; }
+            if (!seen && rt_sigs < 32) { rt_sig[rt_sigs++] = sig; take = 1; }
+        }
+        if (take) {
+            rt_w = w; rt_h = h; rt_fmt = fmt; rt_lv = lv; rt_cont = cont;
+            rt_lvs = G32(OBJ_F(cont, T_LEVELS)); rt_usage = G32(OBJ_F(cont, T_USAGE)); rt_ds = s->ds != 0;
+            rt_clear = (clear_flags & 1) ? 1 : 0; rt_color = color; rt_fill = rt_colorfill; rt_frame = present_count;
+            rt_enc0 = draws_encoded; rt_skip0 = pipe_draws_skipped; rt_pass_issued = 0; rt_live = 1;
         }
     }
 }
@@ -1213,6 +1258,44 @@ static uint32_t pipe_count;
 // two can be compared in one binary.
 static int pipe_sync_mode;
 static int pipe_jobs_pending;        // pipelines a draw is waiting for, right now
+
+// A draw into an auxiliary texture is not skipped, whatever the rest of this section says about
+// skipping.
+//
+// Skipping a draw whose pipeline is still compiling is safe for one reason: the same draw comes
+// round again next frame, so the object is late, not lost. That holds for everything drawn into
+// the scene. It does not hold for a texture the game fills once and then samples for the rest of
+// the session, and the player's own face is exactly that -- Skyrim composites the head's skin tint
+// into a 256x256 target when the character is loaded (WORK-PLAN item 14), with a single draw, and
+// that draw's pipeline was the one still being built. The draw was dropped, the texture was left as
+// it was allocated, and the head sampled black for good. Nothing draws it again, so nothing ever
+// puts it right.
+//
+// So a draw into such a texture builds its pipeline here, on the frame's thread, when it has none,
+// and waits for one that is already being built. That costs a hitch the first time a given pipeline
+// is drawn into one, which is the price of not losing the draw.
+//
+// "Such a texture" is every texture target except the scene's. The scene render target is itself a
+// texture here -- the world is drawn into one the size of the back buffer and then put on screen --
+// and it is where nearly every pipeline of a save load is first asked for: the iPad's skipped-draw
+// count went from 11 to 143 in the frames around its world load. Making those wait would put back
+// exactly the stall the asynchronous path removed, on a cold install, and
+// it would gain nothing, because the scene is redrawn every frame. What is left is the targets that
+// are smaller than the screen: shadow maps, reflections, the tonemap chain, a face. They are drawn
+// from a handful of pipelines between them, so building those here is cheap, and a size is the one
+// property of a target that is known before its first draw, when the choice has to be made.
+//
+// FNV_PIPELINE_SKIP_TEXTURE=1 puts the old behaviour back, so the black face can be reproduced.
+static int pipe_skip_texture;
+static uint64_t pipe_texture_wait_ns = 1000000000;       // the longest a draw into a texture waits for a pipeline
+static uint32_t pipe_texture_builds;                     // draws into a texture that built or awaited a pipeline
+// Whether the colour target is a texture other than the scene's: one the game may fill once and
+// sample from afterwards. The scene target is recognised by its area, at least half the back buffer's.
+static int target_is_aux_texture(D3DState *s) {
+    if (!s->rt[0] || OBJ_KIND(s->rt[0]) != K_SURF || !G32(OBJ_F(s->rt[0], S_CONT))) return 0;
+    uint64_t area = (uint64_t)G32(OBJ_F(s->rt[0], S_W)) * G32(OBJ_F(s->rt[0], S_H));
+    return area * 2 < (uint64_t)s->width * s->height;
+}
 
 // Whether building a pipeline here, on the frame's own thread, is still worth avoiding.
 //
@@ -1499,6 +1582,7 @@ static int setup_draw(D3DState *s) {
     }
     if (!s->decl && !screen) return 0;
     ensure_pass(s);
+    rt_pass_issued++;                      // FNV_RT_DIAG: this draw belongs to the pass now open
     PipeKey k; memset(&k, 0, sizeof k);
     k.vs = s->vs; k.ps = s->ps; k.decl = s->decl;
     k.fvf = screen?s->fvf:0;
@@ -1695,8 +1779,10 @@ static int setup_draw(D3DState *s) {
     if (!pe) return 0;
     int st = __atomic_load_n(&pe->state, __ATOMIC_ACQUIRE);
     if (st == PIPE_FAILED) return 0;              // asked for once, and it could not be built
+    // An auxiliary texture may be filled once, so its draw cannot be skipped for later; see above.
+    int to_texture = !screen && !pipe_skip_texture && target_is_aux_texture(s);
     if (st == PIPE_PENDING) {
-        if (present_count - pe->requested_frame < pipe_deadline_frames) {
+        if (!to_texture && present_count - pe->requested_frame < pipe_deadline_frames) {
             // This is the whole change: the frame goes on without this draw.
             pe->skipped++; pipe_draws_skipped++;
             return 0;
@@ -1711,6 +1797,7 @@ static int setup_draw(D3DState *s) {
         // the queue could not get a thread. Giving up costs another stretch of a missing object
         // and nothing else.
         uint64_t budget = pipe_wait_spent < pipe_wait_budget_ns ? pipe_wait_budget_ns - pipe_wait_spent : 0;
+        if (to_texture) budget = pipe_texture_wait_ns;       // not charged to the frame: this draw is not coming back
         if (!budget) { pe->skipped++; pipe_draws_skipped++; return 0; }
         uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         pthread_mutex_lock(&pipe_lock);
@@ -1798,7 +1885,11 @@ static int setup_draw(D3DState *s) {
         // shaders are a dozen inline lines, and a skipped frame of an intro video is a black
         // screen rather than one missing object.
         int cheap = pipe_cheap_now();
-        int here = screen || pipe_sync_mode || (vf && pf) || cheap;
+        int here = screen || pipe_sync_mode || (vf && pf) || cheap || to_texture;
+        if (to_texture && !(vf && pf) && !pipe_sync_mode && !cheap && pipe_texture_builds++ < 16)
+            fprintf(stderr, "[metal] a draw into a %ux%u texture needed a pipeline that was not built: building it on the "
+                    "frame's thread rather than skipping a draw nothing will repeat\n",
+                    G32(OBJ_F(s->rt[0], S_W)), G32(OBJ_F(s->rt[0], S_H)));
         if (cheap && !screen && !pipe_sync_mode && !(vf && pf)) pipe_inline_draws++;
         if (here) {
             if (!vf) vf = shader_compile(vs, vq.tok, vq.ntok, vq.info, ne ? extra : NULL, ne, vkey, vq.code, 1);
@@ -2024,7 +2115,7 @@ static void d3d_backend_draw_impl(D3DState *s, uint32_t prim, uint32_t start, ui
         [enc drawIndexedPrimitives:pt indexCount:n indexType:i32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16 indexBuffer:ibuf ? ibuf : ring[ring_idx]
                  indexBufferOffset:ioff instanceCount:inst_count baseVertex:-(NSInteger)min_index baseInstance:0];
     }
-    draws_done++;
+    draws_done++; draws_encoded++;
 }
 
 static void d3d_backend_draw_up_impl(D3DState *s, uint32_t prim, uint32_t count, uint32_t vdata, uint32_t vstride, uint32_t idata, uint32_t ifmt, uint32_t min_index, uint32_t num_vertices) {
@@ -2050,7 +2141,7 @@ static void d3d_backend_draw_up_impl(D3DState *s, uint32_t prim, uint32_t count,
         uint32_t ioff = ring_put(ix, 2 * n); free(ix);
         [enc drawIndexedPrimitives:pt indexCount:n indexType:MTLIndexTypeUInt16 indexBuffer:ring[ring_idx] indexBufferOffset:ioff];
     } else [enc drawPrimitives:pt vertexStart:0 vertexCount:n];
-    draws_done++;
+    draws_done++; draws_encoded++;
 }
 
 static void d3d_backend_clear_impl(D3DState *s, uint32_t count, uint32_t rects, uint32_t flags, uint32_t color, float z, uint32_t stencil) {
@@ -2113,8 +2204,28 @@ static void blit(id<MTLTexture> src, id<MTLTexture> dst, NSUInteger dlevel, NSUI
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
 }
+// FNV_RT_DIAG: the copies between surfaces. StretchRect here ignores both rectangles and copies the
+// whole surface to the whole destination, so a call that names a sub-rectangle is a copy this
+// backend gets wrong, and it is worth seeing which shapes the game asks for.
+static void rt_copy_note(const char *what, uint32_t src, uint32_t srect, uint32_t dst, uint32_t drect, uint32_t filter) {
+    static uint32_t seen[32]; static int n;
+    if (!diag_rt || !src || !dst || OBJ_KIND(src) != K_SURF || OBJ_KIND(dst) != K_SURF) return;
+    uint32_t sw = G32(OBJ_F(src, S_W)), sh = G32(OBJ_F(src, S_H)), sf = G32(OBJ_F(src, S_FMT));
+    uint32_t dw = G32(OBJ_F(dst, S_W)), dh = G32(OBJ_F(dst, S_H)), df = G32(OBJ_F(dst, S_FMT));
+    uint32_t key = sw * 31u + sh * 131u + sf * 7919u + dw * 65537u + dh * 193u + df * 17u + (srect ? 1u : 0) + (drect ? 2u : 0) + filter * 5u;
+    for (int i = 0; i < n; i++) if (seen[i] == key) return;
+    if (n >= 32) return;
+    seen[n++] = key;
+    char sr[48] = "whole", dr[48] = "whole";
+    if (srect) snprintf(sr, sizeof sr, "(%u,%u)-(%u,%u)", G32(srect), G32(srect + 4), G32(srect + 8), G32(srect + 12));
+    if (drect) snprintf(dr, sizeof dr, "(%u,%u)-(%u,%u)", G32(drect), G32(drect + 4), G32(drect + 8), G32(drect + 12));
+    fprintf(stderr, "[rt] frame %llu %s: %ux%u fmt=%u usage=%#x %s -> %ux%u fmt=%u usage=%#x %s filter=%u%s\n", (unsigned long long)present_count, what,
+            sw, sh, sf, G32(OBJ_F(src, S_USAGE)), sr, dw, dh, df, G32(OBJ_F(dst, S_USAGE)), dr, filter,
+            (srect || drect) ? "  <- a rectangle that is ignored" : "");
+}
 static void d3d_backend_stretch_impl(D3DState *s, uint32_t src, uint32_t srect, uint32_t dst, uint32_t drect, uint32_t filter) {
-    (void)s; (void)srect; (void)drect;
+    (void)s;
+    rt_copy_note("StretchRect", src, srect, dst, drect, filter);
     NSUInteger sl, ss, dl, dsl;
     id<MTLTexture> a = surf_target(src, &sl, &ss), b = surf_target(dst, &dl, &dsl);
     if (!a || !b || a == b) return;
@@ -2130,12 +2241,15 @@ static void d3d_backend_colorfill_impl(D3DState *s, uint32_t surf, uint32_t rect
     (void)rect;
     uint32_t saved[4]; memcpy(saved, s->rt, sizeof saved); uint32_t sd = s->ds;
     memset(s->rt, 0, sizeof s->rt); s->rt[0] = surf; s->ds = 0;
+    rt_colorfill = 1;
     begin_pass(s, 1, color, 1, 0);
+    rt_colorfill = 0;
     end_pass();
     memcpy(s->rt, saved, sizeof saved); s->ds = sd;
 }
 static void d3d_backend_readback_impl(D3DState *s, uint32_t rt, uint32_t dst) {
     (void)s;
+    rt_copy_note("GetRenderTargetData", rt, 0, dst, 0, 0);
     if (!rt || !dst || OBJ_KIND(rt) != K_SURF || OBJ_KIND(dst) != K_SURF) return;
     NSUInteger sl = 0, ss = 0;
     id<MTLTexture> src = surf_target(rt, &sl, &ss);
@@ -2770,6 +2884,7 @@ void d3d_backend_init(D3DState *s) {
     { const char *w = getenv("FNV_PIPELINE_JOBS"); if (w && atoi(w) > 0) pipe_pump_max = atoi(w); }
     { const char *w = getenv("FNV_PREWARM_JOBS"); if (w && atoi(w) > 0) warm_pump_max = atoi(w); }
     pipe_sync_mode = getenv("FNV_PIPELINE_SYNC") != NULL;
+    pipe_skip_texture = getenv("FNV_PIPELINE_SKIP_TEXTURE") != NULL;
     trace_shaders = getenv("FNV_TRACE_SHADERS") != NULL;
     { const char *d = getenv("FNV_PIPELINE_DEADLINE_FRAMES");
       if (d) pipe_deadline_frames = (uint64_t)atoll(d); }
