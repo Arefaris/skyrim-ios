@@ -102,8 +102,9 @@ app, so the ~9 GB of data is copied once.
 ## Touch controls
 
 Every control can be moved, resized and hidden, with separate arrangements for gameplay and for
-menus; a four-finger hold opens the editor. An arrangement read off one device can be compiled in
-as the default for that model, which is how the iPad layout in `ios/FNVLayoutProfiles.m` got there.
+menus; the editor is in Settings, which shows over any menu. An arrangement read off one device
+can be compiled in as the default for that model, which is how the iPad layout in
+`ios/FNVLayoutProfiles.m` got there.
 See [`docs/TOUCH-CONTROLS.md`](docs/TOUCH-CONTROLS.md), [`docs/TOUCH-SETTINGS.md`](docs/TOUCH-SETTINGS.md),
 [`docs/TOUCH-DESIGN.md`](docs/TOUCH-DESIGN.md) and what is left in
 [`docs/TOUCH-ROADMAP.md`](docs/TOUCH-ROADMAP.md).

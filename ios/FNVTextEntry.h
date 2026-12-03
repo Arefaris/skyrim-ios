@@ -11,11 +11,21 @@
 // What the keyboard does with it is three rules, and each is there for a reason:
 //
 //   * It follows the reading's EDGES, not its level. Rising raises the keyboard, falling puts it
-//     away, and in between the player's own three-finger tap is left alone. Following the level
-//     would put the keyboard straight back after the player had dismissed it, and would make the
-//     manual tap useless in exactly the case it exists for: the automatic signal being wrong. If
-//     the reading is stuck at 1 the keyboard comes up once, can be put away, and stays away; if it
-//     is stuck at 0 the tap brings it up and only the tap, or a field closing, takes it down.
+//     away, and in between it does nothing. The reason is the player's own dismiss key: iPadOS
+//     lets them put the keyboard away with the key on it while the field is still open, and the
+//     reading stays at 1 for as long as the field does (the recorded run: the whole of the
+//     console's window). A rule that followed the level would put the keyboard back within three
+//     ticks, every time, and a keyboard that cannot be dismissed is worse than one that has to be
+//     asked for again by the next field. So a keyboard put away by hand stays away until then.
+//     It also means the rule never acts on the keyboard's state by itself: a keyboard that is up
+//     with no field open -- put there by something other than this rule, which nothing in this
+//     app does today, but iPadOS has its own ideas about focus -- is left alone, because nothing
+//     the game reported has changed. The rule is a function of what the game says, and does not
+//     enforce a view of where the keyboard ought to be.
+//     If the reading is stuck at 1 the keyboard comes up once, can be put away, and stays away;
+//     if it is stuck at 0 it never comes up on its own and nothing on the glass brings it up
+//     (there used to be a three-finger tap for that; it fired on any third touch, in a fight
+//     too, and is gone), which for a hardware keyboard does not matter.
 //   * A reading has to hold for FNV_TEXT_ENTRY_HOLD ticks before it counts. This is a guard, not
 //     something the recorded run needed: its counter never blipped. But the game writes the byte
 //     from its own thread while the overlay reads it from the display link, the journal bit next

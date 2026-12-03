@@ -13,9 +13,9 @@ menu (the overlay's own game-driven state, `-isMenuOpen`). It is never on screen
 it cannot be hit in a fight. Press Menu in play to open the Tween menu and it is there. It
 stays available when the on-screen controls are set to Never.
 
-Not a gesture: three fingers is the keyboard's, more fingers collide with a real fight
-(stick, camera, attack and block are four contacts already), and a gesture cannot be found
-by someone who has not read this.
+Not a gesture: more fingers collide with a real fight (stick, camera, attack and block are
+four contacts already), and a gesture cannot be found by someone who has not read this. The
+overlay has no gestures at all; the one it had, three fingers for the keyboard, is gone.
 
 ## What takes effect when
 
@@ -418,10 +418,10 @@ yet, so that is always 0 and **Automatic currently behaves like Always**; the sc
 so. When the GameController wiring lands Automatic starts working with no change here; flip
 `FNVSettingsControllerDetectionWired` so the wording follows.
 
-With the overlay hidden the three-finger keyboard gesture is gone too (it lives on the
-overlay), and the keyboard that comes up by itself for a text field probably is as well: a hidden
-view is not given focus, which is how UIKit treats a hidden text field and has not been tried
-here. See "System keyboard" in `TOUCH-CONTROLS.md`. A hardware keyboard is unaffected.
+With the overlay hidden, the keyboard that comes up by itself for a text field probably does not
+come up either: the overlay is what takes focus for it, and a hidden view is not given focus,
+which is how UIKit treats a hidden text field and has not been tried here. See "System keyboard"
+in `TOUCH-CONTROLS.md`. A hardware keyboard is unaffected.
 
 ## Layout overrides
 

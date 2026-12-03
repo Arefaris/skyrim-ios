@@ -74,6 +74,14 @@ if '@"stick":' not in block or '@"size": @1.2' not in block:
     sys.exit('tools/device_layout.py printed the stick wrongly:\n'+block)
 json.loads(json.dumps({'models':['iPadTest1,1'],'name':'test','layout':merged}))      # --json: nothing it cannot serialise
 
+# The overlay has no gestures (the owner took them out): nothing in it may count the touches in an event
+# or hang a recogniser on the view. The running test checks what three fingers do; this is the cheap
+# half, for the day someone adds a "just a small one".
+overlay=re.sub(r'//[^\n]*|/\*.*?\*/','',(root/'ios/FNVGameplayTouchView.m').read_text(encoding='utf-8'),flags=re.S)
+for word in ('allTouches','GestureRecognizer','tapCount','numberOfTouches'):
+    if word in overlay:
+        sys.exit(f'ios/FNVGameplayTouchView.m uses {word}: the overlay has no gestures')
+
 sdk=subprocess.check_output(['xcrun','--sdk','macosx','--show-sdk-path'],text=True).strip()
 with tempfile.TemporaryDirectory() as temp:
     binary=Path(temp)/'ios-layout-test'

@@ -283,13 +283,6 @@ static const CGFloat kLookDeadZone = 7.0;
 
 // ---- touches -----------------------------------------------------------------------------
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    // The manual way to the keyboard, kept for when the automatic one (-followTextField) is
-    // wrong or the field is not one the game counts: a three-finger tap raises it and another
-    // puts it away. It does not depend on that signal at all.
-    if (event.allTouches.count == 3) {
-        if (self.isFirstResponder) [self putKeyboardAway]; else [self becomeFirstResponder];
-        return;
-    }
     for (UITouch *touch in touches) {
         CGPoint p = [touch locationInView:self];
         NSInteger i = [self controlAt:p];
@@ -459,9 +452,10 @@ static const CGFloat kLookDeadZone = 7.0;
 // buffered": Skyrim does that every frame, in every state, and a keyboard that followed it
 // would be up all the time. What the count is, and the run that measured it, are in input.c.
 //
-// The rules for acting on it -- edges rather than levels, a short hold, and leaving the
-// player's own three-finger tap alone in between -- are FNVTextEntry.h's, where a test replays
-// the recorded readings.
+// The rules for acting on it -- edges rather than levels, a short hold, and so leaving alone a
+// keyboard the player has put away with its own key while the field is still open -- are
+// FNVTextEntry.h's, where a test replays the recorded readings. Nothing else on this view raises
+// or lowers the keyboard: there is no gesture for it.
 - (void)followTextField {
     int wanted = fnv_text_input_wanted();
     if (wanted != _textSeen) {

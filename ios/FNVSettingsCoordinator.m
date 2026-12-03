@@ -18,10 +18,11 @@
 // dismiss rather than a life.
 //
 // The alternatives, and why not:
-//   * A gesture. Three fingers is the keyboard's already, and anything with more fingers
-//     collides with a real fight: stick, camera, attack and block are four contacts before a
-//     finger is spare. A gesture is also invisible, and the player who most needs settings
-//     is the one who has not read the docs.
+//   * A gesture. Anything that needs more fingers collides with a real fight: stick, camera,
+//     attack and block are four contacts before a finger is spare. A gesture is also invisible,
+//     and the player who most needs settings is the one who has not read the docs. The overlay
+//     has no gestures at all now; the one it had, three fingers for the keyboard, fired the
+//     moment a third touch began and was taken out for the first of those reasons.
 //   * A button in the gameplay layout. Exactly the accident to avoid.
 //   * A long press on Menu. Hidden again, and it makes the one button that must always work
 //     instantly into one that waits.

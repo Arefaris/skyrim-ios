@@ -28,8 +28,7 @@ changed independently. Movement/look regions, stick response, swipe sensitivity,
 ADS multiplier, Fire-drag sensitivity and radial placement/order are adjustable.
 Apply saves; Cancel restores the settings present when the editor opened.
 Reset Selected and Reset Layout recover defaults. Hidden controls stay in the
-selection list. Holding four fingers for 1.2 seconds recovers the editor even
-if the Pip-Boy button has been hidden.
+selection list.
 
 Gyro starts disabled when no preference exists. Its radial toggle and preferences
 persist. The editor offers aiming-only or always-in-gameplay behavior, horizontal
@@ -87,26 +86,6 @@ state and buffered events while retaining input from other sources.
 
 ## Context controls
 
-### Standard controller fallback
-
-**Double-tap with three fingers** anywhere on the game view to switch to a
-standard XInput overlay. Repeat the gesture to return to the normal touch layout.
-This works in gameplay, menus, utility wheels and the editor, even when custom
-controls are hidden. In the editor it cancels uncommitted changes.
-
-The fallback exposes both floating analog sticks, D-pad, A/B/X/Y, LT/RT, LB/RB,
-L3/R3, Start and Back. These send raw controller inputs independently of menu
-detection and gameplay remapping. Hold a button to hold its controller input;
-release it to stop. The right stick is a held analog stick rather than swipe look.
-Gyro and gameplay aim toggles are suspended. A visible Standard XInput label shows
-the active mode. Menu changes and backgrounding retain that mode while releasing
-old touch inputs. A cold launch starts with the normal layout.
-
-Switching modes releases touch-owned buttons, both sticks and pending camera
-motion. Saved layouts, sensitivity settings and physical-controller input are
-preserved. The normal generic menu layout also exposes LT and RT for screens such
-as the Vigor Tester that use additional controller navigation.
-
 ### Automatic layouts
 
 Actual guest menu visibility selects the layout, including when a physical
@@ -150,20 +129,23 @@ The signal is the game's own count of open text fields (`fnv_text_input_wanted()
 the map and the journal leave the keyboard alone. It is not "a menu is open", and it is not "the
 game read the keyboard": Skyrim does that every frame, in play too.
 
-**A third finger landing on the glass** while two are down (there is no hold: it acts the moment
-the third touch begins) raises the keyboard by hand, and the same again puts it away. It does not
-depend on the signal, so it is there for a field the game does not count and for the signal being
-wrong. In play it is also what the stick, the camera and one button make, so a fight can trigger
-it; that is as it was before the automatic keyboard, and has not been changed. The automatic keyboard acts only when a field opens or closes, never in
-between: a keyboard put away by hand stays away until the next field, and one raised by hand is
-taken down only when a field closes or by another tap.
+There is no gesture for the keyboard. There used to be one, a third finger landing on the glass, and
+it is gone: the automatic route works (the owner confirmed it on the iPad for the character's name), and
+the gesture fired the moment a third touch began, with no hold, so in play -- stick, camera and a
+button are three contacts already -- a stray finger could raise the keyboard in the middle of a
+fight. A field the game does not count therefore has no way to bring the keyboard up from the glass;
+the three it does count are the three it is for, and a hardware keyboard needs no on-screen one.
+
+The automatic keyboard acts only when a field opens or closes, never in between, because iPadOS
+lets the player put the keyboard away with its own key while the field is still open: that is
+respected, and it stays away until the next field rather than coming straight back.
 
 Typed characters are fed to the game as the DirectInput keys a hardware keyboard would press, with
 Shift held for a capital, so what the field receives is what a PC would send it. Return accepts;
 the on-screen keyboard's delete key is Backspace.
 
-With the on-screen controls set to Never the overlay is hidden and cannot take the keyboard, by hand
-or automatically -- stated as how a hidden text field behaves in UIKit, not tested here. The
+With the on-screen controls set to Never the overlay is hidden and cannot take the keyboard --
+stated as how a hidden text field behaves in UIKit, not tested here. The
 overlay says so in `fnv.log` ("could not take the keyboard") when a field opens and it cannot.
 
 ## Validation boundary

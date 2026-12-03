@@ -859,8 +859,15 @@ static void TestStickInProfile(void) {
 @interface FakeTouch : UITouch @property (nonatomic) CGPoint at; @end
 @implementation FakeTouch - (CGPoint)locationInView:(UIView *)view { return self.at; } @end
 
+static int gBecameFirstResponder;
 @interface TestOverlay : FNVGameplayTouchView @property (nonatomic) UIEdgeInsets insets; @end
-@implementation TestOverlay - (UIEdgeInsets)safeAreaInsets { return self.insets; } @end
+@implementation TestOverlay
+- (UIEdgeInsets)safeAreaInsets { return self.insets; }
+// The keyboard is raised by taking focus; a view with no window refuses it, so what is counted is the asking.
+- (BOOL)becomeFirstResponder { gBecameFirstResponder++; return [super becomeFirstResponder]; }
+@end
+@interface FakeEvent : UIEvent @property (nonatomic, copy) NSSet<UITouch *> *all; @end
+@implementation FakeEvent - (NSSet<UITouch *> *)allTouches { return self.all; } @end
 
 static float gMoveX, gMoveY;
 static TestOverlay *OpenOverlay(CGRect bounds, UIEdgeInsets in, CGFloat radius) {
@@ -981,6 +988,43 @@ static void TestStickTouchHandling(void) {
     CHECK(Peek(v, @"_moveTouch") != mt, "in a menu the old zone still took the stick");
     Up(v, mt);
     [v setValue:@0 forKey:@"_gameMode"];
+    [st resetAll];
+}
+
+// The overlay has no gestures. The one it had counted the touches in the event and, on the third,
+// raised or lowered the keyboard and swallowed that touch -- so in a fight, with the stick, the
+// camera and a button, the button was dropped and the keyboard came up. Three fingers are now three
+// fingers: each does what it lands on, and nothing asks for the keyboard.
+static void TestNoGestures(void) {
+    FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
+    CGRect b = kScreens[0].b; UIEdgeInsets in = kScreens[0].in;
+    TestOverlay *v = OpenOverlay(b, in, 62);
+    FNVPlacement pp = FNVLayoutResolve(Find("primary"), FNVLayoutSetPlay, StickSpace(b, in, 1.0, 62));
+    gBecameFirstResponder = 0; g_padCalls = 0;
+
+    // Landing one at a time, as they do: the event each time has everything that is down so far.
+    FakeEvent *ev = [FakeEvent new];
+    FakeTouch *t1 = [FakeTouch new], *t2 = [FakeTouch new], *t3 = [FakeTouch new];
+    t1.at = CGPointMake(120, 420); t2.at = CGPointMake(800, 250); t3.at = pp.center;
+    ev.all = [NSSet setWithObject:t1]; [v touchesBegan:[NSSet setWithObject:t1] withEvent:ev];
+    ev.all = [NSSet setWithObjects:t1, t2, nil]; [v touchesBegan:[NSSet setWithObject:t2] withEvent:ev];
+    ev.all = [NSSet setWithObjects:t1, t2, t3, nil]; [v touchesBegan:[NSSet setWithObject:t3] withEvent:ev];
+    CHECK(gBecameFirstResponder == 0, "the keyboard was asked for by %d fingers on the glass", 3);
+    CHECK(Peek(v, @"_moveTouch") == t1 && Peek(v, @"_lookTouch") == t2, "stick and camera did not keep their fingers");
+    CHECK(g_padCalls == 1 && g_padMask == 0x1000 && g_padDown == 1, "the third finger, on Interact, was not Interact (%d calls, %#x)", g_padCalls, g_padMask);
+    [v touchesEnded:[NSSet setWithObject:t3] withEvent:ev];
+    CHECK(g_padDown == 0, "Interact stayed down");
+    [v touchesEnded:[NSSet setWithObjects:t1, t2, nil] withEvent:ev];
+    CHECK(Peek(v, @"_moveTouch") == nil && Peek(v, @"_lookTouch") == nil, "the stick or the camera stayed held");
+
+    // And all three in one event, the way a three-finger tap would land.
+    FakeTouch *u1 = [FakeTouch new], *u2 = [FakeTouch new], *u3 = [FakeTouch new];
+    u1.at = CGPointMake(200, 300); u2.at = CGPointMake(700, 300); u3.at = CGPointMake(900, 500);
+    NSSet *all = [NSSet setWithObjects:u1, u2, u3, nil];
+    ev.all = all; [v touchesBegan:all withEvent:ev];
+    CHECK(gBecameFirstResponder == 0, "a three-finger landing asked for the keyboard");
+    CHECK(Peek(v, @"_moveTouch") == u1 && Peek(v, @"_lookTouch") != nil, "a three-finger landing was swallowed");
+    [v touchesEnded:all withEvent:ev];
     [st resetAll];
 }
 
@@ -2401,6 +2445,7 @@ int main(void) {
         TestStickMigration();
         TestStickInProfile();
         TestStickTouchHandling();
+        TestNoGestures();
         TestEditorChrome();
         TestEditorChromeFollowsTheLayout();
         TestEditorMovesTheStick();
