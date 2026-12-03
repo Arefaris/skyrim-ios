@@ -161,11 +161,24 @@ typedef NS_ENUM(NSInteger, FNVRowKind) { FNVRowSlider, FNVRowSegments, FNVRowAct
 @end
 
 @implementation FNVSettingsViewController {
+    FNVSettingsMode _mode;
     UITableView *_table;
     NSArray<NSString *> *_titles;
     NSArray<NSArray<FNVRow *> *> *_sections;
     NSArray<NSString *> *_footers;
 }
+
+- (instancetype)init {
+    return [self initWithMode:FNVSettingsModeInGame];
+}
+
+- (instancetype)initWithMode:(FNVSettingsMode)mode {
+    self = [super initWithNibName:nil bundle:nil];
+    if (self) _mode = mode;
+    return self;
+}
+
+- (FNVSettingsMode)mode { return _mode; }
 
 static NSString *Pct(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100.0]; }
 
@@ -219,8 +232,10 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
 
 // The preset row, and through `detailRows` the rows under it. With no prefs file there is
 // nothing to read or write, and the screen says so rather than showing controls that do nothing.
+// In launcher mode the game has not started yet, so "Restart the game to apply" notes are omitted.
 - (NSArray<FNVRow *> *)presetRows:(NSArray<FNVRow *> **)detailRows {
     FNVGameGraphics *g = FNVSettings.shared.gameGraphics;
+    BOOL showPending = (_mode == FNVSettingsModeInGame);
     __weak typeof(self) weak = self;
     if (!g) {
         *detailRows = @[];
@@ -234,9 +249,9 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         preset = [self segmentsTitled:@"Quality preset" options:PresetTitles() values:PresetValues()
             get:^double{ return (double)[g matchAtLaunch:NO].preset; }
             set:^(double v){ [weak choosePreset:kPresetValues[(NSInteger)v]]; }
-            note:^NSString *{ return [g presetStatusText]; }];
+            note:^NSString *{ return [g presetStatusTextShowingPending:showPending]; }];
         preset.valueText = ^NSString *(double v){ return v < 0 ? @"Custom" : FNVQualityPresetName((FNVQualityPreset)v); };
-        preset.warn = ^BOOL{ return [g presetChangedSinceLaunch]; };
+        if (showPending) preset.warn = ^BOOL{ return [g presetChangedSinceLaunch]; };
     } else {
         preset = [self infoRow:[NSString stringWithFormat:@"%@ Quality presets and the grouped distance settings are not offered without them; the settings below that do not need them still work.", g.presetProblem]];
     }
@@ -247,16 +262,13 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         set:^(double v){ [weak setKnob:FNVKnobTextureSkip value:v]; }
         note:^NSString *{
             NSString *run = Running([g valueOfKnob:FNVKnobTextureSkip atLaunch:YES], @"iTexMipMapSkip %.0f");
-            // Why Half is the default and why a preset never touches this is in FNVGameGraphics.h
-            // and docs/TOUCH-SETTINGS.md, not here: a player choosing between Half and Full needs
-            // to know what it does, that presets leave it alone, and where a new install starts.
             return Pending(@"How large the game's textures are loaded. Each step down loads every texture one size smaller, half the width and height, and uses less memory. Quality presets leave this as you set it, and a new install starts at Half.",
-                           [g knobChangedSinceLaunch:FNVKnobTextureSkip], run);
+                           showPending && [g knobChangedSinceLaunch:FNVKnobTextureSkip], run);
         }];
     tex.valueText = ^NSString *(double v){
         return isnan(v) ? @"Not set" : (v == 0 ? @"Full size" : (v == 1 ? @"Half size" : (v == 2 ? @"Quarter size" : [NSString stringWithFormat:@"Skip %.0f", v])));
     };
-    tex.warn = ^BOOL{ return [g knobChangedSinceLaunch:FNVKnobTextureSkip]; };
+    if (showPending) tex.warn = ^BOOL{ return [g knobChangedSinceLaunch:FNVKnobTextureSkip]; };
 
     FNVRow *aniso = [self segmentsTitled:@"Anisotropic filtering" options:@[@"Off", @"2×", @"4×", @"8×", @"16×"]
         values:@[@1, @2, @4, @8, @16]
@@ -265,10 +277,10 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         note:^NSString *{
             double run = [g valueOfKnob:FNVKnobAnisotropy atLaunch:YES];
             return Pending(@"Keeps textures sharp when seen at a slant, such as the ground ahead of you. Higher costs more GPU time.",
-                           [g knobChangedSinceLaunch:FNVKnobAnisotropy], run <= 1 ? @"Off" : Running(run, @"%.0f×"));
+                           showPending && [g knobChangedSinceLaunch:FNVKnobAnisotropy], run <= 1 ? @"Off" : Running(run, @"%.0f×"));
         }];
     aniso.valueText = ^NSString *(double v){ return isnan(v) ? @"Not set" : (v <= 1 ? @"Off" : [NSString stringWithFormat:@"%.0f×", v]); };
-    aniso.warn = ^BOOL{ return [g knobChangedSinceLaunch:FNVKnobAnisotropy]; };
+    if (showPending) aniso.warn = ^BOOL{ return [g knobChangedSinceLaunch:FNVKnobAnisotropy]; };
 
     FNVRow *shRes = [self segmentsTitled:@"Shadow resolution" options:@[@"512", @"1024", @"2048", @"4096"]
         values:@[@512, @1024, @2048, @4096]
@@ -277,10 +289,10 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         note:^NSString *{
             double run = [g valueOfKnob:FNVKnobShadowResolution atLaunch:YES];
             return Pending(@"How sharp shadow edges are. Each step up quadruples the size of the shadow maps.",
-                           [g knobChangedSinceLaunch:FNVKnobShadowResolution], Running(run, @"%.0f"));
+                           showPending && [g knobChangedSinceLaunch:FNVKnobShadowResolution], Running(run, @"%.0f"));
         }];
     shRes.valueText = ^NSString *(double v){ return isnan(v) ? @"Not set" : [NSString stringWithFormat:@"%.0f", v]; };
-    shRes.warn = ^BOOL{ return [g knobChangedSinceLaunch:FNVKnobShadowResolution]; };
+    if (showPending) shRes.warn = ^BOOL{ return [g knobChangedSinceLaunch:FNVKnobShadowResolution]; };
 
     FNVRow *shDist = [self sliderTitled:@"Shadow distance" min:FNVGameGraphics.shadowDistanceMin max:FNVGameGraphics.shadowDistanceMax step:500
         get:^double{ return [g valueOfKnob:FNVKnobShadowDistance atLaunch:NO]; }
@@ -293,10 +305,10 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         note:^NSString *{
             double run = [g valueOfKnob:FNVKnobShadowDistance atLaunch:YES];
             return Pending(@"How far from you shadows are drawn. The presets use 2000 (Low), 2500 (Medium), 4000 (High) and 8000 (Very High).",
-                           [g knobChangedSinceLaunch:FNVKnobShadowDistance], Running(run, @"%.0f"));
+                           showPending && [g knobChangedSinceLaunch:FNVKnobShadowDistance], Running(run, @"%.0f"));
         }];
     shDist.commitOnRelease = YES;
-    shDist.warn = ^BOOL{ return [g knobChangedSinceLaunch:FNVKnobShadowDistance]; };
+    if (showPending) shDist.warn = ^BOOL{ return [g knobChangedSinceLaunch:FNVKnobShadowDistance]; };
 
     [detail addObjectsFromArray:@[tex, aniso, shRes, shDist]];
 
@@ -316,11 +328,11 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
                 note:^NSString *{
                     NSString *plain = [g presetOfGroup:grp atLaunch:NO] == FNVPresetCustom
                         ? [text stringByAppendingString:@" Your values match none of the presets; choosing one replaces them."] : text;
-                    return Pending(plain, [g groupChangedSinceLaunch:grp],
+                    return Pending(plain, showPending && [g groupChangedSinceLaunch:grp],
                                    FNVQualityPresetName([g presetOfGroup:grp atLaunch:YES]));
                 }];
             r.valueText = ^NSString *(double v){ return FNVQualityPresetName((FNVQualityPreset)v); };
-            r.warn = ^BOOL{ return [g groupChangedSinceLaunch:grp]; };
+            if (showPending) r.warn = ^BOOL{ return [g groupChangedSinceLaunch:grp]; };
             [detail addObject:r];
         }
     }
@@ -340,9 +352,9 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
 
     NSMutableString *msg = [NSMutableString stringWithFormat:
         @"Your settings are not exactly one preset. This sets %lu of them to %@'s values, replacing any you chose yourself. "
-        @"Texture detail stays as it is. Only graphics settings change; your controls, volumes and the rest of the file stay as they are. "
-        @"It takes effect the next time you launch the game.",
-        (unsigned long)changes, FNVQualityPresetName(preset)];
+        @"Texture detail stays as it is. Only graphics settings change; your controls, volumes and the rest of the file stay as they are.%@",
+        (unsigned long)changes, FNVQualityPresetName(preset),
+        _mode == FNVSettingsModeInGame ? @" It takes effect the next time you launch the game." : @""];
     [msg appendString:g.backupExists
         ? @"\n\nThe copy of your file from before it was first changed is kept as it is (SkyrimPrefs.ini.before-ios-graphics)."
         : @"\n\nA copy of your file as it is now is kept first, as SkyrimPrefs.ini.before-ios-graphics."];
@@ -379,44 +391,22 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
 
 - (void)buildRows {
     FNVSettings *s = FNVSettings.shared;
-
-    // ---- Graphics ----
-    FNVRow *scale = [self sliderTitled:@"Render scale"
-        min:FNVSettings.renderScaleMin max:FNVSettings.renderScaleMax step:5
-        get:^double{ return (double)s.renderScalePct; }
-        set:^(double v){ s.renderScalePct = (NSInteger)v; }
-        text:^NSString *(double v){ return [NSString stringWithFormat:@"%.0f%%", v]; }
-        note:^NSString *{
-            CGSize out = OutputSize();
-            CGSize in = [FNVSettings renderSizeForScale:s.renderScalePct output:out];
-            NSString *size = in.width ? [NSString stringWithFormat:@"%.0f × %.0f, scaled to %.0f × %.0f. ",
-                                         in.width, in.height, out.width, out.height] : @"";
-            // The guest chooses its resolution once, when it starts, so this is the one setting
-            // here that cannot apply live. Say so up front rather than letting the player drag
-            // the slider and wonder why nothing happened.
-            // Measured on the iPad on 30 November (docs/WORK-PLAN.md item 3): the GPU's median
-            // frame was 18.8 to 23.3 ms against 20.6 to 25.1 ms for the main thread, so the
-            // device is no longer waiting on drawing and a lower scale mostly costs sharpness.
-            // Still adjustable and visible, but not offered as the thing that will fix speed.
-            NSString *lever = @" Lowering it costs sharpness and now buys little speed: on the iPad the game's own processing takes about as long per frame as the drawing does.";
-            if (s.renderScaleNeedsRestart)
-                return [NSString stringWithFormat:@"Restart the game to apply. It is running at %ld%% now. After a restart: %@%@",
-                        (long)s.launchRenderScalePct, size, lever];
-            return [[size stringByAppendingString:@"The game picks its resolution when it starts, so a change takes effect the next time you launch it."]
-                    stringByAppendingString:lever];
-        }];
-    scale.warn = ^BOOL{ return s.renderScaleNeedsRestart; };
+    BOOL isLauncher = (_mode == FNVSettingsModeLauncher);
+    __weak typeof(self) weak = self;
 
     FNVRow *up = [self segmentsTitled:@"Upscaler"
         options:@[@"Bilinear", @"MetalFX Spatial"] values:@[@0, @1]
         get:^double{ return (double)s.upscaler; }
         set:^(double v){ s.upscaler = (NSInteger)v; }
         note:^NSString *{
-            // The renderer only upscales a picture that is not already output-sized, and the
-            // size it renders at was fixed at launch, so it is the launch scale that decides.
-            if (s.launchRenderScalePct >= 100)
-                return @"No effect right now: this session renders at full resolution, so there is nothing to scale up. Applies immediately once you render below 100%.";
-            return @"Applies immediately. MetalFX Spatial reconstructs more detail than Bilinear, at some GPU cost.";
+            NSInteger scalePct = isLauncher ? s.renderScalePct : s.launchRenderScalePct;
+            if (scalePct >= 100)
+                return isLauncher
+                    ? @"Bypassed at 100% render scale. Applies when render scale is below 100%."
+                    : @"No effect right now: this session renders at full resolution, so there is nothing to scale up. Applies immediately once you render below 100%.";
+            return isLauncher
+                ? @"MetalFX Spatial reconstructs more detail than Bilinear, at some GPU cost."
+                : @"Applies immediately. MetalFX Spatial reconstructs more detail than Bilinear, at some GPU cost.";
         }];
 
     FNVRow *aa = [self segmentsTitled:@"Anti-aliasing"
@@ -424,89 +414,114 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         get:^double{ return (double)s.antiAliasing; }
         set:^(double v){ s.antiAliasing = (NSInteger)v; }
         note:^NSString *{
-            return @"Applies immediately. Runs on the game's internal image, before it is scaled up. SMAA makes more passes per frame than FXAA.";
+            return isLauncher
+                ? @"Runs on the game's internal image, before it is scaled up. SMAA makes more passes per frame than FXAA."
+                : @"Applies immediately. Runs on the game's internal image, before it is scaled up. SMAA makes more passes per frame than FXAA.";
         }];
 
-    // ---- Controls ----
-    FNVRow *vis = [self segmentsTitled:@"On-screen controls"
-        options:@[@"Always", @"Automatic", @"Never"]
-        values:@[@(FNVControlsAlways), @(FNVControlsAutomatic), @(FNVControlsNever)]
-        get:^double{ return (double)s.controlsVisibility; }
-        set:^(double v){ s.controlsVisibility = (FNVControlsVisibility)(NSInteger)v; }
-        note:^NSString *{
-            switch (s.controlsVisibility) {
-            case FNVControlsAlways: return @"The controls are always on screen.";
-            case FNVControlsNever:
-                return @"Hidden, and they no longer take touches: for playing with a gamepad. The Settings button still shows in menus so you can bring them back.";
-            case FNVControlsAutomatic:
-                if (!FNVSettingsControllerDetectionWired)
-                    return @"Hides the controls while a gamepad is connected. Gamepad support is not built yet, so for now this behaves exactly like Always.";
-                return fnv_pad_connected() ? @"A gamepad is connected, so the controls are hidden."
-                                           : @"No gamepad connected, so the controls are showing. They hide when one connects.";
-            }
-            return nil;
-        }];
-    vis.warn = ^BOOL{ return s.controlsVisibility == FNVControlsAutomatic && !FNVSettingsControllerDetectionWired; };
-
-    FNVRow *size = [self sliderTitled:@"Control size"
-        min:FNVSettings.controlScaleMin max:FNVSettings.controlScaleMax step:0.05
-        get:^double{ return s.controlScale; } set:^(double v){ s.controlScale = (CGFloat)v; }
-        text:^NSString *(double v){ return Pct(v); }
-        note:^NSString *{ return @"Scales every button. Resize one button on its own from Edit Control Layout."; }];
-
-    FNVRow *opacity = [self sliderTitled:@"Control opacity"
-        min:FNVSettings.controlOpacityMin max:FNVSettings.controlOpacityMax step:0.05
-        get:^double{ return s.controlOpacity; } set:^(double v){ s.controlOpacity = (CGFloat)v; }
-        text:^NSString *(double v){ return Pct(v); } note:nil];
-
-    FNVRow *look = [self sliderTitled:@"Camera sensitivity"
-        min:FNVSettings.lookGainMin max:FNVSettings.lookGainMax step:0.1
-        get:^double{ return s.lookGain; } set:^(double v){ s.lookGain = (CGFloat)v; }
-        text:^NSString *(double v){ return [NSString stringWithFormat:@"%.1f×", v]; }
-        note:^NSString *{ return @"How far the camera turns for the same finger movement."; }];
-
-    FNVRow *radius = [self sliderTitled:@"Movement stick radius"
-        min:FNVSettings.movementRadiusMin max:FNVSettings.movementRadiusMax step:2
-        get:^double{ return s.movementRadius; } set:^(double v){ s.movementRadius = (CGFloat)v; }
-        text:^NSString *(double v){ return [NSString stringWithFormat:@"%.0f pt", v]; }
-        note:^NSString *{ return @"How far your thumb moves from where it lands for full speed. Smaller reaches full speed sooner. Move or resize the stick itself from Edit Control Layout."; }];
-
-    FNVRow *edit = [FNVRow new];
-    edit.kind = FNVRowAction; edit.title = @"Edit Control Layout…"; edit.disclosure = YES;
-    __weak typeof(self) weak = self;
-    edit.action = ^{ if (weak.onEditLayout) weak.onEditLayout(); };
-
-    FNVRow *reset = [FNVRow new];
-    reset.kind = FNVRowAction; reset.title = @"Reset Settings to Defaults"; reset.destructive = YES;
-    reset.action = ^{ [weak confirmReset]; };
-
-    // The order is the order of importance to someone who opened this to "make it run better":
-    // what the game itself will do (which preset, then the individual settings), then the
-    // rendering this app adds around it, then the controls.
-    NSArray<FNVRow *> *detail = nil;
-    NSArray<FNVRow *> *presetSection = [self presetRows:&detail];
     NSMutableArray<NSString *> *titles = [NSMutableArray array], *footers = [NSMutableArray array];
     NSMutableArray<NSArray<FNVRow *> *> *sections = [NSMutableArray array];
     void (^add)(NSString *, NSArray<FNVRow *> *, NSString *) = ^(NSString *t, NSArray<FNVRow *> *r, NSString *f) {
         [titles addObject:t]; [sections addObject:r]; [footers addObject:f];
     };
-    add(@"Game graphics", presetSection,
-        FNVSettings.shared.gameGraphics
-        ? @"Skyrim reads these when it starts. A change is saved to SkyrimPrefs.ini now and takes effect the next time you launch the game; the note under a setting says what the running game started with. Only the settings you change are written: the rest of the file stays as it is, and a copy of it from before the first change to it is kept as SkyrimPrefs.ini.before-ios-graphics."
-        : @"");
-    if (detail.count)
-        add(@"Detail", detail, @"Anti-aliasing is set under Rendering; the anti-aliasing lines in the preset files are not used.");
-    add(@"Rendering", @[scale, up, aa], @"Upscaler and anti-aliasing apply at once. Render scale applies the next time you launch the game.");
-    add(@"On-screen controls", @[vis, size, opacity, look, radius], @"");
-    add(@"Layout", @[edit], @"Move, resize or hide individual buttons, separately for play and for menus.");
-    add(@"", @[reset],
-        @"Resets render scale, upscaler, anti-aliasing and the controls on this screen. It does not touch the game graphics above (choose a preset to change those) or your control layout; reset that from the layout editor.\n\nThis screen opens from the Settings button in the top right of the main menu and of every in-game menu (press Menu in play to get to one). It is never on screen during play, so it cannot be hit in a fight.");
+
+    if (isLauncher) {
+        // ---- Launcher mode: all restart-required graphics settings + display defaults ----
+        FNVRow *scale = [self sliderTitled:@"Render scale"
+            min:FNVSettings.renderScaleMin max:FNVSettings.renderScaleMax step:5
+            get:^double{ return (double)s.renderScalePct; }
+            set:^(double v){ s.renderScalePct = (NSInteger)v; }
+            text:^NSString *(double v){ return [NSString stringWithFormat:@"%.0f%%", v]; }
+            note:^NSString *{
+                CGSize out = OutputSize();
+                CGSize in = [FNVSettings renderSizeForScale:s.renderScalePct output:out];
+                NSString *size = in.width ? [NSString stringWithFormat:@"%.0f × %.0f, scaled to %.0f × %.0f. ",
+                                             in.width, in.height, out.width, out.height] : @"";
+                return [size stringByAppendingString:@"Sets the resolution the game creates its renderer at on launch. Lowering it costs sharpness and buys little speed on iPad."];
+            }];
+
+        FNVRow *resetDisplay = [FNVRow new];
+        resetDisplay.kind = FNVRowAction;
+        resetDisplay.title = @"Reset Display Settings";
+        resetDisplay.destructive = YES;
+        resetDisplay.action = ^{ [weak confirmReset]; };
+
+        NSArray<FNVRow *> *detail = nil;
+        NSArray<FNVRow *> *presetSection = [self presetRows:&detail];
+        add(@"Game graphics", presetSection,
+            FNVSettings.shared.gameGraphics
+            ? @"Skyrim reads these when it starts. Changes are saved to SkyrimPrefs.ini right away and applied when you tap Play. Only the settings you change are written: the rest of the file stays as it is, and a copy of it from before the first change is kept as SkyrimPrefs.ini.before-ios-graphics."
+            : @"");
+        if (detail.count)
+            add(@"Detail", detail, @"Anti-aliasing is set under Rendering; the anti-aliasing lines in the preset files are not used.");
+        add(@"Rendering", @[scale, up, aa], @"Render scale is written to SkyrimPrefs.ini when you tap Play. Upscaler and anti-aliasing can also be adjusted in-game.");
+        add(@"", @[resetDisplay], @"Resets render scale, upscaler and anti-aliasing to their defaults. Your SkyrimPrefs.ini game graphics are kept.");
+    } else {
+        // ---- In-game mode: live settings only (no restart-required graphics settings) ----
+        FNVRow *vis = [self segmentsTitled:@"On-screen controls"
+            options:@[@"Always", @"Automatic", @"Never"]
+            values:@[@(FNVControlsAlways), @(FNVControlsAutomatic), @(FNVControlsNever)]
+            get:^double{ return (double)s.controlsVisibility; }
+            set:^(double v){ s.controlsVisibility = (FNVControlsVisibility)(NSInteger)v; }
+            note:^NSString *{
+                switch (s.controlsVisibility) {
+                case FNVControlsAlways: return @"The controls are always on screen.";
+                case FNVControlsNever:
+                    return @"Hidden, and they no longer take touches: for playing with a gamepad. The Settings button still shows in menus so you can bring them back.";
+                case FNVControlsAutomatic:
+                    if (!FNVSettingsControllerDetectionWired)
+                        return @"Hides the controls while a gamepad is connected. Gamepad support is not built yet, so for now this behaves exactly like Always.";
+                    return fnv_pad_connected() ? @"A gamepad is connected, so the controls are hidden."
+                                               : @"No gamepad connected, so the controls are showing. They hide when one connects.";
+                }
+                return nil;
+            }];
+        vis.warn = ^BOOL{ return s.controlsVisibility == FNVControlsAutomatic && !FNVSettingsControllerDetectionWired; };
+
+        FNVRow *size = [self sliderTitled:@"Control size"
+            min:FNVSettings.controlScaleMin max:FNVSettings.controlScaleMax step:0.05
+            get:^double{ return s.controlScale; } set:^(double v){ s.controlScale = (CGFloat)v; }
+            text:^NSString *(double v){ return Pct(v); }
+            note:^NSString *{ return @"Scales every button. Resize one button on its own from Edit Control Layout."; }];
+
+        FNVRow *opacity = [self sliderTitled:@"Control opacity"
+            min:FNVSettings.controlOpacityMin max:FNVSettings.controlOpacityMax step:0.05
+            get:^double{ return s.controlOpacity; } set:^(double v){ s.controlOpacity = (CGFloat)v; }
+            text:^NSString *(double v){ return Pct(v); } note:nil];
+
+        FNVRow *look = [self sliderTitled:@"Camera sensitivity"
+            min:FNVSettings.lookGainMin max:FNVSettings.lookGainMax step:0.1
+            get:^double{ return s.lookGain; } set:^(double v){ s.lookGain = (CGFloat)v; }
+            text:^NSString *(double v){ return [NSString stringWithFormat:@"%.1f×", v]; }
+            note:^NSString *{ return @"How far the camera turns for the same finger movement."; }];
+
+        FNVRow *radius = [self sliderTitled:@"Movement stick radius"
+            min:FNVSettings.movementRadiusMin max:FNVSettings.movementRadiusMax step:2
+            get:^double{ return s.movementRadius; } set:^(double v){ s.movementRadius = (CGFloat)v; }
+            text:^NSString *(double v){ return [NSString stringWithFormat:@"%.0f pt", v]; }
+            note:^NSString *{ return @"How far your thumb moves from where it lands for full speed. Smaller reaches full speed sooner. Move or resize the stick itself from Edit Control Layout."; }];
+
+        FNVRow *edit = [FNVRow new];
+        edit.kind = FNVRowAction; edit.title = @"Edit Control Layout…"; edit.disclosure = YES;
+        edit.action = ^{ if (weak.onEditLayout) weak.onEditLayout(); };
+
+        FNVRow *reset = [FNVRow new];
+        reset.kind = FNVRowAction; reset.title = @"Reset Settings to Defaults"; reset.destructive = YES;
+        reset.action = ^{ [weak confirmReset]; };
+
+        add(@"Rendering", @[up, aa],
+            @"Upscaler and anti-aliasing apply at once. Quality presets, texture detail, shadows, draw distances and render scale are configured in the launcher before starting the game.");
+        add(@"On-screen controls", @[vis, size, opacity, look, radius], @"");
+        add(@"Layout", @[edit], @"Move, resize or hide individual buttons, separately for play and for menus.");
+        add(@"", @[reset],
+            @"Resets upscaler, anti-aliasing and the controls on this screen. It does not touch render scale, game graphics in SkyrimPrefs.ini or your control layout; reset that from the layout editor.\n\nThis screen opens from the Settings button in the top right of the main menu and of every in-game menu (press Menu in play to get to one). It is never on screen during play, so it cannot be hit in a fight.");
+    }
     _titles = titles; _sections = sections; _footers = footers;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Settings";
+    self.title = (_mode == FNVSettingsModeLauncher) ? @"Graphics Settings" : @"Settings";
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                       target:self action:@selector(done)];
@@ -566,13 +581,20 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
 }
 
 - (void)confirmReset {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Reset settings?"
-        message:@"Render scale, upscaler, anti-aliasing and the control settings go back to their defaults. The game graphics (SkyrimPrefs.ini) and your control layout are kept."
+    BOOL isLauncher = (_mode == FNVSettingsModeLauncher);
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:(isLauncher ? @"Reset display settings?" : @"Reset settings?")
+        message:(isLauncher
+                 ? @"Render scale, upscaler and anti-aliasing go back to their defaults. The game graphics (SkyrimPrefs.ini) are kept."
+                 : @"Upscaler, anti-aliasing and the control settings go back to their defaults. Render scale, game graphics (SkyrimPrefs.ini) and your control layout are kept.")
         preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
-        [FNVSettings.shared resetGraphicsSettings];
-        [FNVSettings.shared resetControlSettings];
+        if (isLauncher) {
+            [FNVSettings.shared resetGraphicsSettings];
+        } else {
+            [FNVSettings.shared resetLiveRenderingSettings];
+            [FNVSettings.shared resetControlSettings];
+        }
         [self->_table reloadData];
     }]];
     [self presentViewController:a animated:YES completion:nil];

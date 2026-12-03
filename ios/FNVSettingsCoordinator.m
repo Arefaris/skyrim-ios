@@ -134,7 +134,7 @@ static const NSTimeInterval kPollInterval = 0.1;
     [_touch resetTouches];
     [self tick];
 
-    FNVSettingsViewController *vc = [FNVSettingsViewController new];
+    FNVSettingsViewController *vc = [[FNVSettingsViewController alloc] initWithMode:FNVSettingsModeInGame];
     __weak typeof(self) weak = self;
     vc.onDismiss = ^{ [weak finishPresenting]; };
     vc.onEditLayout = ^{ [weak openEditor]; };

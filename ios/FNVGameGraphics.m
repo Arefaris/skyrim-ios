@@ -439,6 +439,10 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
 }
 
 - (NSString *)presetStatusText {
+    return [self presetStatusTextShowingPending:YES];
+}
+
+- (NSString *)presetStatusTextShowingPending:(BOOL)showPending {
     FNVPresetMatch *now = [self matchAtLaunch:NO];
     NSMutableString *n = [NSMutableString string];
     NSString *closest = FNVQualityPresetName(now.closest);
@@ -469,7 +473,7 @@ static NSString *DifferenceText(FNVPresetDifference *d, FNVQualityPreset closest
     // Only what a preset is made of: a change to texture detail alone is waiting for a restart
     // too, but the preset is the same one, and "It is running with Low settings now" under a row
     // that says Low would read as a mistake. The texture row says its own.
-    if ([self presetChangedSinceLaunch]) {
+    if (showPending && [self presetChangedSinceLaunch]) {
         FNVPresetMatch *run = [self matchAtLaunch:YES];
         [n appendFormat:@"\nRestart the game to apply. It is running with %@ now.",
             run.preset == FNVPresetCustom ? @"Custom settings" : [FNVQualityPresetName(run.preset) stringByAppendingString:@" settings"]];

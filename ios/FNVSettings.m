@@ -165,6 +165,9 @@ static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (
 - (void)resetGraphicsSettings {
     self.renderScalePct = 65; self.upscaler = 1; self.antiAliasing = 0;
 }
+- (void)resetLiveRenderingSettings {
+    self.upscaler = 1; self.antiAliasing = 0;
+}
 
 // Same rounding as fnv_display_configure_scaled, which cannot be called to ask: it mutates the
 // display the running guest is using.
@@ -258,5 +261,22 @@ void FNVSettingsConfigureDisplay(CGSize native, NSString *prefsPath, NSString *p
     } else {
         s.gameGraphics = nil;
         fprintf(stderr, "[settings] game graphics: no readable SkyrimPrefs.ini, the screen will not offer them\n");
+    }
+}
+
+void FNVSettingsPrepareLauncher(CGSize native, NSString *prefsPath, NSString *presetDirectory) {
+    FNVSettings *s = FNVSettings.shared;
+    fnv_display_configure_scaled((unsigned)native.width, (unsigned)native.height,
+                                 (unsigned)s.renderScalePct);
+    fnv_graphics_configure((int)s.upscaler, (int)s.antiAliasing);
+    [s markLaunchedWith:s.renderScalePct];
+
+    FNVGameGraphics *g = [[FNVGameGraphics alloc] initWithPrefsPath:prefsPath presetDirectory:presetDirectory];
+    if (g.available) {
+        ApplyStartingGraphics(g);
+        [g captureLaunchState];
+        s.gameGraphics = g;
+    } else {
+        s.gameGraphics = nil;
     }
 }

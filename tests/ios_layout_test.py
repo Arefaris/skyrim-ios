@@ -44,7 +44,7 @@ def string_literals(source):
     return out
 
 talk=re.compile(r'crash|out[- ]of[- ]memory',re.I)
-bad=[(f,s) for f in ('ios/FNVSettingsViewController.m','ios/FNVGameGraphics.m','ios/FNVLayoutEditorController.m','ios/FNVSettingsCoordinator.m')
+bad=[(f,s) for f in ('ios/FNVSettingsViewController.m','ios/FNVGameGraphics.m','ios/FNVLayoutEditorController.m','ios/FNVSettingsCoordinator.m','ios/FNVLauncherViewController.m')
      for s in string_literals((root/f).read_text(encoding='utf-8')) if talk.search(s)]
 if bad:
     for f,s in bad: print(f'{f}: player-facing string talks about crashes: {s!r}',file=sys.stderr)

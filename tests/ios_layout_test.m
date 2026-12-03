@@ -2191,7 +2191,7 @@ static void CheckAlertNoCrashTalk(const char *where, UIAlertController *a) {
 }
 
 static void TestSettingsScreen(void) {
-    // A new install: the first launch gives the file Low and Half textures, and the screen opens on that.
+    // A new install: the first launch gives the file Low and Half textures, and the launcher screen opens on that.
     Fixture f = MakeFixture(nil, DefaultPrefsText());
     NSData *original = [NSData dataWithContentsOfFile:f.prefs];
     FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), f.prefs, f.dir);
@@ -2199,7 +2199,7 @@ static void TestSettingsScreen(void) {
     CHECK([g matchAtLaunch:YES].preset == FNVPresetLow && [g valueOfKnob:FNVKnobTextureSkip atLaunch:YES] == 1, "a new install does not start at Low");
 
     gAlert = nil;
-    UITableView *t = OpenScreen([AlertCapturingScreen new]);
+    UITableView *t = OpenScreen([[AlertCapturingScreen alloc] initWithMode:FNVSettingsModeLauncher]);
     UITableViewCell *preset = CellTitled(t, @"Quality preset");
     CHECK([Text(preset, @"valueLabel") isEqualToString:@"Low"] && [[preset valueForKey:@"segments"] selectedSegmentIndex] == 0 &&
           [Text(preset, @"noteLabel") hasPrefix:@"Your SkyrimPrefs.ini holds the Low preset (low.ini)."] &&
@@ -2210,8 +2210,8 @@ static void TestSettingsScreen(void) {
           ![Text(tex, @"noteLabel") containsString:@"Restart"], "a new install's texture row: %s", Text(tex, @"noteLabel").UTF8String);
     CheckNoCrashTalk("new install", AllStrings(t));
 
-    // Texture detail chosen by hand does not turn the preset into Custom, and the restart it needs
-    // is said on the texture row and not on the preset row.
+    // Texture detail chosen by hand does not turn the preset into Custom. In launcher mode there is no
+    // mid-game restart warning on the screen, while the model still tracks pending state when asked.
     Tap(tex, 0);
     tex = CellTitled(t, @"Texture detail"); preset = CellTitled(t, @"Quality preset");
     CHECK([g valueOfKnob:FNVKnobTextureSkip atLaunch:NO] == 0 && [g matchAtLaunch:NO].preset == FNVPresetLow, "Full textures made the file something other than Low");
@@ -2219,19 +2219,24 @@ static void TestSettingsScreen(void) {
           ![Text(preset, @"noteLabel") containsString:@"Restart"] && ![[[preset valueForKey:@"noteLabel"] textColor] isEqual:UIColor.systemOrangeColor],
           "the preset row reacts to a texture change: '%s' / %s", Text(preset, @"valueLabel").UTF8String, Text(preset, @"noteLabel").UTF8String);
     CHECK([Text(tex, @"valueLabel") isEqualToString:@"Full size"] &&
-          [Text(tex, @"noteLabel") containsString:@"Restart the game to apply. It is running with iTexMipMapSkip 1 now."] &&
-          [[[tex valueForKey:@"noteLabel"] textColor] isEqual:UIColor.systemOrangeColor], "the texture row does not say it needs a restart: %s", Text(tex, @"noteLabel").UTF8String);
+          ![Text(tex, @"noteLabel") containsString:@"Restart"] &&
+          ![[[tex valueForKey:@"noteLabel"] textColor] isEqual:UIColor.systemOrangeColor] &&
+          [g knobChangedSinceLaunch:FNVKnobTextureSkip],
+          "launcher texture row note unexpected: %s", Text(tex, @"noteLabel").UTF8String);
     CheckNoCrashTalk("texture changed", AllStrings(t));
     Tap(tex, 1);                                                        // and back to what the game started with
     CHECK(![g knobChangedSinceLaunch:FNVKnobTextureSkip] && ![Text(CellTitled(t, @"Texture detail"), @"noteLabel") containsString:@"Restart"], "texture note stayed after putting it back");
 
-    // The game started with High, which is the case the screen is most often opened in.
+    // The game started with High, and launcher Graphics Settings shows Game graphics, Detail, and Rendering without On-screen controls / Layout.
     [g applyPreset:FNVPresetHigh];
     [g captureLaunchState];
-    t = OpenScreen([AlertCapturingScreen new]);
+    t = OpenScreen([[AlertCapturingScreen alloc] initWithMode:FNVSettingsModeLauncher]);
     NSArray<NSString *> *titles = SectionTitles(t);
     CHECK([titles containsObject:@"Game graphics"] && [titles containsObject:@"Detail"] && [titles containsObject:@"Rendering"],
           "sections: %s", [titles componentsJoinedByString:@" | "].UTF8String);
+    CHECK(![titles containsObject:@"On-screen controls"] && ![titles containsObject:@"Layout"],
+          "launcher screen leaked in-game control sections: %s", [titles componentsJoinedByString:@" | "].UTF8String);
+    CHECK(CellTitled(t, @"Edit Control Layout…") == nil, "launcher screen showed layout editor row");
     CHECK([titles indexOfObject:@"Game graphics"] < [titles indexOfObject:@"Detail"] &&
           [titles indexOfObject:@"Detail"] < [titles indexOfObject:@"Rendering"], "section order");
 
@@ -2251,7 +2256,7 @@ static void TestSettingsScreen(void) {
         CHECK(CellTitled(t, title) != nil, "no row '%s'", title.UTF8String);
     CHECK([Text(CellTitled(t, @"Anisotropic filtering"), @"valueLabel") isEqualToString:@"8×"], "anisotropy label");
     CHECK([Text(CellTitled(t, @"Draw distance"), @"valueLabel") isEqualToString:@"High"], "draw distance label");
-    // Render scale stays on the screen, and no longer presents itself as the big lever.
+    // Render scale stays on the launcher screen, and no longer presents itself as the big lever.
     CHECK([Text(CellTitled(t, @"Render scale"), @"noteLabel") containsString:@"buys little speed"], "render scale note: %s",
           Text(CellTitled(t, @"Render scale"), @"noteLabel").UTF8String);
     CheckNoCrashTalk("High", AllStrings(t));
@@ -2262,16 +2267,18 @@ static void TestSettingsScreen(void) {
     CHECK(gAlert == nil, "a switch from one preset to another asked something: %s", gAlert.message.UTF8String);
     CHECK([g matchAtLaunch:NO].preset == FNVPresetLow && [g matchAtLaunch:YES].preset == FNVPresetHigh && [g changedSinceLaunch],
           "tapping Low did not write Low (file says %ld)", (long)[g matchAtLaunch:NO].preset);
-    // The screen says both: Low is what the next launch gets, High is what is running.
+    // Launcher mode shows the new INI preset cleanly without orange restart banners; model still reports pending state when showPending=YES.
     preset = CellTitled(t, @"Quality preset");
     NSString *note = Text(preset, @"noteLabel");
     CHECK([Text(preset, @"valueLabel") isEqualToString:@"Low"] && [note containsString:@"holds the Low preset"] &&
-          [note containsString:@"Restart the game to apply. It is running with High settings now."], "pending note: %s", note.UTF8String);
+          ![note containsString:@"Restart"] &&
+          [[g presetStatusTextShowingPending:YES] containsString:@"Restart the game to apply. It is running with High settings now."],
+          "pending/launcher note: %s", note.UTF8String);
     // Texture detail was not part of that change, so it has nothing pending.
     CHECK(![Text(CellTitled(t, @"Texture detail"), @"noteLabel") containsString:@"Restart"] &&
           [Text(CellTitled(t, @"Texture detail"), @"valueLabel") isEqualToString:@"Half size"], "a preset made the texture row pending: %s",
           Text(CellTitled(t, @"Texture detail"), @"noteLabel").UTF8String);
-    CHECK([Text(CellTitled(t, @"Water reflections"), @"noteLabel") containsString:@"running with High now"], "group note");
+    CHECK([g groupChangedSinceLaunch:FNVGroupWater], "water group model change");
     CheckNoCrashTalk("Low pending", AllStrings(t));
 
     // Every other clean switch asks nothing either, however the texture detail compares with the
@@ -2346,32 +2353,67 @@ static void TestSettingsScreen(void) {
           "a custom grass value kept a segment selected");
     CheckNoCrashTalk("custom grass", AllStrings(t));
 
-    // Reset Settings to Defaults asks, in words that say nothing about crashes, and leaves the game graphics and the record alone.
+    // Reset Display Settings asks cleanly and leaves game graphics in SkyrimPrefs.ini and the record alone.
     NSData *graphicsNow = [NSData dataWithContentsOfFile:f.prefs];
     NSInteger resetSection = [t.dataSource numberOfSectionsInTableView:t] - 1;
     gAlert = nil;
     [t.delegate tableView:t didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:resetSection]];
-    CHECK(gAlert != nil && [gAlert.title isEqualToString:@"Reset settings?"], "reset did not ask");
-    CheckAlertNoCrashTalk("reset", gAlert);
+    CHECK(gAlert != nil && [gAlert.title isEqualToString:@"Reset display settings?"], "launcher reset did not ask");
+    CheckAlertNoCrashTalk("launcher reset", gAlert);
     Press(gAlert, @"Reset");
-    CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:graphicsNow] && IsStarted(f.prefs), "Reset Settings to Defaults touched the game graphics or lost the record");
+    CHECK([[NSData dataWithContentsOfFile:f.prefs] isEqualToData:graphicsNow] && IsStarted(f.prefs), "Reset Display Settings touched the game graphics or lost the record");
 
-    // The shipped default has no iShadowMapResolution, so there is nothing for the running game to
-    // be "running with": the note must say that, not print a NaN. (An install that has been started
-    // already, so its file is left as it is.)
+    // In-game mode: live settings only (Upscaler, Anti-aliasing, On-screen controls, Layout, Reset Settings to Defaults).
+    // Verify Reset Settings to Defaults resets live rendering and controls, leaving renderScalePct and SkyrimPrefs.ini untouched.
+    FNVSettings *settings = FNVSettings.shared;
+    settings.renderScalePct = 85;
+    settings.upscaler = 0;
+    settings.antiAliasing = 1;
+    settings.controlScale = 1.4;
+    UITableView *inGame = OpenScreen([[AlertCapturingScreen alloc] initWithMode:FNVSettingsModeInGame]);
+    NSArray<NSString *> *inGameSections = SectionTitles(inGame);
+    CHECK(([inGameSections containsObject:@"Rendering"] && [inGameSections containsObject:@"On-screen controls"] &&
+           [inGameSections containsObject:@"Layout"]),
+          "in-game sections: %s", [inGameSections componentsJoinedByString:@" | "].UTF8String);
+    CHECK((![inGameSections containsObject:@"Game graphics"] && ![inGameSections containsObject:@"Detail"]),
+          "in-game screen showed restart-required sections");
+    CHECK(CellTitled(inGame, @"Upscaler") != nil && CellTitled(inGame, @"Anti-aliasing") != nil,
+          "in-game screen missing live rendering controls");
+    BOOL hasEditLayout = NO;
+    for (NSString *str in AllStrings(inGame)) {
+        if ([str isEqualToString:@"Edit Control Layout…"]) { hasEditLayout = YES; break; }
+    }
+    CHECK(hasEditLayout, "in-game screen missing Edit Control Layout action");
+    CHECK(CellTitled(inGame, @"Quality preset") == nil && CellTitled(inGame, @"Texture detail") == nil &&
+          CellTitled(inGame, @"Render scale") == nil, "in-game screen leaked restart-required rows");
+    CheckNoCrashTalk("in-game mode", AllStrings(inGame));
+
+    NSInteger inGameResetSec = [inGame.dataSource numberOfSectionsInTableView:inGame] - 1;
+    gAlert = nil;
+    [inGame.delegate tableView:inGame didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:inGameResetSec]];
+    CHECK(gAlert != nil && [gAlert.title isEqualToString:@"Reset settings?"], "in-game reset did not ask");
+    CheckAlertNoCrashTalk("in-game reset", gAlert);
+    Press(gAlert, @"Reset");
+    CHECK(settings.upscaler == 1 && settings.antiAliasing == 0 && NEAR(settings.controlScale, 1.0),
+          "in-game reset did not reset live rendering and controls");
+    CHECK(settings.renderScalePct == 85 && [[NSData dataWithContentsOfFile:f.prefs] isEqualToData:graphicsNow],
+          "in-game reset touched render scale or SkyrimPrefs.ini");
+    [settings resetGraphicsSettings];
+
+    // The shipped default has no iShadowMapResolution. An install started already is left as it is.
     Fixture fresh = MakeFixture(nil, DefaultPrefsText());
     SetStarted(fresh.prefs, YES);
     FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), fresh.prefs, fresh.dir);
-    t = OpenScreen([AlertCapturingScreen new]);
+    t = OpenScreen([[AlertCapturingScreen alloc] initWithMode:FNVSettingsModeLauncher]);
     CHECK([Text(CellTitled(t, @"Shadow resolution"), @"valueLabel") isEqualToString:@"Not set"], "shadow resolution of a fresh file is not 'Not set'");
     CHECK([Text(CellTitled(t, @"Quality preset"), @"valueLabel") isEqualToString:@"Custom"] &&
           [Text(CellTitled(t, @"Quality preset"), @"noteLabel") hasPrefix:@"Custom: not one of the four presets."], "the shipped default does not read as Custom");
     CheckNoCrashTalk("shipped default", AllStrings(t));
     Tap(CellTitled(t, @"Shadow resolution"), 1);
     NSString *shNote = Text(CellTitled(t, @"Shadow resolution"), @"noteLabel");
-    CHECK([shNote containsString:@"It is running with its built-in value now."] && ![shNote.lowercaseString containsString:@"nan"],
-          "fresh-file shadow note: %s", shNote.UTF8String);
-    CHECK([Text(CellTitled(t, @"Shadow resolution"), @"valueLabel") isEqualToString:@"1024"], "shadow resolution value after tap");
+    CHECK(![shNote.lowercaseString containsString:@"nan"] &&
+          [Text(CellTitled(t, @"Shadow resolution"), @"valueLabel") isEqualToString:@"1024"],
+          "fresh-file shadow note/value after tap: %s", shNote.UTF8String);
     // From the shipped default (Custom, nowhere near a preset) the confirmation says how much it replaces.
     FNVGameGraphics *freshG = FNVSettings.shared.gameGraphics;
     gAlert = nil;
@@ -2397,14 +2439,14 @@ static void TestSettingsScreen(void) {
     // No presets next to the game: the preset and group rows are replaced by the reason, the rest stays.
     [NSFileManager.defaultManager removeItemAtPath:[f.dir stringByAppendingPathComponent:@"high.ini"] error:NULL];
     [g reload];
-    t = OpenScreen([AlertCapturingScreen new]);
+    t = OpenScreen([[AlertCapturingScreen alloc] initWithMode:FNVSettingsModeLauncher]);
     CHECK(CellTitled(t, @"Quality preset") == nil && CellTitled(t, @"Draw distance") == nil && CellTitled(t, @"Texture detail") != nil &&
           CellTitled(t, @"Shadow distance") != nil && CellTitled(t, @"Render scale") != nil, "screen without presets");
     CheckNoCrashTalk("no presets", [AllStrings(t) arrayByAddingObject:g.presetProblem ?: @""]);
     // No prefs file at all: the game graphics are not offered, rendering still is.
     [NSFileManager.defaultManager removeItemAtPath:f.prefs error:NULL];
     FNVSettingsConfigureDisplay(CGSizeMake(2360, 1640), f.prefs, f.dir);
-    t = OpenScreen([AlertCapturingScreen new]);
+    t = OpenScreen([[AlertCapturingScreen alloc] initWithMode:FNVSettingsModeLauncher]);
     CHECK(CellTitled(t, @"Texture detail") == nil && CellTitled(t, @"Render scale") != nil && CellTitled(t, @"Upscaler") != nil &&
           ![SectionTitles(t) containsObject:@"Detail"], "screen without a prefs file");
     CheckNoCrashTalk("no prefs file", AllStrings(t));
