@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix='fnv-async-pipeline-') as temp:
               '-I', str(host), '-I', str(root / 'upstream/recomp')]
     objects = []
     sources = [root / 'tests/async_pipeline_test.m', root / 'macos/FNVDisplay.c',
-               *[host / (name + '.c') for name in ['d3d9', 'gheap', 'com', 'sm2msl']]]
+               *[host / (name + '.c') for name in ['d3d9', 'gheap', 'com', 'sm2msl', 'bc_to_astc', 'astc_cache']]]
     for index, source in enumerate(sources):
         obj = work / f'{index}.o'
         language = ['-fobjc-arc'] if source.suffix == '.m' else []
@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='fnv-async-pipeline-') as temp:
         objects.append(str(obj))
     frameworks = ['Foundation', 'Metal', 'MetalFX', 'QuartzCore', 'CoreGraphics', 'AVFoundation',
                   'CoreVideo', 'CoreMedia', 'ImageIO', 'UniformTypeIdentifiers']
-    subprocess.run(['xcrun', 'clang', *objects,
+    subprocess.run(['xcrun', 'clang', *objects, '-lz',
                     *[arg for name in frameworks for arg in ['-framework', name]], '-o', str(binary)], check=True)
     result = subprocess.run([str(binary)], cwd=work, timeout=180)
     if result.returncode == 77:

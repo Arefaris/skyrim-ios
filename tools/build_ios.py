@@ -95,7 +95,7 @@ def main():
     sources += [I/f for f in ('FNVSettings.m','FNVGameGraphics.m','FNVSettingsCoordinator.m','FNVSettingsViewController.m','FNVLayoutStore.m','FNVLayoutEditorController.m','FNVLayoutProfiles.m')]
     if probe:
         sources += [I/'FNVProbe.c', I/'ProbeRuntime.c']
-        sources += [H/(s+'.c') for s in ['d3d9','dinput','com','gheap','input','sm2msl']]
+        sources += [H/(s+'.c') for s in ['d3d9','dinput','com','gheap','input','sm2msl','bc_to_astc','astc_cache']]
     else:
         sources += [I/f for f in (
             'FNVLauncherViewController.m',

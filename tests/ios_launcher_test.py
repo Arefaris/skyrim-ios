@@ -108,6 +108,8 @@ def main():
             root / 'ios/FNVGameGraphics.m',
             root / 'ios/FNVSettingsViewController.m',
             root / 'ios/FNVDisplay.c',
+            root / 'upstream/recomp/host/bc_to_astc.c',
+            root / 'upstream/recomp/host/astc_cache.c',
         ]
         subprocess.run([
             'xcrun', 'clang', '-O1', '-fobjc-arc',
@@ -122,6 +124,7 @@ def main():
             '-lz',
             '-framework', 'Foundation',
             '-framework', 'UIKit',
+            '-framework', 'Metal',
             '-framework', 'CoreGraphics',
             '-framework', 'QuartzCore',
             '-framework', 'CoreImage',

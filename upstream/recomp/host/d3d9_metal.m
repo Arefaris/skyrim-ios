@@ -28,6 +28,8 @@
 #include "host.h"
 #include "sm2msl.h"
 #include "input.h"
+#include "bc_to_astc.h"
+#include "astc_cache.h"
 
 static BOOL depth_renderable(MTLPixelFormat f);
 
@@ -134,9 +136,10 @@ static void blk_init(void) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); 
 #define LOCKED_END pthread_mutex_unlock(&blk);
 
 // ---- formats ----------------------------------------------------------------------------------------
-// bc: when the GPU has no BC support the block format is decoded on the CPU; 1..5 selects the variant.
+// bc: when the GPU has no BC support we transcode to hardware ASTC 4x4 (if supported) or decode on CPU.
 typedef struct { MTLPixelFormat pf; MTLTextureSwizzleChannels sw; int has_sw; int bc; } Fmt;
 static int bc_ok = 1;   // MTLDevice.supportsBCTextureCompression, resolved at device creation
+static int astc_ok = 0; // MTLGPUFamilyApple2+, enables BC1-BC5 -> ASTC 4x4 hardware sampling
 
 // ---- on-disk pipeline cache --------------------------------------------------------------------
 // Skyrim compiles a new shader permutation the first time an effect appears, which shows up as a
@@ -281,12 +284,27 @@ static Fmt fmt_map(uint32_t f) {
     case 75: case 77: case 71: r.pf = MTLPixelFormatDepth32Float_Stencil8; break;
     default:
         // A-series GPUs before Apple9 reject BC descriptors outright (MTLTextureDescriptor
-        // validateWithDevice: aborts), so those blocks are decoded to uncompressed pixels.
-        if (f == FCC('D', 'X', 'T', '1')) { r.pf = bc_ok ? MTLPixelFormatBC1_RGBA : MTLPixelFormatRGBA8Unorm; r.bc = bc_ok ? 0 : 1; }
-        else if (f == FCC('D', 'X', 'T', '2') || f == FCC('D', 'X', 'T', '3')) { r.pf = bc_ok ? MTLPixelFormatBC2_RGBA : MTLPixelFormatRGBA8Unorm; r.bc = bc_ok ? 0 : 2; }
-        else if (f == FCC('D', 'X', 'T', '4') || f == FCC('D', 'X', 'T', '5')) { r.pf = bc_ok ? MTLPixelFormatBC3_RGBA : MTLPixelFormatRGBA8Unorm; r.bc = bc_ok ? 0 : 3; }
-        else if (f == FCC('A', 'T', 'I', '1')) { r.pf = bc_ok ? MTLPixelFormatBC4_RUnorm : MTLPixelFormatR8Unorm; r.bc = bc_ok ? 0 : 4; SW(Red, Red, Red, One); }
-        else if (f == FCC('A', 'T', 'I', '2')) { r.pf = bc_ok ? MTLPixelFormatBC5_RGUnorm : MTLPixelFormatRG8Unorm; r.bc = bc_ok ? 0 : 5; SW(Green, Red, One, One); }   // ATI2 stores Y in the first block
+        // validateWithDevice: aborts), so transcode to hardware ASTC 4x4 (when supported)
+        // or decode to uncompressed pixels.
+        if (f == FCC('D', 'X', 'T', '1')) {
+            r.pf = bc_ok ? MTLPixelFormatBC1_RGBA : (astc_ok ? MTLPixelFormatASTC_4x4_LDR : MTLPixelFormatRGBA8Unorm);
+            r.bc = bc_ok ? 0 : 1;
+        } else if (f == FCC('D', 'X', 'T', '2') || f == FCC('D', 'X', 'T', '3')) {
+            r.pf = bc_ok ? MTLPixelFormatBC2_RGBA : (astc_ok ? MTLPixelFormatASTC_4x4_LDR : MTLPixelFormatRGBA8Unorm);
+            r.bc = bc_ok ? 0 : 2;
+        } else if (f == FCC('D', 'X', 'T', '4') || f == FCC('D', 'X', 'T', '5')) {
+            r.pf = bc_ok ? MTLPixelFormatBC3_RGBA : (astc_ok ? MTLPixelFormatASTC_4x4_LDR : MTLPixelFormatRGBA8Unorm);
+            r.bc = bc_ok ? 0 : 3;
+        } else if (f == FCC('A', 'T', 'I', '1')) {
+            r.pf = bc_ok ? MTLPixelFormatBC4_RUnorm : (astc_ok ? MTLPixelFormatASTC_4x4_LDR : MTLPixelFormatR8Unorm);
+            r.bc = bc_ok ? 0 : 4;
+            SW(Red, Red, Red, One);
+        } else if (f == FCC('A', 'T', 'I', '2')) {
+            r.pf = bc_ok ? MTLPixelFormatBC5_RGUnorm : (astc_ok ? MTLPixelFormatASTC_4x4_LDR : MTLPixelFormatRG8Unorm);
+            r.bc = bc_ok ? 0 : 5;
+            if (!bc_ok && astc_ok) SW(Alpha, Red, One, One); // ASTC encodes ch0 in L(Red) and ch1 in Alpha
+            else SW(Green, Red, One, One);                   // ATI2 stores Y in the first block
+        }
         else if (f == FCC('I', 'N', 'T', 'Z')) r.pf = MTLPixelFormatDepth32Float_Stencil8;
         else if (f == FCC('N', 'U', 'L', 'L')) r.pf = MTLPixelFormatBGRA8Unorm;
         else r.pf = MTLPixelFormatBGRA8Unorm;
@@ -438,14 +456,33 @@ static void upload_level(HTex *t, uint32_t surf, uint32_t face, uint32_t level) 
             }
         } else if (fmt_map(t.fmt).bc) {
             int bc = fmt_map(t.fmt).bc;
-            uint32_t bpp = bc == 4 ? 1u : (bc == 5 ? 2u : 4u);
-            uint32_t dpitch = w * bpp;
-            uint8_t *tmp = malloc((size_t)dpitch * h);
-            if (tmp) {
-                bc_decode_level(bc, bytes, pitch, w, h, tmp, dpitch);
-                [t.tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level slice:face withBytes:tmp
-                         bytesPerRow:dpitch bytesPerImage:(size_t)dpitch * h];
-                free(tmp);
+            if (astc_ok) {
+                uint32_t bw = (w + 3u) / 4u;
+                uint32_t bh = (h + 3u) / 4u;
+                uint32_t dpitch = bw * 16u;
+                size_t dsize = (size_t)dpitch * bh;
+                static uint8_t *astc_scratch;
+                static size_t astc_scratch_cap;
+                if (dsize > astc_scratch_cap) {
+                    uint8_t *nb = realloc(astc_scratch, dsize);
+                    if (nb) { astc_scratch = nb; astc_scratch_cap = dsize; }
+                }
+                if (dsize <= astc_scratch_cap) {
+                    if (!astc_cache_lookup(bc, bytes, pitch, w, h, astc_scratch, dsize))
+                        bc_to_astc_level(bc, bytes, pitch, w, h, astc_scratch);
+                    [t.tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level slice:face withBytes:astc_scratch
+                             bytesPerRow:dpitch bytesPerImage:dsize];
+                }
+            } else {
+                uint32_t bpp = bc == 4 ? 1u : (bc == 5 ? 2u : 4u);
+                uint32_t dpitch = w * bpp;
+                uint8_t *tmp = malloc((size_t)dpitch * h);
+                if (tmp) {
+                    bc_decode_level(bc, bytes, pitch, w, h, tmp, dpitch);
+                    [t.tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level slice:face withBytes:tmp
+                             bytesPerRow:dpitch bytesPerImage:(size_t)dpitch * h];
+                    free(tmp);
+                }
             }
         } else {
             [t.tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level slice:face withBytes:bytes
@@ -2608,10 +2645,18 @@ static id<MTLTexture> run_metalfx_spatial(id<MTLTexture> src, NSUInteger outW, N
 void d3d_backend_init(D3DState *s) {
     trace_metal = getenv("FNV_TRACE_METAL") != NULL;
     dev = MTLCreateSystemDefaultDevice();
-    bc_ok = dev.supportsBCTextureCompression;
+    bc_ok = dev.supportsBCTextureCompression && !getenv("FNV_FORCE_ASTC");
+    astc_ok = [dev supportsFamily:MTLGPUFamilyApple2];
     pipeline_cache_open();
-    fprintf(stderr, "[metal] BC texture compression: %s%s\n", bc_ok ? "supported" : "unsupported",
-            bc_ok ? "" : " - DXT/ATI blocks will be decoded on the CPU");
+    if (!bc_ok && astc_ok) {
+        bc_to_astc_init();
+        int has_disk = astc_cache_open(getenv("SKYRIM_ROOT"));
+        fprintf(stderr, "[metal] BC texture compression: unsupported - using ASTC 4x4 (disk cache: %s)\n",
+                has_disk ? "ready" : "live fallback");
+    } else {
+        fprintf(stderr, "[metal] BC texture compression: %s%s\n", bc_ok ? "supported" : "unsupported",
+                bc_ok ? "" : " - DXT/ATI blocks will be decoded on the CPU");
+    }
     queue = [dev newCommandQueue];
     copts = [MTLCompileOptions new];
     if (@available(macOS 15.0, iOS 18.0, *)) {

@@ -142,7 +142,7 @@ def main():
     sources = [M / 'FNVApp.m', M / 'FNVPad.c', M / 'FNVDisplay.c', H / 'd3d9_metal.m']
     if probe:
         sources += [M / 'FNVProbe.c', M / 'ProbeRuntime.c']
-        sources += [H / (s + '.c') for s in ['d3d9', 'dinput', 'com', 'gheap', 'input', 'sm2msl']]
+        sources += [H / (s + '.c') for s in ['d3d9', 'dinput', 'com', 'gheap', 'input', 'sm2msl', 'bc_to_astc', 'astc_cache']]
     else:
         sources += [M / 'FNVAudioMixer.c', M / 'FNVNativeMedia.m', M / 'FNVNativeVideo.m']
         sources += [f for f in H.glob('*.c') if f.name not in ('d3d9_null.c', 'fallback.c')]
@@ -224,7 +224,7 @@ def main():
         if unicorn:
             libraries.append(str(unicorn / 'lib/libunicorn.a'))
 
-        link_flags = ['-Wl,-stack_size,0x4000000']
+        link_flags = ['-lz', '-Wl,-stack_size,0x4000000']
         if ffmpeg:
             libraries += ['-L' + str(ffmpeg / 'lib'), '-lavcodec', '-lswresample', '-lavutil']
             link_flags.append('-Wl,-rpath,' + str(ffmpeg / 'lib'))

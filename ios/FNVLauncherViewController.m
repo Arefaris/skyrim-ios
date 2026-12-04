@@ -9,6 +9,8 @@
 #import "FNVSteamCloud.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreImage/CoreImage.h>
+#import <Metal/Metal.h>
+#include "astc_cache.h"
 #include <errno.h>
 
 static NSString *FNVComputeFileSHA256(NSURL *url) {
@@ -276,6 +278,16 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 @property (nonatomic, strong) UIActivityIndicatorView *unpackSpinner;
 @property (nonatomic, strong) UIButton *retryUnpackButton;
 
+// ASTC one-time texture optimization card
+@property (nonatomic, strong) UIView *astcCard;
+@property (nonatomic, strong) UILabel *astcTitleLabel;
+@property (nonatomic, strong) UILabel *astcStatusLabel;
+@property (nonatomic, strong) UIProgressView *astcProgressView;
+@property (nonatomic, strong) UILabel *astcDetailLabel;
+@property (nonatomic, strong) UIButton *astcSkipButton;
+@property (nonatomic) BOOL astcBuilding;
+@property (nonatomic) BOOL astcSkipped;
+
 // Right Steam setup / download card
 @property (nonatomic, strong) UIVisualEffectView *steamCard;
 @property (nonatomic, strong) UILabel *steamCardTitle;
@@ -307,7 +319,33 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 @property (nonatomic, copy, nullable) NSString *stateDetailMessage;
 @end
 
-@implementation FNVLauncherViewController
+@implementation FNVLauncherViewController {
+    volatile int _astcCancelFlag;
+}
+
+typedef struct {
+    __weak FNVLauncherViewController *vc;
+} FNVAstcProgressBox;
+
+static BOOL FNVDeviceNeedsASTCTextureCache(void) {
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev) return NO;
+    BOOL noBC = !dev.supportsBCTextureCompression || getenv("FNV_FORCE_ASTC") != NULL;
+    return noBC && [dev supportsFamily:MTLGPUFamilyApple2];
+}
+
+static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *name, void *ctx) {
+    FNVAstcProgressBox *box = (FNVAstcProgressBox *)ctx;
+    NSString *item = name ? [NSString stringWithUTF8String:name] : @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        FNVLauncherViewController *vc = box->vc;
+        if (!vc || !vc.astcBuilding) return;
+        float frac = total > 0 ? (float)done / (float)total : 0.0f;
+        vc.astcProgressView.progress = MIN(1.0f, MAX(0.0f, frac));
+        vc.astcStatusLabel.text = [NSString stringWithFormat:@"Optimizing textures for this iPad (%u / %u)...", done, total];
+        vc.astcDetailLabel.text = item;
+    });
+}
 
 - (instancetype)initWithGameRoot:(NSURL *)gameRoot
                expectedExeSHA256:(NSString *)expectedSHA256
@@ -325,6 +363,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 }
 
 - (void)dealloc {
+    _astcCancelFlag = 1;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [self stopQRPolling];
     [_downloader cancel];
@@ -567,6 +606,44 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     [leftCol addArrangedSubview:self.unpackCard];
     [leftCol addArrangedSubview:self.retryUnpackButton];
 
+    // ASTC one-time optimization card
+    self.astcCard = [UIView new];
+    self.astcCard.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
+    self.astcCard.layer.cornerRadius = 14;
+    self.astcCard.layer.borderWidth = 1.0;
+    self.astcCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    self.astcTitleLabel = [UILabel new];
+    self.astcTitleLabel.text = @"Optimizing Textures";
+    self.astcTitleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+    self.astcTitleLabel.textColor = UIColor.whiteColor;
+    self.astcStatusLabel = [UILabel new];
+    self.astcStatusLabel.text = @"Preparing one-time ASTC texture cache...";
+    self.astcStatusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    self.astcStatusLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    self.astcStatusLabel.numberOfLines = 0;
+    self.astcProgressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    self.astcProgressView.progressTintColor = [UIColor colorWithRed:0.83 green:0.62 blue:0.30 alpha:1.0];
+    self.astcProgressView.trackTintColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+    self.astcDetailLabel = [UILabel new];
+    self.astcDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    self.astcDetailLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+    self.astcDetailLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    self.astcSkipButton = [self makeGlassButtonWithTitle:@"Skip for Now" symbol:@"forward.fill" action:@selector(skipAstcTapped)];
+    UIStackView *astcStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.astcTitleLabel, self.astcStatusLabel, self.astcProgressView, self.astcDetailLabel, self.astcSkipButton
+    ]];
+    astcStack.axis = UILayoutConstraintAxisVertical;
+    astcStack.spacing = 8;
+    astcStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.astcCard addSubview:astcStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [astcStack.topAnchor constraintEqualToAnchor:self.astcCard.topAnchor constant:14],
+        [astcStack.bottomAnchor constraintEqualToAnchor:self.astcCard.bottomAnchor constant:-14],
+        [astcStack.leadingAnchor constraintEqualToAnchor:self.astcCard.leadingAnchor constant:14],
+        [astcStack.trailingAnchor constraintEqualToAnchor:self.astcCard.trailingAnchor constant:-14],
+    ]];
+    [leftCol addArrangedSubview:self.astcCard];
+
     // --- Right Steam Card ---
     UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
     self.steamCard = [[UIVisualEffectView alloc] initWithEffect:blur];
@@ -698,6 +775,11 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
         [self.steamClient disconnect];
         if (self.prepareCallback) self.prepareCallback(self.gameRoot);
         [self updateFooterSummary];
+        const char *rootPath = self.gameRoot.fileSystemRepresentation;
+        if (FNVDeviceNeedsASTCTextureCache() && !self.astcSkipped && !self.astcBuilding &&
+            rootPath && astc_cache_has_bsa_textures(rootPath) && !astc_cache_is_ready(rootPath)) {
+            [self startASTCOptimization];
+        }
     }
 
     [self applyVisibleUIForState];
@@ -715,16 +797,20 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     NSString *scaleStr = [NSString stringWithFormat:@"%ld%% scale", (long)s.renderScalePct];
     FNVSteamCloud *cloud = [FNVSteamCloud shared];
     NSString *cloudStr = cloud.isSignedIn ? @" · Steam Cloud" : @"";
-    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@", presetName, scaleStr, cloudStr];
+    const char *rootPath = self.gameRoot.fileSystemRepresentation;
+    NSString *astcStr = (rootPath && astc_cache_is_ready(rootPath)) ? @" · ASTC cache" : @"";
+    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@%@", presetName, scaleStr, cloudStr, astcStr];
 }
 
 - (void)applyVisibleUIForState {
     BOOL ready = (self.gameState == FNVLauncherGameStateReady && !self.steamSetupActive);
+    BOOL optimizing = (ready && self.astcBuilding);
     BOOL unpacking = (self.gameState == FNVLauncherGameStateNeedsUnpack && !self.steamSetupActive);
     BOOL mismatch = (self.gameState == FNVLauncherGameStateHashMismatch && !self.steamSetupActive);
     BOOL showSteamCard = (self.gameState == FNVLauncherGameStateMissingGame || self.steamSetupActive);
 
-    self.menuStack.hidden = !ready;
+    self.menuStack.hidden = !ready || optimizing;
+    self.astcCard.hidden = !optimizing;
     self.unpackCard.hidden = !unpacking;
     self.retryUnpackButton.hidden = !(unpacking && !self.unpackingInFlight);
     self.guideLabel.hidden = !(mismatch || showSteamCard);
@@ -848,6 +934,51 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 
 - (void)retryUnpackTapped {
     [self performAutoUnpack];
+}
+
+- (void)skipAstcTapped {
+    _astcCancelFlag = 1;
+    self.astcSkipped = YES;
+    self.astcBuilding = NO;
+    [self updateFooterSummary];
+    [self applyVisibleUIForState];
+}
+
+- (void)startASTCOptimization {
+    if (self.astcBuilding) return;
+    _astcCancelFlag = 0;
+    self.astcBuilding = YES;
+    self.astcProgressView.progress = 0.0f;
+    self.astcStatusLabel.text = @"Optimizing textures for this iPad (one-time)...";
+    self.astcDetailLabel.text = @"Scanning BSA archives...";
+    [self applyVisibleUIForState];
+
+    NSURL *root = self.gameRoot;
+    FNVAstcProgressBox *box = (FNVAstcProgressBox *)calloc(1, sizeof(FNVAstcProgressBox));
+    box->vc = self;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char errBuf[256] = {0};
+        volatile int dummyCancel = 0;
+        FNVLauncherViewController *strongInit = weakSelf;
+        volatile int *cancelPtr = strongInit ? &strongInit->_astcCancelFlag : &dummyCancel;
+        int ok = astc_cache_build(root.fileSystemRepresentation, cancelPtr, FNVLauncherAstcProgress, box, errBuf, sizeof(errBuf));
+        NSString *errMsg = (!ok && errBuf[0]) ? [NSString stringWithUTF8String:errBuf] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            free(box);
+            FNVLauncherViewController *s = weakSelf;
+            if (!s) return;
+            s.astcBuilding = NO;
+            if (!ok) {
+                s.astcSkipped = YES;
+                if (errMsg.length && !s->_astcCancelFlag) {
+                    NSLog(@"[launcher] ASTC optimization skipped: %@", errMsg);
+                }
+            }
+            [s updateFooterSummary];
+            [s applyVisibleUIForState];
+        });
+    });
 }
 
 - (void)performAutoUnpack {
