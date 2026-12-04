@@ -483,7 +483,7 @@ static void TestDeviceProfile(void) {
 // device nobody here owns is never seen until somebody with that device runs it.
 static void TestShippedProfilesAreWellFormed(void) {
     unsetenv("FNV_LAYOUT_PROFILE");
-    NSArray *models = @[@"iPad15,7", @"iPad15,8", @"Mac17,5", @"iPhone17,1", @""];
+    NSArray *models = @[@"iPad15,7", @"iPad15,8", @"iPhone15,4", @"iPhone17,1", @"Mac17,5", @""];
     for (NSString *model in models) {
         // Reached through the same lookup the app uses, so a profile keyed to a model that is
         // spelled wrong simply never appears here, which is the point of the loop.
@@ -491,6 +491,21 @@ static void TestShippedProfilesAreWellFormed(void) {
         if (!layout) continue;
         CHECK(FNVLayoutProfileNameForModel(model).length, "%s: profile with no name", model.UTF8String);
         [layout enumerateKeysAndObjectsUsingBlock:^(NSString *cid, NSDictionary *sets, BOOL *stop) {
+            if ([cid isEqualToString:@"stickZone"]) {
+                [sets enumerateKeysAndObjectsUsingBlock:^(NSString *sk, NSDictionary *f, BOOL *s2) {
+                    BOOL play = [sk isEqualToString:@"play"];
+                    CHECK(play || [sk isEqualToString:@"menu"], "%s: stickZone has no layout called %s",
+                          model.UTF8String, sk.UTF8String);
+                    CHECK(f[@"x"] && f[@"y"], "%s: stickZone missing x/y", model.UTF8String);
+                    for (NSString *k in f) {
+                        CHECK(([@[@"x", @"y"] containsObject:k]),
+                              "%s: stickZone has unknown field %s", model.UTF8String, k.UTF8String);
+                        double v = [f[k] doubleValue];
+                        CHECK(v >= 0 && v <= 1, "%s: stickZone %s is %.3f", model.UTF8String, k.UTF8String, v);
+                    }
+                }];
+                return;
+            }
             const FNVControl *c = Find(cid.UTF8String);
             CHECK(c != NULL, "%s: no control called %s", model.UTF8String, cid.UTF8String);
             if (!c) return;
@@ -523,10 +538,19 @@ static void TestShippedProfilesAreWellFormed(void) {
             }];
         }];
     }
-    // The one that ships today, reached the way a device reaches it.
+    // The profiles that ship today, reached the way a device reaches them.
     NSDictionary *a16 = FNVLayoutProfileForModel(@"iPad15,7");
     CHECK(a16 != nil, "the iPad (A16) profile is not reachable");
     CHECK(a16[@"tabl"][@"menu"][@"x"] != nil, "the A16 profile lost the moved journal tabs");
+    NSDictionary *iphone15 = FNVLayoutProfileForModel(@"iPhone15,4");
+    NSDictionary *iphone16p = FNVLayoutProfileForModel(@"iPhone17,1");
+    CHECK(iphone15 != nil && [FNVLayoutProfileNameForModel(@"iPhone15,4") isEqualToString:@"iPhone"],
+          "the default iPhone profile did not match iPhone15,4");
+    CHECK([iphone16p isEqualToDictionary:iphone15],
+          "prefix matching did not apply default iPhone profile to iPhone17,1");
+    CHECK(iphone15[@"stick"] && iphone15[@"stickZone"] && iphone15[@"tabl"] &&
+          iphone15[@"tabr"] && iphone15[@"journal"] && iphone15[@"stats"],
+          "default iPhone profile missing expected controls");
     CHECK(FNVLayoutProfileForModel(@"iPad99,9") == nil, "an unknown model matched a profile");
 }
 

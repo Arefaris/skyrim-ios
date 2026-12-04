@@ -358,9 +358,10 @@ static BOOL FNVDeviceNeedsASTCTextureCache(void) {
 
 static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *name, void *ctx) {
     FNVAstcProgressBox *box = (FNVAstcProgressBox *)ctx;
+    __weak FNVLauncherViewController *weakVC = box->vc;
     NSString *item = name ? [NSString stringWithUTF8String:name] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
-        FNVLauncherViewController *vc = box->vc;
+        FNVLauncherViewController *vc = weakVC;
         if (!vc || !vc.astcBuilding) return;
         float frac = total > 0 ? (float)done / (float)total : 0.0f;
         vc.astcProgressView.progress = MIN(1.0f, MAX(0.0f, frac));
@@ -1141,7 +1142,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     } else if (showSteamCard) {
         self.guideLabel.text =
             @"Install Skyrim (2011) in either way:\n\n"
-            @"• Sign in with Steam: Use Password + Steam Guard (recommended on one iPhone) or scan the QR code to verify ownership and download.\n\n"
+            @"• Sign in with Steam: Use Password + Steam Guard or scan the QR code to verify ownership and download.\n\n"
             @"• Manual PC Copy (no Steam sign-in): Transfer your purchased PC copy of Skyrim (2011) into Files → On My iPad / iPhone → SKYgame → Skyrim, then tap Recheck Folder.";
     }
 
@@ -1307,6 +1308,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         int ok = astc_cache_build(root.fileSystemRepresentation, cancelPtr, FNVLauncherAstcProgress, box, errBuf, sizeof(errBuf));
         NSString *errMsg = (!ok && errBuf[0]) ? [NSString stringWithUTF8String:errBuf] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
+            box->vc = nil;
             free(box);
             FNVLauncherViewController *s = weakSelf;
             if (!s) return;

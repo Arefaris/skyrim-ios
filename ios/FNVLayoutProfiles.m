@@ -39,6 +39,22 @@ static NSArray<NSDictionary *> *AllProfiles(void) {
                     @"journal": @{ @"menu": @{ @"x": @0.9271, @"y": @0.224  } },
                     @"stats":   @{ @"menu": @{ @"x": @0.9208, @"y": @0.7044 } },
                } },
+            // Default iPhone layout, captured from an iPhone15,4 and matched by prefix for
+            // all iPhones that do not have a more specific model override above.
+            @{ @"models": @[],
+               @"modelPrefixes": @[@"iPhone"],
+               @"name": @"iPhone",
+               @"layout": @{
+                    @"stick":     @{ @"play": @{ @"x": @0.1222, @"y": @0.7364 }, @"menu": @{ @"x": @0.1067, @"y": @0.7364 } },
+                    @"stickZone": @{ @"menu": @{ @"x": @0.2,    @"y": @0.5051 } },
+                    @"primary":   @{ @"menu": @{ @"x": @0.757,  @"y": @0.8606 } },
+                    @"pov":       @{ @"play": @{ @"x": @0.7281, @"y": @0.2304 } },
+                    @"tabl":      @{ @"menu": @{ @"x": @0.0508, @"y": @0.3094 } },
+                    @"tabr":      @{ @"menu": @{ @"x": @0.9359, @"y": @0.3076 } },
+                    @"xbutton":   @{ @"menu": @{ @"x": @0.7033, @"y": @0.6474 } },
+                    @"journal":   @{ @"play": @{ @"x": @0.8524, @"y": @0.2297 }, @"menu": @{ @"x": @0.8383, @"y": @0.2216 } },
+                    @"stats":     @{ @"play": @{ @"x": @0.7914, @"y": @0.2297 }, @"menu": @{ @"x": @0.7832, @"y": @0.555  } },
+               } },
         ];
     });
     return profiles;
@@ -70,6 +86,9 @@ static NSDictionary *ProfileForModel(NSString *model) {
     for (NSDictionary *p in AllProfiles())
         for (NSString *m in (NSArray *)p[@"models"])
             if ([m isEqualToString:model]) return p;
+    for (NSDictionary *p in AllProfiles())
+        for (NSString *pfx in (NSArray *)p[@"modelPrefixes"])
+            if ([model hasPrefix:pfx]) return p;
     return nil;
 }
 

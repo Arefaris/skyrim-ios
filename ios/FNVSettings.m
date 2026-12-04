@@ -14,6 +14,10 @@ const BOOL FNVSettingsControllerDetectionWired = NO;
 
 static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+static CGFloat DefaultControlScale(void) {
+    return (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) ? 0.6 : 1.0;
+}
+
 @interface FNVSettings ()
 @property (nonatomic, readwrite) FNVGameGraphics *gameGraphics;
 @end
@@ -51,7 +55,7 @@ static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (
     _upscaler = [self integer:KEY("upscaler") fallback:1 from:ud] ? 1 : 0;
     NSInteger aa = [self integer:KEY("antiAliasing") fallback:0 from:ud];
     _antiAliasing = (aa >= 0 && aa <= 2) ? aa : 0;
-    _controlScale = Clamp([self real:KEY("controlScale") fallback:1.0 from:ud],
+    _controlScale = Clamp([self real:KEY("controlScale") fallback:DefaultControlScale() from:ud],
                           FNVSettings.controlScaleMin, FNVSettings.controlScaleMax);
     _controlOpacity = Clamp([self real:KEY("controlOpacity") fallback:1.0 from:ud],
                             FNVSettings.controlOpacityMin, FNVSettings.controlOpacityMax);
@@ -166,7 +170,7 @@ static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (
 }
 
 - (void)resetControlSettings {
-    self.controlScale = 1.0; self.controlOpacity = 1.0; self.lookGain = 1.0;
+    self.controlScale = DefaultControlScale(); self.controlOpacity = 1.0; self.lookGain = 1.0;
     self.movementRadius = 62.0; self.controlsVisibility = FNVControlsAutomatic;
 }
 - (void)resetGraphicsSettings {

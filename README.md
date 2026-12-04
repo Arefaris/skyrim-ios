@@ -42,7 +42,7 @@ Measured directly on the author's **iPad (`iPad15,7`, A16)** running **65% rende
 | **iPad (`iPad15,7`, A16)** — Open world exploration & gameplay (`139s`, `8,015` frames, up to `1,360` draws/frame) | **57.6–58.6 FPS average**, **60.0 FPS median** (`71–89%` of windows locked at `≥ 58 FPS`, `94–98%` at `≥ 50 FPS`) |
 | Frame timing (`iPad15,7`) | `8.3–9.3 ms` main-thread CPU average, `15.6–15.8 ms` GPU average, **thermal state `0`** (no throttling) |
 | Resident RAM (`iPad15,7`) | **~1.4–1.7 GB** (`1,512 MB` avg, down from `~1.9+ GB` before ASTC 4×4) |
-| **iPhone 15 (`iPhone15,4`, A16)** | Runs; frame rate not formally benchmarked on recent ASTC/shader builds |
+| **iPhone 15 (`iPhone15,4`, A16)** — Active gameplay (`162s`, `8,437` frames, up to `1,426` draws/frame, `65%` scale `1660×764` → `2556×1178` MetalFX, `Low`/`Half`, precompiled shaders, live ASTC 4×4 fallback) | **52.2 FPS average**, **52.6 FPS median** (`37.5%` at `≥ 58 FPS`, `60.0%` at `≥ 50 FPS`, `92.5%` at `≥ 40 FPS`), `12.3 ms` CPU / `15.1 ms` GPU avg, `~1.65 GB` RAM avg (`~2.1 GB` peak), `thermal=2`. Menus/Journal: **57.4 FPS avg**, **60.1 FPS median** |
 | **Mac (Apple Silicon)** | Runs natively as a Mac Catalyst `.app` (`SKYgame.app`) |
 
 > Verified on the author's own hardware, not guaranteed across every iOS device or OS version.
@@ -82,7 +82,7 @@ Measured directly on the author's **iPad (`iPad15,7`, A16)** running **65% rende
 1. Open **SKYgame** — the launcher displays a **Sign In with Steam** card with two modes:
    - **Password + Steam Guard** *(works directly on a single iPhone)*: enter your Steam username and password, then approve the login notification in the **Steam Mobile App** on your phone (or enter the 5-character Steam Guard code / email code).
      - Your password is encrypted in-memory with Steam's ≥2048-bit RSA public key (`PKCS#1`), wiped immediately from memory and UI fields (`UITextField` & UTF-8 buffer) before the request is sent, and is **never** stored anywhere.
-   - **QR Code** *(great for iPad)*: scan the QR code using the **Steam Mobile App** on your phone (or tap **Open in Steam App**).
+   - **QR Code** *(great for iPad)*: scan the QR code using the **Steam Mobile App** on your phone.
    - Both methods authenticate directly over HTTPS/WSS (`api.steampowered.com` / Valve CM WebSockets), and only the resulting session refresh token is stored in the **device-only iOS Keychain** (`AfterFirstUnlockThisDeviceOnly`, excluded from backups) — and only after verifying your account owns Skyrim (2011, AppID `72850`).
 2. Once license ownership (`72850`) is verified, **SKYgame** downloads the official depots straight from Steam's CDN servers, verifies chunk SHA-1 hashes, and unpacks `TESV.exe`. Downloads support pause/resume via checkpoints if interrupted.
 3. *(Optional)* Signing in also enables **Steam Cloud Save Sync** in **Graphics Settings → Steam Cloud** (configure how many recent saves to sync: `3`, `5`, `10`, or `All`).
