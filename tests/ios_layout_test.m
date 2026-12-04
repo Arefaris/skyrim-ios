@@ -37,13 +37,15 @@ static int g_padCalls; static uint16_t g_padMask; static int g_padDown;
 void fnv_pad_button(uint16_t mask, int down) { g_padMask = mask; g_padDown = down; g_padCalls++; }
 void fnv_pad_trigger(int right, int down) { (void)right; (void)down; g_padCalls++; }
 void fnv_pad_reset(void) {}
+static int g_menuDepth = -1, g_worldLoaded = -1, g_journalOpen = -1, g_loadScreen = -1;
 void input_key(int dik, int down) { (void)dik; (void)down; }
-int fnv_menu_depth(void) { return -1; }
-int fnv_world_loaded(void) { return -1; }
+int fnv_menu_depth(void) { return g_menuDepth; }
+int fnv_world_loaded(void) { return g_worldLoaded; }
 int fnv_weapon_drawn(void) { return -1; }
-int fnv_journal_open(void) { return -1; }
+int fnv_journal_open(void) { return g_journalOpen; }
 int fnv_dialogue_open(void) { return -1; }
 int fnv_text_input_wanted(void) { return -1; }
+int fnv_load_screen(int depth, int world) { (void)depth; (void)world; return g_loadScreen; }
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d  ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -639,9 +641,9 @@ static void TestStickMoves(void) {
     const FNVControl *stick = FNVLayoutStickControl();
     CGRect bounds = kScreens[0].b; UIEdgeInsets in = kScreens[0].in;
     FNVLayoutSpace sp = StickSpace(bounds, in, 1.0, 62);
+    CGRect defZone = CGRectMake(0, 0, bounds.size.width * 0.40, bounds.size.height);
 
-    // Dragged to the right-hand side, a left-handed player's. The ring goes there like any
-    // control (a fraction of the safe area), in this layout only, and the zone goes with it.
+    // Moving the stick ring moves only the ring; the touch zone stays where it is.
     FNVControlOverride o = [st overrideForControl:stick inSet:FNVLayoutSetPlay];
     o.hasPosition = YES; o.fx = 0.80; o.fy = 0.65;
     [st setOverride:o forControl:stick inSet:FNVLayoutSetPlay];
@@ -650,28 +652,36 @@ static void TestStickMoves(void) {
     CHECK(NEAR(p.center.x, ex) && NEAR(p.center.y, ey), "stick ring at %.1f,%.1f, want %.1f,%.1f", p.center.x, p.center.y, ex, ey);
     CHECK([st isModifiedControl:stick inSet:FNVLayoutSetPlay] && ![st isModifiedControl:stick inSet:FNVLayoutSetMenu],
           "moving the stick in Gameplay touched Menus");
-    CGPoint old = OldStickHome(bounds, in);
-    CGRect want = CGRectIntersection(CGRectOffset(CGRectMake(0, 0, bounds.size.width * 0.40, bounds.size.height), ex - old.x, ey - old.y), bounds);
+    CHECK(![st isStickZoneModifiedInSet:FNVLayoutSetPlay], "moving the stick marked the stick zone modified");
     CGRect zone = FNVLayoutStickZone(stick, FNVLayoutSetPlay, sp, bounds);
-    CHECK(NEAR(zone.origin.x, want.origin.x) && NEAR(zone.origin.y, want.origin.y) &&
-          NEAR(zone.size.width, want.size.width) && NEAR(zone.size.height, want.size.height),
-          "zone %.1f,%.1f %.1fx%.1f, want %.1f,%.1f %.1fx%.1f", zone.origin.x, zone.origin.y, zone.size.width, zone.size.height,
-          want.origin.x, want.origin.y, want.size.width, want.size.height);
-    CHECK(CGRectContainsPoint(zone, p.center), "the ring is outside its own zone");
-    CHECK(!CGRectContainsPoint(zone, CGPointMake(100, 400)), "the old zone still takes the stick after it was moved away");
-    CHECK(CGRectContainsPoint(zone, CGPointMake(ex + 5, ey + 5)), "a touch beside the moved ring does not take the stick");
-    // The other layout is where it was.
+    CHECK(CGRectEqualToRect(zone, defZone), "moving the stick ring moved its zone (got %.1f,%.1f %.1fx%.1f)",
+          zone.origin.x, zone.origin.y, zone.size.width, zone.size.height);
+
+    // Moving the stick zone moves only the zone (per layout); the stick ring does not follow it.
+    CGPoint old = OldStickHome(bounds, in);
+    [st setStickZoneOverride:(FNVStickZoneOverride){ YES, 0.80, 0.50 } inSet:FNVLayoutSetPlay];
+    CHECK([st isStickZoneModifiedInSet:FNVLayoutSetPlay] && ![st isStickZoneModifiedInSet:FNVLayoutSetMenu],
+          "moving Gameplay stick zone touched Menus");
+    CGRect movedZone = FNVLayoutStickZone(stick, FNVLayoutSetPlay, sp, bounds);
+    CGFloat zw = bounds.size.width * 0.40;
+    CGRect want = CGRectMake(bounds.size.width * 0.80 - zw * 0.5, 0, zw, bounds.size.height);
+    CHECK(NEAR(movedZone.origin.x, want.origin.x) && NEAR(movedZone.origin.y, want.origin.y) &&
+          NEAR(movedZone.size.width, want.size.width) && NEAR(movedZone.size.height, want.size.height),
+          "moved zone %.1f,%.1f %.1fx%.1f, want %.1f,%.1f %.1fx%.1f", movedZone.origin.x, movedZone.origin.y,
+          movedZone.size.width, movedZone.size.height, want.origin.x, want.origin.y, want.size.width, want.size.height);
+    CHECK(!CGRectContainsPoint(movedZone, CGPointMake(100, 400)), "the old zone still takes touches after being moved away");
+    CHECK(CGRectContainsPoint(movedZone, CGPointMake(ex, ey)), "a touch in the moved zone did not hit");
+    // The other layout's stick and zone stay untouched.
     FNVPlacement menu = FNVLayoutResolve(stick, FNVLayoutSetMenu, sp);
     CHECK(NEAR(menu.center.x, old.x) && NEAR(menu.center.y, old.y), "Menus' stick moved with Gameplay's");
     CGRect mzone = FNVLayoutStickZone(stick, FNVLayoutSetMenu, sp, bounds);
-    CHECK(NEAR(mzone.origin.x, 0) && NEAR(mzone.size.width, bounds.size.width * 0.40), "Menus' zone moved with Gameplay's");
+    CHECK(CGRectEqualToRect(mzone, defZone), "Menus' zone moved with Gameplay's");
 
     // Size is the ring's, not the zone's, and multiplies the Movement stick radius.
     o.size = 1.5; [st setOverride:o forControl:stick inSet:FNVLayoutSetPlay];
     p = FNVLayoutResolve(stick, FNVLayoutSetPlay, sp);
     CHECK(NEAR(p.radius, 93), "size 1.5 of radius 62 is %.1f", p.radius);
-    CGRect again = FNVLayoutStickZone(stick, FNVLayoutSetPlay, sp, bounds);
-    CHECK(CGRectEqualToRect(zone, again), "resizing the stick moved its zone");
+    CHECK(CGRectEqualToRect(FNVLayoutStickZone(stick, FNVLayoutSetPlay, sp, bounds), movedZone), "resizing the stick moved its zone");
     o.size = 9; [st setOverride:o forControl:stick inSet:FNVLayoutSetPlay];
     CHECK(NEAR(FNVLayoutResolve(stick, FNVLayoutSetPlay, sp).radius, 62 * 1.6), "size not held to the stick's range (high)");
     o.size = 0.1; [st setOverride:o forControl:stick inSet:FNVLayoutSetPlay];
@@ -680,22 +690,22 @@ static void TestStickMoves(void) {
     o.size = 1; o.hidden = YES; [st setOverride:o forControl:stick inSet:FNVLayoutSetPlay];
     CHECK(!FNVLayoutResolve(stick, FNVLayoutSetPlay, sp).hidden, "the stick can be hidden");
 
-    // Anywhere it is put, on any screen: the ring stays on the screen, the zone stays on the view
-    // and holds the ring, and the zone is never empty.
+    // Anywhere the stick or zone is put, on any screen: ring stays in safe area, zone stays non-empty inside bounds.
     for (size_t sc = 0; sc < kScreenCount; sc++) {
         FNVLayoutSpace s2 = StickSpace(kScreens[sc].b, kScreens[sc].in, 1.0, 62);
         for (double fx = 0; fx <= 1.001; fx += 0.125) for (double fy = 0; fy <= 1.001; fy += 0.125) {
             FNVControlOverride m = [st overrideForControl:stick inSet:FNVLayoutSetPlay];
             m.hasPosition = YES; m.fx = fx; m.fy = fy; m.size = 1; m.hidden = NO;
             [st setOverride:m forControl:stick inSet:FNVLayoutSetPlay];
+            [st setStickZoneOverride:(FNVStickZoneOverride){ YES, fx, fy } inSet:FNVLayoutSetPlay];
             FNVPlacement q = FNVLayoutResolve(stick, FNVLayoutSetPlay, s2);
             CGRect z = FNVLayoutStickZone(stick, FNVLayoutSetPlay, s2, kScreens[sc].b);
             CHECK(q.center.x - q.radius >= s2.safe.origin.x - 0.01 && q.center.x + q.radius <= CGRectGetMaxX(s2.safe) + 0.01 &&
                   q.center.y - q.radius >= s2.safe.origin.y - 0.01 && q.center.y + q.radius <= CGRectGetMaxY(s2.safe) + 0.01,
                   "%s: ring off the safe area at %.3f,%.3f", kScreens[sc].name, fx, fy);
-            CHECK(!CGRectIsNull(z) && CGRectContainsRect(kScreens[sc].b, z) && CGRectContainsPoint(z, q.center),
-                  "%s: zone %.0f,%.0f %.0fx%.0f at %.3f,%.3f does not hold its ring at %.0f,%.0f", kScreens[sc].name,
-                  z.origin.x, z.origin.y, z.size.width, z.size.height, fx, fy, q.center.x, q.center.y);
+            CHECK(!CGRectIsNull(z) && !CGRectIsEmpty(z) && CGRectContainsRect(kScreens[sc].b, z),
+                  "%s: zone %.0f,%.0f %.0fx%.0f out of bounds at %.3f,%.3f", kScreens[sc].name,
+                  z.origin.x, z.origin.y, z.size.width, z.size.height, fx, fy);
         }
     }
     [st resetAll];
@@ -713,47 +723,60 @@ static void TestStickPersistence(void) {
     o = [st overrideForControl:stick inSet:FNVLayoutSetPlay];
     o.hasPosition = YES; o.fx = 0.85; o.fy = 0.6;
     [st setOverride:o forControl:stick inSet:FNVLayoutSetPlay];
+    [st setStickZoneOverride:(FNVStickZoneOverride){ YES, 0.75, 0.5 } inSet:FNVLayoutSetPlay];
+    [st setStickZoneOverride:(FNVStickZoneOverride){ YES, 0.35, 0.5 } inSet:FNVLayoutSetMenu];
     [st flush];
 
-    // On disk it is an entry like the others, in the key that was already there: nothing for an
-    // older build to trip over, nothing to migrate for a newer one.
+    // On disk it is in the key that was already there: nothing to migrate for a newer build.
     NSDictionary *raw = [ud objectForKey:kV2];
     CHECK([raw[@"stick"][@"menu"][@"x"] doubleValue] == 0.7 && [raw[@"stick"][@"menu"][@"size"] doubleValue] == 1.3, "menu entry not written");
     CHECK([raw[@"stick"][@"play"][@"y"] doubleValue] == 0.6 && raw[@"stick"][@"play"][@"size"] == nil, "play entry written wrong");
+    CHECK([raw[@"stickZone"][@"play"][@"x"] doubleValue] == 0.75 && [raw[@"stickZone"][@"menu"][@"x"] doubleValue] == 0.35, "stickZone not written");
     CHECK(raw[@"stick"][@"play"][@"hide"] == nil && raw[@"stick"][@"menu"][@"hide"] == nil, "a hide flag was written for the stick");
     CHECK([ud objectForKey:@"fnv.layout.overrides.v3"] == nil, "a new key appeared");
 
-    // A relaunch reads the same placement and the same zone.
+    // A relaunch reads the same placement and the same independent zones.
     FNVLayoutStore *again = [FNVLayoutStore new];
     CGRect b = kScreens[0].b; FNVLayoutSpace sp = StickSpace(b, kScreens[0].in, 1.0, 62);
     for (FNVLayoutSet set = FNVLayoutSetPlay; set <= FNVLayoutSetMenu; set++) {
         FNVControlOverride r = [again overrideForControl:stick inSet:set];
         FNVControlOverride w = [st overrideForControl:stick inSet:set];
         CHECK(r.hasPosition && NEAR(r.fx, w.fx) && NEAR(r.fy, w.fy) && NEAR(r.size, w.size), "set %ld did not round trip", (long)set);
+        FNVStickZoneOverride zr = [again stickZoneOverrideInSet:set];
+        FNVStickZoneOverride zw = [st stickZoneOverrideInSet:set];
+        CHECK(zr.hasPosition && NEAR(zr.fx, zw.fx) && NEAR(zr.fy, zw.fy), "zone set %ld did not round trip", (long)set);
     }
     CHECK(NEAR([again overrideForControl:stick inSet:FNVLayoutSetMenu].size, 1.3), "size did not round trip");
     CGRect z1 = FNVLayoutStickZone(stick, FNVLayoutSetMenu, sp, b);
     CGRect z2 = FNVLayoutStickZone(stick, FNVLayoutSetPlay, sp, b);
     CHECK(!CGRectEqualToRect(z1, z2), "both layouts have the same zone after being moved to different places");
 
-    // Reset takes it back to the table for the layout asked and leaves the other.
-    [st resetControl:stick inSet:FNVLayoutSetMenu]; [st flush];
-    CHECK([ud objectForKey:kV2][@"stick"][@"menu"] == nil && [ud objectForKey:kV2][@"stick"][@"play"] != nil, "reset one layout took both");
+    // Resetting the zone leaves the stick and the other layout's zone untouched.
+    [st resetStickZoneInSet:FNVLayoutSetMenu]; [st flush];
+    CHECK([ud objectForKey:kV2][@"stickZone"][@"menu"] == nil && [ud objectForKey:kV2][@"stickZone"][@"play"] != nil, "reset one zone took both");
+    CHECK([ud objectForKey:kV2][@"stick"][@"menu"] != nil, "resetting zone removed stick ring");
     CGRect mz = FNVLayoutStickZone(stick, FNVLayoutSetMenu, sp, b);
     CHECK(NEAR(mz.origin.x, 0) && NEAR(mz.size.width, b.size.width * 0.40), "reset did not bring the zone home");
-    // Putting it back by hand leaves what a reset leaves.
+    // Putting everything back removes all overrides.
+    [st resetControl:stick inSet:FNVLayoutSetMenu];
     o = [st overrideForControl:stick inSet:FNVLayoutSetPlay];
     o.hasPosition = NO; o.size = 1.0; [st setOverride:o forControl:stick inSet:FNVLayoutSetPlay];
-    CHECK(![st isModifiedControl:stick inSet:FNVLayoutSetPlay] && ![st hasAnyOverrides], "entry survived being set to defaults");
+    [st setStickZoneOverride:(FNVStickZoneOverride){ NO, 0, 0 } inSet:FNVLayoutSetPlay];
+    CHECK(![st isModifiedControl:stick inSet:FNVLayoutSetPlay] && ![st isStickZoneModifiedInSet:FNVLayoutSetPlay] && ![st hasAnyOverrides],
+          "entry survived being set to defaults");
 
     // Hostile or hand-edited: half a position, out of range, a hide flag, the wrong layout name.
     [ud setObject:@{ @"stick": @{ @"play": @{ @"x": @7, @"y": @-2, @"size": @9, @"hide": @YES },
                                   @"menu": @{ @"x": @0.5 },
-                                  @"nowhere": @{ @"x": @0.1, @"y": @0.1 } } } forKey:kV2];
+                                  @"nowhere": @{ @"x": @0.1, @"y": @0.1 } },
+                     @"stickZone": @{ @"play": @{ @"x": @-3, @"y": @5 }, @"menu": @{ @"x": @0.5 } } } forKey:kV2];
     FNVLayoutStore *bad = [FNVLayoutStore new];
     FNVControlOverride pb = [bad overrideForControl:stick inSet:FNVLayoutSetPlay];
     CHECK(pb.hasPosition && NEAR(pb.fx, 1) && NEAR(pb.fy, 0), "position not clamped: %.2f,%.2f", pb.fx, pb.fy);
     CHECK(![bad overrideForControl:stick inSet:FNVLayoutSetMenu].hasPosition, "half a position was completed with a guess");
+    FNVStickZoneOverride zb = [bad stickZoneOverrideInSet:FNVLayoutSetPlay];
+    CHECK(zb.hasPosition && NEAR(zb.fx, 0) && NEAR(zb.fy, 1), "zone not clamped: %.2f,%.2f", zb.fx, zb.fy);
+    CHECK(![bad stickZoneOverrideInSet:FNVLayoutSetMenu].hasPosition, "half a zone position was completed with a guess");
     [ud removeObjectForKey:kV2];
     [st resetAll];
 }
@@ -935,8 +958,7 @@ static void TestStickTouchHandling(void) {
     CHECK(Peek(v, @"_moveTouch") == nil && Peek(v, @"_lookTouch") == f, "477.7 is not the camera");
     Up(v, f);
 
-    // Moved to the right-hand side in the editor. The view is told what the editor tells it
-    // (a layout change), and from then on the old zone is the camera and the new one the stick.
+    // Moved the ring alone: the zone stays at the left 40% while the resting ring moves.
     FNVControlOverride o = [st overrideForControl:stick inSet:FNVLayoutSetPlay];
     o.hasPosition = YES; o.fx = 0.80; o.fy = 0.65; o.size = 1.5;
     [st setOverride:o forControl:stick inSet:FNVLayoutSetPlay];
@@ -946,11 +968,18 @@ static void TestStickTouchHandling(void) {
     CHECK(NEAR(Ring(v).x, p.center.x) && NEAR(Ring(v).y, p.center.y), "the overlay's ring is not where the resolver puts it: %.1f,%.1f vs %.1f,%.1f",
           Ring(v).x, Ring(v).y, p.center.x, p.center.y);
     CHECK(NEAR([Peek(v, @"_stickRing") bounds].size.width / 2, 93), "the ring is not 1.5x the radius setting");
+    FakeTouch *g1 = Down(v, 100, 400);
+    CHECK(Peek(v, @"_moveTouch") == g1 && Peek(v, @"_lookTouch") == nil, "moving the ring moved the zone too");
+    Up(v, g1);
+
+    // Move the stick zone independently to the right side: now the old left zone is camera and the right side is stick.
+    [st setStickZoneOverride:(FNVStickZoneOverride){ YES, 0.80, 0.50 } inSet:FNVLayoutSetPlay];
+    [v setNeedsLayout]; [v layoutIfNeeded];
     FakeTouch *g = Down(v, 100, 400);
-    CHECK(Peek(v, @"_moveTouch") == nil && Peek(v, @"_lookTouch") == g, "the old zone still takes the stick after it was moved away");
+    CHECK(Peek(v, @"_moveTouch") == nil && Peek(v, @"_lookTouch") == g, "the old zone still takes the stick after the zone was moved away");
     Up(v, g);
     FakeTouch *h = Down(v, p.center.x + 10, p.center.y - 10);
-    CHECK(Peek(v, @"_moveTouch") == h, "a touch beside the moved ring did not take the stick");
+    CHECK(Peek(v, @"_moveTouch") == h, "a touch inside the moved zone did not take the stick");
     // Full speed is a ring's radius -- the moved ring's, 93, not the setting's 62.
     Move(v, h, p.center.x + 10 + 93, p.center.y - 10);
     CHECK(NEAR(gMoveX, 1), "full speed at %.2f after one ring radius", gMoveX);
@@ -972,12 +1001,12 @@ static void TestStickTouchHandling(void) {
     Up(v, k);
     CHECK(g_padDown == 0, "Jump stayed down");
 
-    // Menus have their own stick. Moved there and not in Gameplay, the overlay in a menu
-    // follows the one and in play the other.
+    // Menus have their own stick and zone. Moved there and not in Gameplay, the overlay follows each.
     [st resetAll];
     FNVControlOverride mo = [st overrideForControl:stick inSet:FNVLayoutSetMenu];
     mo.hasPosition = YES; mo.fx = 0.5; mo.fy = 0.5;
     [st setOverride:mo forControl:stick inSet:FNVLayoutSetMenu];
+    [st setStickZoneOverride:(FNVStickZoneOverride){ YES, 0.6, 0.5 } inSet:FNVLayoutSetMenu];
     [v setNeedsLayout]; [v layoutIfNeeded];
     CHECK(NEAR(Ring(v).x, home.x) && NEAR(Ring(v).y, home.y), "Menus' stick moved the ring in play");
     [v setValue:@(FNVModeMenu) forKey:@"_gameMode"];
@@ -1207,7 +1236,7 @@ static void TestEditorMovesTheStick(void) {
     CHECK([note.text containsString:@"shaded"] && !note.hidden, "the inspector does not explain the shaded area");
     CHECK(![[ed valueForKey:@"_resetOne"] isEnabled], "Reset is live for a stick nobody moved");
 
-    // Drag it 380 pt right and 120 up, the way the pan recogniser delivers it.
+    // Drag the stick disc 380 pt right and 120 up: the disc moves, while the shaded zone stays in place.
     FakePan *pan = [FakePan new]; [disc addGestureRecognizer:pan];
     pan.fakeState = UIGestureRecognizerStateBegan; pan.fakeTranslation = CGPointZero; Call1(ed, @"pan:", pan);
     pan.fakeState = UIGestureRecognizerStateChanged; pan.fakeTranslation = CGPointMake(380, -120); Call1(ed, @"pan:", pan);
@@ -1221,24 +1250,41 @@ static void TestEditorMovesTheStick(void) {
     FNVPlacement now = FNVLayoutResolve(stick, FNVLayoutSetPlay, sp);
     CHECK(NEAR(now.center.x, home.center.x + 380) && NEAR(now.center.y, home.center.y - 120), "the stick landed at %.1f,%.1f", now.center.x, now.center.y);
     CHECK(NEAR(disc.center.x, now.center.x) && NEAR(disc.center.y, now.center.y), "the disc is not where the stick is");
-    CGRect moved = FNVLayoutStickZone(stick, FNVLayoutSetPlay, sp, b);
-    CHECK(RectNear(zoneView.frame, moved) && !RectNear(moved, zone), "the shaded zone did not follow the stick (%.1f,%.1f %.1fx%.1f, want %.1f,%.1f %.1fx%.1f)",
-          zoneView.frame.origin.x, zoneView.frame.origin.y, zoneView.frame.size.width, zoneView.frame.size.height,
-          moved.origin.x, moved.origin.y, moved.size.width, moved.size.height);
+    CHECK(RectNear(zoneView.frame, zone), "moving the stick disc also moved its shaded zone");
     CHECK([[ed valueForKey:@"_resetOne"] isEnabled], "Reset stayed dead after the stick was moved");
 
-    // It was flushed when the finger lifted, so a relaunch finds it where it was left.
+    // Now tap and drag the Stick Zone separately: it moves on its own without moving the stick disc.
+    Call1(ed, @"tapZone:", nil);
+    CHECK([title.text isEqualToString:@"Stick Zone"], "zone inspector title %s", title.text.UTF8String);
+    CHECK(!size.enabled && !shown.enabled, "size/show should be disabled for the stick zone");
+    CHECK(![[ed valueForKey:@"_resetOne"] isEnabled], "Reset should be disabled before the zone is moved");
+
+    FakePan *zpan = [FakePan new]; [zoneView addGestureRecognizer:zpan];
+    zpan.fakeState = UIGestureRecognizerStateBegan; zpan.fakeTranslation = CGPointZero; Call1(ed, @"panZone:", zpan);
+    zpan.fakeState = UIGestureRecognizerStateChanged; zpan.fakeTranslation = CGPointMake(450, 0); Call1(ed, @"panZone:", zpan);
+    zpan.fakeState = UIGestureRecognizerStateEnded; Call1(ed, @"panZone:", zpan);
+    CGRect movedZone = FNVLayoutStickZone(stick, FNVLayoutSetPlay, sp, b);
+    CHECK(RectNear(zoneView.frame, movedZone) && !RectNear(movedZone, zone), "dragging the zone did not move it");
+    CHECK(NEAR(disc.center.x, now.center.x) && NEAR(disc.center.y, now.center.y), "dragging the zone moved the stick disc");
+    CHECK([[ed valueForKey:@"_resetOne"] isEnabled], "Reset stayed dead after the zone was moved");
+
+    // Flushing persisted both independently; resetOne on zone resets only the zone.
     FNVLayoutStore *relaunch = [FNVLayoutStore new];
     FNVControlOverride r = [relaunch overrideForControl:stick inSet:FNVLayoutSetPlay];
-    CHECK(r.hasPosition && NEAR(r.fx, o.fx) && NEAR(r.fy, o.fy), "the move was not written when the drag ended");
+    FNVStickZoneOverride zr = [relaunch stickZoneOverrideInSet:FNVLayoutSetPlay];
+    CHECK(r.hasPosition && NEAR(r.fx, o.fx) && NEAR(r.fy, o.fy), "the stick move was not written when the drag ended");
+    CHECK(zr.hasPosition && NEAR(zr.fx, (b.size.width * 0.20 + 450) / b.size.width), "the zone move was not written when the drag ended");
+    Call1(ed, @"resetOne", nil);
+    CHECK(![st isStickZoneModifiedInSet:FNVLayoutSetPlay] && RectNear(zoneView.frame, zone), "Reset did not return the zone home");
+    CHECK([st isModifiedControl:stick inSet:FNVLayoutSetPlay] && NEAR(disc.center.x, now.center.x), "resetting zone also reset the stick disc");
 
-    // Resize with the slider, the way a finger does: the ring grows, the zone does not move.
+    // Re-select the stick, resize it with the slider, then reset it.
+    Call1(ed, @"select:", disc);
     size.value = 1.4; Call1(ed, @"sizeMoved", nil);
     FNVPlacement big = FNVLayoutResolve(stick, FNVLayoutSetPlay, sp);
     CHECK(NEAR(big.radius, home.radius * 1.4) && NEAR(disc.bounds.size.width / 2, big.radius), "size 1.4: ring %.1f, disc %.1f", big.radius, disc.bounds.size.width / 2);
-    CHECK(RectNear(zoneView.frame, moved), "resizing the stick moved the zone");
+    CHECK(RectNear(zoneView.frame, zone), "resizing the stick moved the zone");
 
-    // Reset brings it home, ring and zone.
     Call1(ed, @"resetOne", nil);
     CHECK(![st isModifiedControl:stick inSet:FNVLayoutSetPlay], "Reset left an override");
     CHECK(NEAR(disc.center.x, home.center.x) && NEAR(disc.center.y, home.center.y) && RectNear(zoneView.frame, zone), "Reset did not bring the stick home");
@@ -1248,6 +1294,37 @@ static void TestEditorMovesTheStick(void) {
     picker.selectedSegmentIndex = 1; Call1(ed, @"setChanged", nil);
     CHECK(!disc.hidden && !zoneView.hidden, "the stick is missing from the Menus layout");
     [st resetAll];
+}
+
+// Pressing Journal in play switches to menu/journal controls immediately even when load_screen returns 1;
+// without a button press, a doorway load hold still keeps gameplay controls unchanged.
+static void TestJournalSwitchImmediate(void) {
+    FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
+    CGRect b = kScreens[0].b; UIEdgeInsets in = kScreens[0].in;
+    TestOverlay *v = OpenOverlay(b, in, 62);
+    FNVLayoutSpace sp = StickSpace(b, in, 1.0, 62);
+    FNVPlacement jp = FNVLayoutResolve(Find("journal"), FNVLayoutSetPlay, sp);
+
+    // 1. Without pressing Journal, load_screen == 1 holds gameplay mode across ticks (doorway load).
+    g_worldLoaded = 1; g_menuDepth = 1; g_journalOpen = 0; g_loadScreen = 1;
+    for (int t = 0; t < 20; t++) Call1(v, @"onTick", nil);
+    CHECK([Peek(v, @"_gameMode") unsignedCharValue] == 0, "doorway load hold was bypassed without a button press");
+
+    // Reset state back to gameplay.
+    g_menuDepth = 0; g_loadScreen = 0;
+    for (int t = 0; t < 6; t++) Call1(v, @"onTick", nil);
+    CHECK([Peek(v, @"_gameMode") unsignedCharValue] == 0, "setup: failed to settle back to gameplay");
+
+    // 2. Tap Journal while load_screen returns 1 (mirroring Journal's 49 draws/frame < 100): switches right away.
+    FakeTouch *jt = Down(v, jp.center.x, jp.center.y);
+    Up(v, jt);
+    g_menuDepth = 1; g_journalOpen = 1; g_loadScreen = 1;
+    for (int t = 0; t < 4; t++) Call1(v, @"onTick", nil);
+    CHECK([Peek(v, @"_gameMode") unsignedCharValue] == (FNVModeMenu | FNVModeJournal),
+          "pressing Journal did not switch to journal menu controls immediately (got %d)",
+          [Peek(v, @"_gameMode") intValue]);
+
+    g_menuDepth = -1; g_worldLoaded = -1; g_journalOpen = -1; g_loadScreen = -1;
 }
 
 static NSString *Slurp(NSString *p) {
@@ -2491,6 +2568,7 @@ int main(void) {
         TestEditorChrome();
         TestEditorChromeFollowsTheLayout();
         TestEditorMovesTheStick();
+        TestJournalSwitchImmediate();
         TestRenderSizeMatchesDisplay();
         TestSettingsAndIni();
         TestGameGraphics();

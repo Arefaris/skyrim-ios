@@ -1,4 +1,4 @@
-"""Drive the asynchronous pipeline path against real offscreen Metal, with authored shaders."""
+"""Drive the synchronous pipeline path against real offscreen Metal, with authored shaders."""
 from pathlib import Path
 import subprocess
 import tempfile

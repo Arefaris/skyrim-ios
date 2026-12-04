@@ -40,6 +40,7 @@
     uint8_t _gameMode;        // 0 while playing; otherwise FNVModeMenu or FNVModeFrontend
     uint32_t _latched;        // bit per control: toggle buttons that are currently on
     uint8_t _pendingMode; int _pendingTicks;   // see onTick: the overlay settles before it switches
+    CFTimeInterval _menuRequestedAt;           // Journal/Menu/Wait pressed in play: bypasses low-draw load hold
     CGVector _keyMove, _keyLook;
     uint16_t _dpadMask;
 }
@@ -273,6 +274,8 @@ static const CGFloat kLookDeadZone = 7.0;
         return;                   // a zone, not a button: nothing to press, and no view to tint
     default:
         fnv_pad_button(c->mask, down);
+        if (down && !_gameMode && (c->mask == 0x0010 || c->mask == 0x2000 || c->mask == 0x0020))
+            _menuRequestedAt = CACurrentMediaTime();
         // Ready Weapon changes what the primary button does, but the overlay does not decide
         // that -- the game does, and onTick reads it. Guessing here is what used to drift.
         break;
@@ -414,6 +417,16 @@ static const CGFloat kLookDeadZone = 7.0;
         // fnv_load_screen() says when what holds input is a load and not a menu the player can
         // act in (load_screen.h has how), and while it does the layout stays exactly as it is.
         int loading = fnv_load_screen(depth, world) == 1;
+        // The Journal draws ~49 calls/frame once open, below FNV_LOAD_DRAWS (100), so
+        // fnv_load_screen takes it for a doorway load and holds gameplay controls until the 15 s
+        // timeout. When the player just tapped Journal, Menu or Wait from play, believe depth > 0
+        // immediately so the controls switch right away while doorway loads stay held.
+        if (_menuRequestedAt > 0) {
+            if (!world || _gameMode != 0 || CACurrentMediaTime() - _menuRequestedAt >= 1.5)
+                _menuRequestedAt = 0;
+            else if (depth > 0)
+                loading = 0;
+        }
 
         // Three states, not two. Before a world is up -- intro videos, the main menu, the load
         // that follows -- Journal, Back and the tab arrows have nothing to act on, so the

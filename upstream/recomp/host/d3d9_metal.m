@@ -47,11 +47,8 @@ enum { B_LEN, B_USAGE, B_FMT, B_POOL, B_DATA, B_HOST, B_DIRTY, B_UPS };
 #define FCC(a, b, c_, d) ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c_) << 16) | ((uint32_t)(d) << 24))
 
 // ---- host-side state ------------------------------------------------------------------------------
-// Guards everything shared between the frame's thread and the threads that compile shaders and
-// build pipelines for it: the variant caches, the pipeline table's results, the retain arrays and
-// the binary archive. Declared here because the on-disk cache below already needs it.
+// Guards the shader variant caches shared between the frame's thread and boot prewarm threads.
 static pthread_mutex_t pipe_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t pipe_cond = PTHREAD_COND_INITIALIZER;
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
 static CAMetalLayer *layer;
@@ -536,19 +533,12 @@ static HShader *host_shader(uint32_t o) {
     return h;
 }
 // ---- where compiling happens ------------------------------------------------------------------
-// The hitch this file is mostly about is a Metal shader compile on the frame's own thread. The
-// first time a new effect is drawn, newLibraryWithSource translates one of the game's shaders,
-// and the frame stops for as long as that takes: the iPad's device log showed eleven pixel-shader
-// compiles of 180-384 ms each spread through one session, and none in a warm re-run. So the
-// compiling is done on background threads and the draw is skipped until its pipeline exists.
-// These two counters keep the sides apart: stall_ns is what a frame paid, compile_bg_ns is what
-// was paid elsewhere and cost the frame nothing.
+// Pipelines are built synchronously on the frame's own thread so draws are never skipped waiting
+// for background compilation; boot shader prewarm uses warm_post() to compile default variants
+// ahead of time and updates compile_bg_ns / compile_bg_count.
 static uint64_t stall_ns;                                   // compile time paid on the frame's thread
-static uint64_t compile_bg_ns;                              // compile time on the pipeline threads
+static uint64_t compile_bg_ns;                              // compile time on prewarm threads
 static uint64_t compile_fg_count, compile_bg_count;         // shader source compiles, by thread
-static uint64_t pipe_async, pipe_ready, pipe_failed;        // pipelines requested / landed / rejected
-static uint64_t pipe_draws_skipped, pipe_waits, pipe_wait_ns;
-static uint64_t pipe_inline_draws;          // draws whose pipeline was built here rather than skipped
 
 // FNV_SHADER_COLD=1: give every translated shader a unique tail comment, so Metal's on-disk
 // source cache cannot serve it. This Mac has run the build around forty times and its cache is
@@ -594,7 +584,7 @@ extern _Thread_local uint32_t rt_ct_pos;
 // Everything else in the interval happened in the guest: its own update, its file reads, its
 // allocations -- the part this file cannot see from the inside.
 static struct {
-    uint64_t number, present, drawable, inflight, compile, compile_bg, skipped, upload, draws, footprint;
+    uint64_t number, present, drawable, inflight, compile, compile_bg, upload, draws, footprint;
     uint32_t calls;          // rt_ct_pos at the end of the frame
     uint64_t thread;         // whose ring that was: Present is not always the same thread
     uint64_t faults, pageins;
@@ -653,11 +643,11 @@ static void perf_report_slow_frame(uint64_t interval) {
     task_vm_info_data_t memory = {0}; mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     double footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&memory, &n) == KERN_SUCCESS
                            ? memory.phys_footprint / 1048576.0 : -1;
-    fprintf(stderr, "[slow] frame %llu %.0f ms = present %.1f (drawable %.1f, gpu wait %.1f) compile %.1f (elsewhere %.1f, skipped %llu draws) "
+    fprintf(stderr, "[slow] frame %llu %.0f ms = present %.1f (drawable %.1f, gpu wait %.1f) compile %.1f (prewarm %.1f) "
                     "+ guest %.1f (this thread ran %.1f, every thread together %.1f) | draws %llu upload %llu KiB footprint %.0f MiB (%+.0f)\n",
             (unsigned long long)last_frame.number, interval / 1e6, inside / 1e6,
             last_frame.drawable / 1e6, last_frame.inflight / 1e6, last_frame.compile / 1e6,
-            last_frame.compile_bg / 1e6, (unsigned long long)last_frame.skipped,
+            last_frame.compile_bg / 1e6,
             interval > inside ? (interval - inside) / 1e6 : 0.0, last_frame.thread_cpu / 1e6,
             last_frame.process_cpu / 1e6, (unsigned long long)last_frame.draws, (unsigned long long)(last_frame.upload / 1024),
             footprint, last_frame.footprint ? footprint - (double)last_frame.footprint : 0.0);
@@ -768,7 +758,7 @@ static void perf_report(void) {
     int memory_ok = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&memory, &n) == KERN_SUCCESS;
     double frames = frame_perf.presents ? (double)frame_perf.presents : 1;
     NSProcessInfo *process = NSProcessInfo.processInfo;
-    fprintf(stderr, "[perf] intervals=%llu interval_ms=%.2f max_interval_ms=%.2f main_cpu_ms=%.2f cpu_intervals=%llu cpu_rejected=%llu present_ms=%.2f drawable_wait_ms=%.2f inflight_wait_ms=%.2f gpu_ms=%.2f gpu_completed=%llu gpu_unknown=%llu compile_ms_total=%.2f compile_bg_ms_total=%.2f compiles=%llu+%llu pipe_async=%llu/%llu/%llu skipped_draws=%llu pipe_inline=%llu pipe_waits=%llu/%.0fms upload_peak_kib=%llu footprint_mib=%.1f thermal=%ld low_power=%d\n",
+    fprintf(stderr, "[perf] intervals=%llu interval_ms=%.2f max_interval_ms=%.2f main_cpu_ms=%.2f cpu_intervals=%llu cpu_rejected=%llu present_ms=%.2f drawable_wait_ms=%.2f inflight_wait_ms=%.2f gpu_ms=%.2f gpu_completed=%llu gpu_unknown=%llu compile_ms_total=%.2f compile_bg_ms_total=%.2f compiles=%llu+%llu upload_peak_kib=%llu footprint_mib=%.1f thermal=%ld low_power=%d\n",
         (unsigned long long)frame_perf.intervals,
         frame_perf.intervals ? frame_perf.wall_ns / (1e6 * frame_perf.intervals) : -1,
         frame_perf.max_interval_ns / 1e6,
@@ -777,15 +767,11 @@ static void perf_report(void) {
         frame_perf.present_ns / (1e6 * frames), frame_perf.drawable_ns / (1e6 * frames), frame_perf.inflight_ns / (1e6 * frames),
         gpu_count ? gpu_ns / (1e6 * gpu_count) : -1,
         (unsigned long long)gpu_count, (unsigned long long)unavailable, (stall_ns - perf_last_stall) / 1e6,
-        // compile_ms_total is what the game's own threads paid; compile_bg_ms_total is what was
-        // paid beside them. compiles is frame-thread + background. pipe_async is requested /
-        // landed / rejected, and pipe_waits is how often the deadline was reached at all.
+        // compile_ms_total is what the frame's own thread paid; compile_bg_ms_total is what boot
+        // shader prewarm paid. compiles is frame-thread + prewarm.
         __atomic_load_n(&compile_bg_ns, __ATOMIC_RELAXED) / 1e6,
         (unsigned long long)__atomic_load_n(&compile_fg_count, __ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&compile_bg_count, __ATOMIC_RELAXED),
-        (unsigned long long)pipe_async, (unsigned long long)pipe_ready, (unsigned long long)pipe_failed,
-        (unsigned long long)pipe_draws_skipped, (unsigned long long)pipe_inline_draws,
-        (unsigned long long)pipe_waits, pipe_wait_ns / 1e6,
         (unsigned long long)(frame_perf.upload_peak / 1024), memory_ok ? memory.phys_footprint / 1048576.0 : -1, (long)process.thermalState, (int)process.lowPowerModeEnabled);
     perf_last_stall = stall_ns; perf_reset_window(&frame_perf);
 }
@@ -1091,32 +1077,32 @@ static MTLStencilOperation stencilop(uint32_t o) {
 // missing from the difference unless the pass happened to end on the next pass's first draw ("0
 // draws" for a pass with one, in the device log that sent the hunt here). A pass drawn once into a
 // texture is never drawn again, so a draw skipped there is lost for good.
-typedef struct { uint32_t cont, level, clear, issued, enc, skip, repeats; } RtLast;
+typedef struct { uint32_t cont, level, clear, issued, enc, repeats; } RtLast;
 static RtLast rt_last[128]; static int rt_nlast;
 static uint32_t rt_sig[32]; static int rt_sigs;
-static uint64_t rt_enc0, rt_skip0; static uint32_t rt_pass_issued;
+static uint64_t rt_enc0; static uint32_t rt_pass_issued;
 static uint32_t rt_w, rt_h, rt_fmt, rt_lv, rt_lvs, rt_usage, rt_clear, rt_color, rt_ds, rt_cont; static int rt_live, rt_fill;
 static uint64_t rt_frame;
 
 static void rt_diag_end(void) {
     if (!rt_live) return;
     rt_live = 0;
-    uint32_t issued = rt_pass_issued, enc = (uint32_t)(draws_encoded - rt_enc0), skip = (uint32_t)(pipe_draws_skipped - rt_skip0);
+    uint32_t issued = rt_pass_issued, enc = (uint32_t)(draws_encoded - rt_enc0);
     uint32_t repeats = 0;
     if (diag_rt > 1) {
         RtLast *l = NULL;
         for (int i = 0; i < rt_nlast; i++) if (rt_last[i].cont == rt_cont && rt_last[i].level == rt_lv) { l = &rt_last[i]; break; }
         if (!l && rt_nlast < 128) { l = &rt_last[rt_nlast++]; memset(l, 0, sizeof *l); l->cont = rt_cont; l->level = rt_lv; l->clear = 2; }
         if (l) {
-            if (l->clear == rt_clear + rt_fill * 2u && l->issued == issued && l->enc == enc && l->skip == skip) { l->repeats++; return; }
+            if (l->clear == rt_clear + rt_fill * 2u && l->issued == issued && l->enc == enc) { l->repeats++; return; }
             repeats = l->repeats; l->repeats = 0;
-            l->clear = rt_clear + rt_fill * 2u; l->issued = issued; l->enc = enc; l->skip = skip;
+            l->clear = rt_clear + rt_fill * 2u; l->issued = issued; l->enc = enc;
         }
     }
     const char *verdict = enc ? "" : issued ? "  <- draws reached the pass and none was encoded" : "  <- nothing was drawn into it";
-    fprintf(stderr, "[rt] frame %llu texture %#x: %ux%u fmt=%u level=%u/%u usage=%#x ds=%s, %s colour=%#08x, issued %u encoded %u skipped-for-pipeline %u%s",
+    fprintf(stderr, "[rt] frame %llu texture %#x: %ux%u fmt=%u level=%u/%u usage=%#x ds=%s, %s colour=%#08x, issued %u encoded %u%s",
             (unsigned long long)rt_frame, rt_cont, rt_w, rt_h, rt_fmt, rt_lv, rt_lvs, rt_usage, rt_ds ? "yes" : "no",
-            rt_fill ? "ColorFill" : rt_clear ? "cleared" : "not cleared", rt_color, issued, enc, skip, verdict);
+            rt_fill ? "ColorFill" : rt_clear ? "cleared" : "not cleared", rt_color, issued, enc, verdict);
     if (repeats) fprintf(stderr, "  (%u identical passes before this one)", repeats);
     fprintf(stderr, "\n");
 }
@@ -1169,7 +1155,7 @@ static void begin_pass(D3DState *s, uint32_t clear_flags, uint32_t color, float 
             rt_w = w; rt_h = h; rt_fmt = fmt; rt_lv = lv; rt_cont = cont;
             rt_lvs = G32(OBJ_F(cont, T_LEVELS)); rt_usage = G32(OBJ_F(cont, T_USAGE)); rt_ds = s->ds != 0;
             rt_clear = (clear_flags & 1) ? 1 : 0; rt_color = color; rt_fill = rt_colorfill; rt_frame = present_count;
-            rt_enc0 = draws_encoded; rt_skip0 = pipe_draws_skipped; rt_pass_issued = 0; rt_live = 1;
+            rt_enc0 = draws_encoded; rt_pass_issued = 0; rt_live = 1;
         }
     }
 }
@@ -1237,212 +1223,45 @@ typedef struct {
     uint32_t rtfmt[4], rtwm[4], dsfmt, samples;
     uint32_t blend_en, src, dst, op, sep, srca, dsta, opa;
 } PipeKey;
-// state: the frame's thread owns k, streams, requested_ns and skipped; a pipeline thread owns pso
-// and the move out of PENDING. The release store of state publishes pso, which is why the frame
-// reads it with an acquire load rather than reading pso directly.
-enum { PIPE_EMPTY = 0, PIPE_PENDING, PIPE_READY, PIPE_FAILED };
-typedef struct { PipeKey k; uint32_t streams; int state; uint64_t requested_frame; uint32_t skipped;
+enum { PIPE_EMPTY = 0, PIPE_READY, PIPE_FAILED };
+typedef struct { PipeKey k; uint32_t streams; int state;
                  __unsafe_unretained id<MTLRenderPipelineState> pso; } PipeEnt;
 #define PIPE_TAB 16384
 static PipeEnt *pipe_tab;
 static NSMutableArray *pipe_keep;
 static uint32_t pipe_count;
 
-// ---- pipelines are built off the frame's thread ------------------------------------------------
-// A miss in the table above means this exact combination of shaders, vertex layout, target formats
-// and blend state has never been drawn in this session, so whatever it would draw is new. That is
-// what makes skipping it safe: nothing that was on screen last frame is taken away, because a
-// different pipeline drew that. The draw appears a few frames later, when the compile lands.
-//
-// FNV_PIPELINE_SYNC=1 restores the old behaviour -- build it here, on this thread, now -- so the
-// two can be compared in one binary.
-static int pipe_sync_mode;
-static int pipe_jobs_pending;        // pipelines a draw is waiting for, right now
-
-// A draw into an auxiliary texture is not skipped, whatever the rest of this section says about
-// skipping.
-//
-// Skipping a draw whose pipeline is still compiling is safe for one reason: the same draw comes
-// round again next frame, so the object is late, not lost. That holds for everything drawn into
-// the scene. It does not hold for a texture the game fills once and then samples for the rest of
-// the session, and the player's own face is exactly that -- Skyrim composites the head's skin tint
-// into a 256x256 target when the character is loaded (WORK-PLAN item 14), with a single draw, and
-// that draw's pipeline was the one still being built. The draw was dropped, the texture was left as
-// it was allocated, and the head sampled black for good. Nothing draws it again, so nothing ever
-// puts it right.
-//
-// So a draw into such a texture builds its pipeline here, on the frame's thread, when it has none,
-// and waits for one that is already being built. That costs a hitch the first time a given pipeline
-// is drawn into one, which is the price of not losing the draw.
-//
-// "Such a texture" is every texture target except the scene's. The scene render target is itself a
-// texture here -- the world is drawn into one the size of the back buffer and then put on screen --
-// and it is where nearly every pipeline of a save load is first asked for: the iPad's skipped-draw
-// count went from 11 to 143 in the frames around its world load. Making those wait would put back
-// exactly the stall the asynchronous path removed, on a cold install, and
-// it would gain nothing, because the scene is redrawn every frame. What is left is the targets that
-// are smaller than the screen: shadow maps, reflections, the tonemap chain, a face. They are drawn
-// from a handful of pipelines between them, so building those here is cheap, and a size is the one
-// property of a target that is known before its first draw, when the choice has to be made.
-//
-// FNV_PIPELINE_SKIP_TEXTURE=1 puts the old behaviour back, so the black face can be reproduced.
-static int pipe_skip_texture;
-static uint64_t pipe_texture_wait_ns = 1000000000;       // the longest a draw into a texture waits for a pipeline
-static uint32_t pipe_texture_builds;                     // draws into a texture that built or awaited a pipeline
-// Whether the colour target is a texture other than the scene's: one the game may fill once and
-// sample from afterwards. The scene target is recognised by its area, at least half the back buffer's.
-static int target_is_aux_texture(D3DState *s) {
-    if (!s->rt[0] || OBJ_KIND(s->rt[0]) != K_SURF || !G32(OBJ_F(s->rt[0], S_CONT))) return 0;
-    uint64_t area = (uint64_t)G32(OBJ_F(s->rt[0], S_W)) * G32(OBJ_F(s->rt[0], S_H));
-    return area * 2 < (uint64_t)s->width * s->height;
-}
-
-// Whether building a pipeline here, on the frame's own thread, is still worth avoiding.
-//
-// The asynchronous path exists for one state: the first run after an installation, where
-// newLibraryWithSource has to compile each shader's MSL for real and a pipeline costs 180-384 ms.
-// Metal keeps its own on-disk copy of that result, per installation, so on every later run the
-// same call is a lookup. Measured on the iPad: a warm run of combat2 built 1352 pipelines for
-// 115 ms between them -- 0.085 ms each -- and to buy that the renderer dropped 1156 draws. The
-// same run with the asynchronous path switched off dropped none and hitched no more often.
-//
-// A dropped draw is not an invisible object. It is one draw call of an object that may take
-// several, so what is left on screen is the thing with a pass missing -- which is what the
-// player sees as a grey hand when a weapon comes out, for as long as the deadline allows.
-//
-// So the choice is made from evidence rather than fixed. Once enough jobs have finished to say
-// what a pipeline currently costs, and the answer is almost nothing, the work comes back onto
-// the frame's thread and nothing is skipped at all. A cold install never reaches the threshold
-// -- its average sits two orders of magnitude above it -- and keeps the asynchronous path and
-// everything the measurements showed it is worth.
-static uint64_t pipe_jobs_done;                          // background jobs that have finished
-static uint64_t pipe_jobs_ns;                            // wall time those jobs took, in total
-static uint64_t pipe_cheap_streak;                       // consecutive jobs that cost almost nothing
-static uint64_t pipe_inline_ns = 2000000;                // FNV_PIPELINE_INLINE_MS; 0 switches it off
-static uint64_t pipe_inline_after = 16;                  // jobs to measure before trusting the average
-static int pipe_cheap_now(void) {
-    static int said;
-    if (!pipe_inline_ns) return 0;
-    uint64_t done = __atomic_load_n(&pipe_jobs_done, __ATOMIC_RELAXED);
-    if (done < pipe_inline_after) return 0;
-    uint64_t avg = __atomic_load_n(&pipe_jobs_ns, __ATOMIC_RELAXED) / done;
-    if (avg >= pipe_inline_ns) return 0;
-    // The average alone is not enough. A run can build a thousand cached pipelines for a tenth
-    // of a millisecond each and still meet one variant this installation has never compiled,
-    // which is the full 180-384 ms -- and on the frame's thread that is the hitch this whole
-    // mechanism was built to remove.
-    //
-    // The first version of this guard was an all-time worst, and it was too absolute to ever
-    // let go: measured on the device, a run of 231 jobs averaging 1.07 ms never once reached
-    // the frame's thread, because one job early on had cost more than twenty milliseconds and
-    // nothing could undo that. The gate was dead and 587 draws were skipped anyway -- which is
-    // what the player sees as a weapon's hand without its skin, or a fireball that paints the
-    // whole screen for a moment. A streak says the same thing without the permanence: one
-    // expensive job shuts the gate, and the installation earns it back by being cheap again.
-    if (__atomic_load_n(&pipe_cheap_streak, __ATOMIC_RELAXED) < pipe_inline_after) return 0;
-    if (!said) { said = 1;
-        fprintf(stderr, "[metal] pipelines are costing %.2f ms each over %llu jobs; building them "
-                "on the frame's thread from here, so no draw is skipped\n",
-                (double)avg / 1e6, (unsigned long long)done); }
-    return 1;
-}
-
-// The prewarm compiles every shader the game creates, which is about three times as many as a
-// session draws, and it was drowning the compiles a draw is actually waiting for: six hundred
-// speculative compiles saturated the machine, pipelines missed their deadline, and the frame
-// waited for them after all -- 2441 ms over 23 frames, measured. So a prewarm job lets a pending
-// one get ahead of it before starting.
-//
-// It gives way for a fifth of a second and no longer. Waiting for the queue to drain instead
-// starved the prewarm outright: during a load the game asks for new pipelines continuously, so
-// there is no moment when nothing is pending, and a prewarm that never runs is a variant cache
-// that stays empty -- which produces more asynchronous requests, not fewer. Measured: twenty-five
-// shaders prewarmed in five minutes, and the game never reached its first frame.
-static void prewarm_yield(void) {
-    if (__atomic_load_n(&pipe_jobs_pending, __ATOMIC_RELAXED) <= 0) return;
-    pthread_mutex_lock(&pipe_lock);
-    for (int tries = 0; tries < 10 && __atomic_load_n(&pipe_jobs_pending, __ATOMIC_RELAXED) > 0; tries++) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 20000000; if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
-        pthread_cond_timedwait(&pipe_cond, &pipe_lock, &ts);
-    }
-    pthread_mutex_unlock(&pipe_lock);
-}
-
-// ---- the compile pool --------------------------------------------------------------------------
-// Compiling runs on a few threads, and the work waiting for them is a list rather than a queued
-// block each. Dispatching a block per item and letting each one block on a semaphore looks
-// equivalent and is not: GCD gives a thread to every block that blocks, so six hundred queued
-// prewarm compiles become six hundred blocked worker threads and the global pool is exhausted.
-// Everything else that shares that pool then stops, which is how an earlier version of this
-// change hung the game inside AVFoundation's video decoder, every CoreMedia thread waiting for a
-// worker that was never coming. Two lists and at most five live pumps cannot do that.
-//
-// The lists are also the priority: a draw waiting for a pipeline is served from the first, the
-// prewarm from the second, and the second yields to the first before each item.
+// ---- shader prewarm pool -----------------------------------------------------------------------
+// Boot shader prewarm runs on a bounded number of worker threads so queued boot shaders cannot
+// saturate GCD's global pool and starve AVFoundation's video decoder.
 typedef void (^CompileJob)(void);
-static NSMutableArray<CompileJob> *pipe_jobs, *warm_jobs;
-static int pipe_pumps, warm_pumps, pipe_pump_max = 3, warm_pump_max = 2;
+static NSMutableArray<CompileJob> *warm_jobs;
+static int warm_pumps, warm_pump_max = 2;
 
-static void pipe_pump(int demand) {
+static void warm_pump(void) {
     for (;;) {
         CompileJob job = nil;
         pthread_mutex_lock(&pipe_lock);
-        NSMutableArray<CompileJob> *list = demand ? pipe_jobs : warm_jobs;
-        if (list.count) { job = list[0]; [list removeObjectAtIndex:0]; }
-        else { if (demand) pipe_pumps--; else warm_pumps--; pthread_mutex_unlock(&pipe_lock); return; }
+        if (warm_jobs.count) { job = warm_jobs[0]; [warm_jobs removeObjectAtIndex:0]; }
+        else { warm_pumps--; pthread_mutex_unlock(&pipe_lock); return; }
         pthread_mutex_unlock(&pipe_lock);
-        if (!demand) prewarm_yield();
         @autoreleasepool { job(); }
     }
 }
-static void pipe_post(CompileJob job, int demand) {
+static void warm_post(CompileJob job) {
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ pipe_jobs = [NSMutableArray array]; warm_jobs = [NSMutableArray array]; });
-    // Taking the item and counting the pumps under one lock is what makes this safe: a pump only
-    // retires while holding it, so an item added here either finds a pump still draining the list
-    // or starts one. There is no window in which work sits with nobody coming for it.
+    dispatch_once(&once, ^{ warm_jobs = [NSMutableArray array]; });
     pthread_mutex_lock(&pipe_lock);
-    [(demand ? pipe_jobs : warm_jobs) addObject:job];
-    int *live = demand ? &pipe_pumps : &warm_pumps;
-    int start = *live < (demand ? pipe_pump_max : warm_pump_max);
-    if (start) (*live)++;
+    [warm_jobs addObject:job];
+    int start = warm_pumps < warm_pump_max;
+    if (start) warm_pumps++;
     pthread_mutex_unlock(&pipe_lock);
     if (start)
-        dispatch_async(dispatch_get_global_queue(demand ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY, 0),
-                       ^{ pipe_pump(demand); });
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ warm_pump(); });
 }
 
-// How long a draw may be skipped before the frame waits for its pipeline instead. It exists so
-// that a compile which never finishes -- a saturated queue, a pathological shader -- cannot leave
-// something invisible for the rest of the session: the worst case becomes a late frame rather
-// than a lost object.
-//
-// Counted in presented frames, not in wall time, because what it is bounding is how long someone
-// can see something missing. The first version counted milliseconds and spent all of its waiting
-// in one frame of a save load: the load requests dozens of pipelines at once, two seconds of wall
-// time go by while the game presents almost nothing, and the frame then stopped to wait for a
-// pipeline whose absence nobody could have seen. In frames, that same burst simply does not reach
-// the deadline -- and a scene that is actually being drawn reaches it in about three seconds.
-static uint64_t pipe_deadline_frames = 90;               // FNV_PIPELINE_DEADLINE_FRAMES
-
-// And how much of a frame may go on waiting for overdue pipelines. A save load asks for dozens at
-// once, so dozens come due in the same frame, and without a budget each wait lands on the end of
-// the last: twenty-eight of them in one frame, 1838 ms, which is the hitch again by another route.
-// With a budget they drain over the next second instead, a fraction of a frame each.
-static uint64_t pipe_wait_budget_ns = 10000000;          // FNV_PIPELINE_WAIT_MS
-static uint64_t pipe_wait_spent;                         // within this frame; Present resets it
-static void pipe_publish(PipeEnt *pe, id<MTLRenderPipelineState> pso) {
-    pthread_mutex_lock(&pipe_lock);
-    if (pso) { [pipe_keep addObject:pso]; pe->pso = pso; pipe_count++; pipe_ready++; }
-    else pipe_failed++;
-    __atomic_store_n(&pe->state, pso ? PIPE_READY : PIPE_FAILED, __ATOMIC_RELEASE);
-    pthread_cond_broadcast(&pipe_cond);
-    pthread_mutex_unlock(&pipe_lock);
-}
-static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd, int frame_thread) __attribute__((ns_returns_not_retained));
-static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd, int frame_thread) {
+static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd) __attribute__((ns_returns_not_retained));
+static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd) {
     pthread_mutex_lock(&bin_lock);
     if (bin_archive) pd.binaryArchives = @[bin_archive];      // a hit skips the back-end compile
     pthread_mutex_unlock(&bin_lock);
@@ -1450,10 +1269,9 @@ static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd, in
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     id<MTLRenderPipelineState> pso = [dev newRenderPipelineStateWithDescriptor:pd error:&e];
     uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
-    if (frame_thread) stall_ns += dt; else __atomic_fetch_add(&compile_bg_ns, dt, __ATOMIC_RELAXED);
-    if (dt > 4000000 || (frame_thread && dt > 2000000))
-        fprintf(stderr, "[metal] pipeline build %.1f ms on %s\n", (double)dt / 1e6,
-                frame_thread ? "THE FRAME'S THREAD" : "a pipeline thread");
+    stall_ns += dt;
+    if (dt > 2000000)
+        fprintf(stderr, "[metal] pipeline build %.1f ms on THE FRAME'S THREAD\n", (double)dt / 1e6);
     if (!pso) { fprintf(stderr, "[metal] pipeline failed: %s\n", e.localizedDescription.UTF8String); return nil; }
     pthread_mutex_lock(&bin_lock);
     if (bin_archive && [bin_archive addRenderPipelineFunctionsWithDescriptor:pd error:NULL]) {
@@ -1466,44 +1284,11 @@ static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd, in
     return pso;
 }
 
-// One stage's worth of what a compile needs, copied out of guest memory on the frame's thread so
-// that a background compile is never reading bytecode the game has since freed or rewritten.
-typedef struct { uint32_t *tok; uint32_t ntok, key, code; uint16_t extra[16]; int n_extra; SMInfo info; } StageReq;
 static uint32_t *tok_copy(uint32_t addr, uint32_t ntok) {
     size_t n = (size_t)ntok * 4;
     uint32_t *p = malloc(n ? n : 4);
     if (p) memcpy(p, MEM + addr, n);
     return p;
-}
-// The shader objects are captured strongly: the guest may release a shader while its compile is
-// still running, and the variant cache the compile publishes into lives on the shader object.
-static uint64_t present_count;                   // presented frames, for the deadline below
-static void pipe_request(PipeEnt *pe, MTLRenderPipelineDescriptor *pd,
-                         HShader *vsh, StageReq vq, id<MTLFunction> vf,
-                         HShader *psh, StageReq pq, id<MTLFunction> pf) {
-    pe->requested_frame = present_count;
-    pe->skipped = 0;
-    pipe_async++;
-    __atomic_fetch_add(&pipe_jobs_pending, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&pe->state, PIPE_PENDING, __ATOMIC_RELEASE);
-    pipe_post(^{
-        uint64_t j0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        id<MTLFunction> fv = vf, fp = pf;
-        if (!fv) fv = shader_compile(vsh, vq.tok, vq.ntok, vq.info, vq.n_extra ? vq.extra : NULL,
-                                     vq.n_extra, vq.key, vq.code, 0);
-        if (!fp) fp = shader_compile(psh, pq.tok, pq.ntok, pq.info, NULL, 0, pq.key, pq.code, 0);
-        id<MTLRenderPipelineState> pso = nil;
-        if (fv && fp) { pd.vertexFunction = fv; pd.fragmentFunction = fp; pso = pipe_build(pd, 0); }
-        free(vq.tok); free(pq.tok);
-        // What this job actually cost, which is what pipe_cheap_now() decides on.
-        uint64_t jdt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - j0;
-        __atomic_fetch_add(&pipe_jobs_ns, jdt, __ATOMIC_RELAXED);
-        if (jdt < pipe_inline_ns) __atomic_fetch_add(&pipe_cheap_streak, 1, __ATOMIC_RELAXED);
-        else __atomic_store_n(&pipe_cheap_streak, 0, __ATOMIC_RELAXED);
-        __atomic_fetch_add(&pipe_jobs_done, 1, __ATOMIC_RELAXED);
-        __atomic_fetch_sub(&pipe_jobs_pending, 1, __ATOMIC_RELAXED);
-        pipe_publish(pe, pso);           // broadcasts, which is also what wakes the prewarm
-    }, 1);
 }
 
 typedef struct { uint32_t key; __unsafe_unretained id<MTLDepthStencilState> st; } DssEnt;
@@ -1777,54 +1562,12 @@ static int setup_draw(D3DState *s) {
         if (!memcmp(&e->k, &k, sizeof k)) { pe = e; break; }
     }
     if (!pe) return 0;
-    int st = __atomic_load_n(&pe->state, __ATOMIC_ACQUIRE);
-    if (st == PIPE_FAILED) return 0;              // asked for once, and it could not be built
-    // An auxiliary texture may be filled once, so its draw cannot be skipped for later; see above.
-    int to_texture = !screen && !pipe_skip_texture && target_is_aux_texture(s);
-    if (st == PIPE_PENDING) {
-        if (!to_texture && present_count - pe->requested_frame < pipe_deadline_frames) {
-            // This is the whole change: the frame goes on without this draw.
-            pe->skipped++; pipe_draws_skipped++;
-            return 0;
-        }
-        // Past the deadline, wait for it rather than skip it forever. The compile is already
-        // running, so this is its tail rather than the whole cost.
-        //
-        // The wait is bounded twice over: by what is left of this frame's budget, and by the
-        // frame count it is allowed to go overdue again afterwards. This runs with the backend's
-        // own lock held, on the thread that presents, so an unbounded wait on work another thread
-        // owes is a way to stop the game altogether -- which is exactly what happened once, when
-        // the queue could not get a thread. Giving up costs another stretch of a missing object
-        // and nothing else.
-        uint64_t budget = pipe_wait_spent < pipe_wait_budget_ns ? pipe_wait_budget_ns - pipe_wait_spent : 0;
-        if (to_texture) budget = pipe_texture_wait_ns;       // not charged to the frame: this draw is not coming back
-        if (!budget) { pe->skipped++; pipe_draws_skipped++; return 0; }
-        uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        pthread_mutex_lock(&pipe_lock);
-        struct timespec until;
-        clock_gettime(CLOCK_REALTIME, &until);
-        until.tv_nsec += (long)(budget % 1000000000ull); until.tv_sec += (time_t)(budget / 1000000000ull);
-        if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
-        while (__atomic_load_n(&pe->state, __ATOMIC_RELAXED) == PIPE_PENDING)
-            if (pthread_cond_timedwait(&pipe_cond, &pipe_lock, &until) == ETIMEDOUT) break;
-        pthread_mutex_unlock(&pipe_lock);
-        uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0;
-        stall_ns += dt; pipe_wait_ns += dt; pipe_waits++; pipe_wait_spent += dt;
-        st = __atomic_load_n(&pe->state, __ATOMIC_ACQUIRE);
-        fprintf(stderr, "[metal] the frame waited %.1f ms for a pipeline it had been without for "
-                "%llu frames (%u draws skipped)%s\n", (double)dt / 1e6,
-                (unsigned long long)(present_count - pe->requested_frame), pe->skipped,
-                st == PIPE_PENDING ? " and gave up for now" : "");
-        // Having given up, go back to skipping for another deadline's worth of frames rather
-        // than waiting a second on every draw from here on: a job that is never going to finish
-        // would otherwise cost a second a draw, which is far worse than the hitch being fixed.
-        if (st == PIPE_PENDING) pe->requested_frame = present_count;
-        if (st != PIPE_READY) return 0;
-    }
-    __unsafe_unretained HShader *vs = screen?screen_shader(0):host_shader(s->vs), *ps = screen?screen_shader(1):host_shader(s->ps);
+    if (pe->state == PIPE_FAILED) return 0;         // tried once, and it could not be built
+    __unsafe_unretained HShader *vs = screen ? screen_shader(0) : host_shader(s->vs);
+    __unsafe_unretained HShader *ps = screen ? screen_shader(1) : host_shader(s->ps);
     if (!vs || !ps) return 0;
-    if (st == PIPE_EMPTY) {
-        // miss: link the stages, describe vertices, and ask for the pipeline
+    if (pe->state == PIPE_EMPTY) {
+        // Miss: compile any missing shader variant and build the pipeline synchronously now.
         uint16_t extra[16]; int ne = 0;
         for (int i = 0; i < ps->info.n_io; i++) {
             int found = 0;
@@ -1832,8 +1575,8 @@ static int setup_draw(D3DState *s) {
             if (!found && ne < 16) extra[ne++] = ps->info.io_keys[i];
         }
         uint32_t vkey = shader_var_key(extra, ne, 0), pkey = shader_var_key(NULL, 0, k.depth_mask);
-        id<MTLFunction> vf = screen?screen_function(0):shader_var_find(vs, vkey);
-        id<MTLFunction> pf = screen?screen_function(1):shader_var_find(ps, pkey);
+        id<MTLFunction> vf = screen ? screen_function(0) : shader_var_find(vs, vkey);
+        id<MTLFunction> pf = screen ? screen_function(1) : shader_var_find(ps, pkey);
         if (screen && (!vf || !pf)) return 0;        // its own inline library failed to compile
         NSMutableString *unused = [NSMutableString string];
         uint32_t streams;
@@ -1866,46 +1609,27 @@ static int setup_draw(D3DState *s) {
         pd.rasterSampleCount = k.samples ? k.samples : 1;
         pe->k = k; pe->streams = streams;
 
-        StageReq vq = {0}, pq = {0};
         if (!screen) {
-            vq.code = G32(OBJ_F(s->vs, 0)); vq.ntok = G32(OBJ_F(s->vs, 1)); vq.key = vkey;
-            vq.info = vs->info; vq.info.depth_mask_in = 0;
-            vq.n_extra = ne; memcpy(vq.extra, extra, sizeof vq.extra);
-            pq.code = G32(OBJ_F(s->ps, 0)); pq.ntok = G32(OBJ_F(s->ps, 1)); pq.key = pkey;
-            pq.info = ps->info; pq.info.depth_mask_in = k.depth_mask;
-            if (!vf) vq.tok = tok_copy(vq.code, vq.ntok);
-            if (!pf) pq.tok = tok_copy(pq.code, pq.ntok);
+            if (!vf) {
+                uint32_t vc = G32(OBJ_F(s->vs, 0)), vn = G32(OBJ_F(s->vs, 1));
+                SMInfo vinfo = vs->info; vinfo.depth_mask_in = 0;
+                vf = shader_compile(vs, (const uint32_t *)(void *)(MEM + vc), vn, vinfo, ne ? extra : NULL, ne, vkey, vc, 1);
+            }
+            if (!pf) {
+                uint32_t pc = G32(OBJ_F(s->ps, 0)), pn = G32(OBJ_F(s->ps, 1));
+                SMInfo pinfo = ps->info; pinfo.depth_mask_in = k.depth_mask;
+                pf = shader_compile(ps, (const uint32_t *)(void *)(MEM + pc), pn, pinfo, NULL, 0, pkey, pc, 1);
+            }
         }
-        // Both variants already compiled means the only work left is the back-end build, which a
-        // whole session's worth of measures at 68 ms in total -- small enough that doing it here
-        // costs less than a frame of the object being missing. A variant that still needs its MSL
-        // compiled is the expensive case, and that one always goes elsewhere.
-        //
-        // The movie player's fixed-function pipeline also stays here: there is one of it, its
-        // shaders are a dozen inline lines, and a skipped frame of an intro video is a black
-        // screen rather than one missing object.
-        int cheap = pipe_cheap_now();
-        int here = screen || pipe_sync_mode || (vf && pf) || cheap || to_texture;
-        if (to_texture && !(vf && pf) && !pipe_sync_mode && !cheap && pipe_texture_builds++ < 16)
-            fprintf(stderr, "[metal] a draw into a %ux%u texture needed a pipeline that was not built: building it on the "
-                    "frame's thread rather than skipping a draw nothing will repeat\n",
-                    G32(OBJ_F(s->rt[0], S_W)), G32(OBJ_F(s->rt[0], S_H)));
-        if (cheap && !screen && !pipe_sync_mode && !(vf && pf)) pipe_inline_draws++;
-        if (here) {
-            if (!vf) vf = shader_compile(vs, vq.tok, vq.ntok, vq.info, ne ? extra : NULL, ne, vkey, vq.code, 1);
-            if (!pf) pf = shader_compile(ps, pq.tok, pq.ntok, pq.info, NULL, 0, pkey, pq.code, 1);
-            free(vq.tok); free(pq.tok);
-            if (!vf || !pf) { __atomic_store_n(&pe->state, PIPE_FAILED, __ATOMIC_RELEASE); return 0; }
-            pd.vertexFunction = vf; pd.fragmentFunction = pf;
-            id<MTLRenderPipelineState> pso = pipe_build(pd, 1);
-            pipe_publish(pe, pso);
-            if (!pso) return 0;
-            if(screen)fprintf(stderr,"[metal] screen FVF pipeline ready fvf=%#x stride=%u\n",s->fvf,s->stream_stride[0]);
-        } else {
-            pipe_request(pe, pd, vs, vq, vf, ps, pq, pf);
-            pe->skipped = 1; pipe_draws_skipped++;
-            return 0;
-        }
+        if (!vf || !pf) { pe->state = PIPE_FAILED; return 0; }
+        pd.vertexFunction = vf; pd.fragmentFunction = pf;
+        id<MTLRenderPipelineState> pso = pipe_build(pd);
+        if (!pso) { pe->state = PIPE_FAILED; return 0; }
+        [pipe_keep addObject:pso];
+        pe->pso = pso;
+        pe->state = PIPE_READY;
+        pipe_count++;
+        if(screen)fprintf(stderr,"[metal] screen FVF pipeline ready fvf=%#x stride=%u\n",s->fvf,s->stream_stride[0]);
     }
     if (!pe->pso) return 0;
     if (ec.pso != pe->pso) { [enc setRenderPipelineState:pe->pso]; ec.pso = pe->pso; }
@@ -2332,7 +2056,7 @@ static void prewarm_shader(uint32_t o) {
         NSString *rsrc = shader_cold_tag()[0] ? [NSString stringWithFormat:@"%s%s", rmsl, shader_cold_tag()]
                                               : [NSString stringWithUTF8String:rmsl];
         free(rmsl);
-        pipe_post(^{ (void)[dev newLibraryWithSource:rsrc options:copts error:nil]; }, 0);
+        warm_post(^{ (void)[dev newLibraryWithSource:rsrc options:copts error:nil]; });
         return;
     }
     HShader *h = host_shader(o);                       // also reflects, and owns the variant cache
@@ -2345,14 +2069,14 @@ static void prewarm_shader(uint32_t o) {
     uint32_t key = shader_var_key(NULL, 0, 0);
     static uint32_t warmed;
     uint32_t mine = ++warmed;
-    pipe_post(^{
+    warm_post(^{
         uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         (void)shader_compile(h, tok, ntok, info, NULL, 0, key, code, 0);
         uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
         if (dt > 40000000) fprintf(stderr, "[metal] prewarm %u: %.0f ms (%s)\n", mine, (double)dt / 1e6,
                                    info.is_ps ? "ps" : "vs");
         free(tok);
-    }, 0);
+    });
 }
 static void d3d_backend_created_impl(uint32_t o) {
     if (o && (OBJ_KIND(o) == K_VS || OBJ_KIND(o) == K_PS)) prewarm_shader(o);
@@ -2878,28 +2602,9 @@ void d3d_backend_init(D3DState *s) {
         copts.mathMode = MTLMathModeSafe;
     }
 
-    // Pipelines are built at USER_INITIATED rather than UTILITY because a draw is waiting on the
-    // result: the sooner it lands, the fewer frames it is missing from. Three at a time, so the
-    // compiles cannot take the frame's own cores away from it.
-    { const char *w = getenv("FNV_PIPELINE_JOBS"); if (w && atoi(w) > 0) pipe_pump_max = atoi(w); }
     { const char *w = getenv("FNV_PREWARM_JOBS"); if (w && atoi(w) > 0) warm_pump_max = atoi(w); }
-    pipe_sync_mode = getenv("FNV_PIPELINE_SYNC") != NULL;
-    pipe_skip_texture = getenv("FNV_PIPELINE_SKIP_TEXTURE") != NULL;
     trace_shaders = getenv("FNV_TRACE_SHADERS") != NULL;
-    { const char *d = getenv("FNV_PIPELINE_DEADLINE_FRAMES");
-      if (d) pipe_deadline_frames = (uint64_t)atoll(d); }
-    { const char *w = getenv("FNV_PIPELINE_WAIT_MS");
-      if (w) pipe_wait_budget_ns = (uint64_t)(atof(w) * 1e6); }
-    // Above this average cost a pipeline is worth avoiding on the frame's thread; below it,
-    // skipping the draw costs the player more than the build would. 0 keeps everything
-    // asynchronous, which is what every measurement before this was taken with.
-    { const char *i = getenv("FNV_PIPELINE_INLINE_MS");
-      if (i) pipe_inline_ns = (uint64_t)(atof(i) * 1e6); }
-    { const char *n = getenv("FNV_PIPELINE_INLINE_AFTER");
-      if (n) pipe_inline_after = (uint64_t)atoll(n); }
-    fprintf(stderr, "[metal] pipelines built %s, deadline %llu frames\n",
-            pipe_sync_mode ? "on the frame's thread (FNV_PIPELINE_SYNC)" : "on background threads",
-            (unsigned long long)pipe_deadline_frames);
+    fprintf(stderr, "[metal] pipelines built synchronously on the frame's thread\n");
     if (bin_archive)
         fprintf(stderr, "[metal] pipeline cache written %s\n",
                 bin_batch ? "every pipeline batch (FNV_PIPELINE_CACHE_BATCH)"
@@ -2947,11 +2652,10 @@ static void d3d_backend_present_impl(D3DState *s) {
         // newLibraryWithSource reported "compile 0.0". The number was real and about the wrong
         // interval. Taken here against the previous Present's reading, the window is exactly
         // the interval perf_add_interval is about to report.
-        { static uint64_t stall_prev, bg_prev, skipped_prev;
+        { static uint64_t stall_prev, bg_prev;
           uint64_t bg = __atomic_load_n(&compile_bg_ns, __ATOMIC_RELAXED);
           last_frame.compile = stall_ns - stall_prev;             stall_prev = stall_ns;
-          last_frame.compile_bg = bg - bg_prev;                   bg_prev = bg;
-          last_frame.skipped = pipe_draws_skipped - skipped_prev; skipped_prev = pipe_draws_skipped; }
+          last_frame.compile_bg = bg - bg_prev;                   bg_prev = bg; }
         // Same reasoning as the reads below: the wait report hands out deltas since its last
         // call, so it has to be called every frame or a slow frame inherits the quiet ones.
         { extern int host_wait_report(char *, size_t) __attribute__((weak));
@@ -3020,8 +2724,7 @@ static void d3d_backend_present_impl(D3DState *s) {
         frame_perf.presents++;
         if (ring_off > frame_perf.upload_peak) frame_perf.upload_peak = ring_off;
         last_frame.number = s->frames + 1;
-        present_count = s->frames + 1;      // what the pipeline deadline counts
-        pipe_wait_spent = 0;                // and this frame's budget for waiting on one
+        present_count = s->frames + 1;
         last_frame.present = present_end - present_start;
         last_frame.drawable = frame_perf.drawable_ns - frame_drawable0;
         last_frame.inflight = frame_perf.inflight_ns - frame_inflight0;

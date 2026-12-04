@@ -83,6 +83,9 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
     BOOL _dragging;                  // a drag is under way: the panels are out of its way
 
     UIView *_zone;                   // where a touch takes hold of the stick, shaded under the controls
+    UILabel *_zoneLabel;
+    BOOL _zoneSelected;
+    CGPoint _zoneDragStart;
     UIVisualEffectView *_bar;
     UISegmentedControl *_setPicker;
     UIButton *_resetAll;
@@ -119,10 +122,19 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
     // the panels exist to edit, so they are drawn and hit above them -- a panel that has to
     // sit over one (see PlacePanel) hides the panel's corner, never the control.
     _zone = [UIView new];
-    _zone.userInteractionEnabled = NO;
+    _zone.userInteractionEnabled = YES;
     _zone.layer.cornerRadius = 14;
     _zone.layer.borderWidth = 1.5;
     _zone.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.08];
+    _zoneLabel = [UILabel new];
+    _zoneLabel.text = @"Stick Zone";
+    _zoneLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    _zoneLabel.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.65];
+    [_zone addSubview:_zoneLabel];
+    UIPanGestureRecognizer *zonePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panZone:)];
+    zonePan.maximumNumberOfTouches = 1;
+    [_zone addGestureRecognizer:zonePan];
+    [_zone addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapZone:)]];
     [self.view addSubview:_zone];
     [self buildBar];
     [self buildInspector];
@@ -176,7 +188,7 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
     // The hint is inside the bar. It used to be a label of its own, as wide as the screen,
     // under the bar -- a second strip across every control that happened to sit there.
     _hint = [UILabel new];
-    _hint.text = @"Drag a button or the stick to move it. Tap one to resize or hide it.";
+    _hint.text = @"Drag a button, the stick, or the stick zone to move it. Tap to adjust.";
     _hint.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     _hint.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.85];
     _hint.textAlignment = NSTextAlignmentCenter;
@@ -292,12 +304,14 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
     const FNVControl *stick = FNVLayoutStickControl();
     CGRect zone = FNVLayoutStickZone(stick, set, sp, self.view.bounds);
     _zone.hidden = CGRectIsNull(zone) || !stick || !FNVControlInSet(stick, set);
-    if (!_zone.hidden) _zone.frame = zone;
-    // By kind, not by address: the table is a `static const` array in a header, so every file
-    // that includes it has a copy of its own, and FNVLayoutStickControl() points into the store's.
-    BOOL stickSelected = _selected && _selected.control->kind == FNVControlStick;
-    _zone.layer.borderColor = (stickSelected ? UIColor.systemYellowColor
+    if (!_zone.hidden) {
+        _zone.frame = zone;
+        _zoneLabel.frame = CGRectMake(12, MAX(12, self.view.safeAreaInsets.top + 8),
+                                      MAX(0, zone.size.width - 24), 16);
+    }
+    _zone.layer.borderColor = (_zoneSelected ? UIColor.systemYellowColor
                                              : [UIColor.whiteColor colorWithAlphaComponent:0.28]).CGColor;
+    _zone.layer.borderWidth = _zoneSelected ? 2.5 : 1.5;
     for (FNVEditorDisc *d in _discs) {
         const FNVControl *c = d.control;
         d.hidden = !FNVControlInSet(c, set);
@@ -346,7 +360,7 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
         UIButtonConfiguration *rc = _resetAll.configuration;
         rc.title = compact ? @"Reset" : @"Reset to Defaults";
         _resetAll.configuration = rc;
-        _hint.hidden = compact || _selected != nil;
+        _hint.hidden = compact || _selected != nil || _zoneSelected;
         CGSize fit = [_barStack systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
         CGFloat cost;
         spot = PlacePanel(CGSizeMake(fit.width + 20, fit.height + 16), safe, NO, @[], controls, &cost);
@@ -359,15 +373,17 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
 // far as there is room; either way not of the bar. It used to sit at the bottom centre unless
 // the control being edited was there, and cover whatever else was.
 - (void)placeInspector {
-    _inspector.hidden = _selected == nil;
-    if (!_selected) return;
+    _inspector.hidden = !_selected && !_zoneSelected;
+    if (!_selected && !_zoneSelected) return;
     CGRect safe = [self safeRect];
     BOOL wide = safe.size.height < 520;            // a phone held sideways: two columns, not one
     _inspStack.axis = wide ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
     _inspStack.spacing = wide ? 20 : 8;
     _inspStack.distribution = wide ? UIStackViewDistributionFillEqually : UIStackViewDistributionFill;
     _inspStack.alignment = wide ? UIStackViewAlignmentTop : UIStackViewAlignmentFill;
-    NSArray<NSValue *> *hard = @[ [NSValue valueWithCGRect:_selected.frame], [NSValue valueWithCGRect:_bar.frame] ];
+    NSArray<NSValue *> *hard = _selected
+        ? @[ [NSValue valueWithCGRect:_selected.frame], [NSValue valueWithCGRect:_bar.frame] ]
+        : @[ [NSValue valueWithCGRect:_bar.frame] ];
     NSArray<NSValue *> *soft = [self controlFramesExcept:_selected];
     // On a short screen the widest panel is the shortest, and the narrower ones are what fit
     // between the controls; take the first width that finds a clear place, else the one that
@@ -389,6 +405,7 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
 
 // ---- selection and inspector --------------------------------------------------------------
 - (void)select:(FNVEditorDisc *)d {
+    _zoneSelected = NO;
     _selected = d;
     _hint.hidden = d != nil;
     if (d) [self refreshInspector];
@@ -396,13 +413,40 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
     [self placeChrome];
 }
 
+- (void)selectZone {
+    _selected = nil;
+    _zoneSelected = YES;
+    _hint.hidden = YES;
+    [self refreshInspector];
+    [self layoutDiscs];
+    [self placeChrome];
+}
+
 - (void)refreshInspector {
-    const FNVControl *c = _selected.control;
     FNVLayoutSet set = [self currentSet];
+    NSString *here = set == FNVLayoutSetPlay ? @"Gameplay" : @"Menus";
+    if (_zoneSelected) {
+        _inspTitle.text = @"Stick Zone";
+        _inspSub.text = @"touch area";
+        _sizeSlider.enabled = NO;
+        _sizeSlider.value = 1.0;
+        _sizeValue.text = @"\u2014";
+        _shownLabel.text = [NSString stringWithFormat:@"Show in %@", here];
+        _shown.on = YES;
+        _shown.enabled = NO;
+        _inspNote.text = [NSString stringWithFormat:@"The shaded area is where a touch takes hold of the stick; anywhere else turns the camera. Drag this zone separately from the stick ring. Gameplay and Menus each keep their own position. You are editing %@.", here];
+        _inspNote.hidden = NO;
+        UIButtonConfiguration *rc = _resetOne.configuration;
+        rc.title = [NSString stringWithFormat:@"Reset in %@", here];
+        _resetOne.configuration = rc;
+        _resetOne.enabled = [FNVLayoutStore.shared isStickZoneModifiedInSet:set];
+        return;
+    }
+
+    const FNVControl *c = _selected.control;
     FNVControlOverride o = [FNVLayoutStore.shared overrideForControl:c inSet:set];
     BOOL anchored = FNVControlIsAnchored(c), essential = FNVControlIsEssential(c);
     BOOL both = FNVControlInSet(c, FNVLayoutSetPlay) && FNVControlInSet(c, FNVLayoutSetMenu);
-    NSString *here = set == FNVLayoutSetPlay ? @"Gameplay" : @"Menus";
 
     BOOL stick = c->kind == FNVControlStick;
     _inspTitle.text = [self captionFor:c];
@@ -410,6 +454,7 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
                   : c->modes == FNVModeDrawn ? @"with the weapon drawn"
                   : c->modes == FNVModeMenu ? @"in menus, not on the main menu" : @"";
     CGFloat lo, hi; FNVControlSizeRange(c, &lo, &hi);
+    _sizeSlider.enabled = YES;
     _sizeSlider.minimumValue = (float)lo; _sizeSlider.maximumValue = (float)hi;
     _sizeSlider.value = (float)o.size;
     _sizeValue.text = [NSString stringWithFormat:@"%.0f%%", o.size * 100];
@@ -418,7 +463,7 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
     _shown.enabled = !essential;
 
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
-    if (stick) [notes addObject:@"The shaded area is where a touch takes hold of the stick, and it moves with the stick. A touch anywhere else turns the camera."];
+    if (stick) [notes addObject:@"The shaded area is where a touch takes hold of the stick, and it moves separately from the stick ring. Drag either one on its own. A touch anywhere else turns the camera."];
     if (anchored) [notes addObject:@"Starts beside the game's own tab icon and follows the picture while it is there. Drag it anywhere; Reset puts it back on the icon."];
     if (essential) [notes addObject:stick ? @"Always shown: the character cannot walk without it."
                                           : @"Always shown: it is the only way to accept and go back on the main menu."];
@@ -440,12 +485,13 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
 }
 
 - (void)tapDisc:(UITapGestureRecognizer *)g { [self select:(FNVEditorDisc *)g.view]; }
+- (void)tapZone:(UITapGestureRecognizer *)g { [self selectZone]; }
 - (void)tapBackground:(UITapGestureRecognizer *)g { [self select:nil]; }
 
-// Taps on the bar, the panel and the controls are theirs; only the empty canvas deselects.
+// Taps on the bar, the panel, the controls and the stick zone are theirs; only the empty canvas deselects.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t {
     for (UIView *v = t.view; v && v != self.view; v = v.superview)
-        if (v == _bar || v == _inspector || [v isKindOfClass:FNVEditorDisc.class]) return NO;
+        if (v == _bar || v == _inspector || v == _zone || [v isKindOfClass:FNVEditorDisc.class]) return NO;
     return YES;
 }
 
@@ -487,6 +533,33 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
     _resetOne.enabled = YES;
 }
 
+- (void)panZone:(UIPanGestureRecognizer *)g {
+    FNVLayoutSet set = [self currentSet];
+    CGRect b = self.view.bounds;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        [self setChromeAway:YES];
+        [self selectZone];
+        FNVStickZoneOverride zo = [FNVLayoutStore.shared stickZoneOverrideInSet:set];
+        _zoneDragStart = CGPointMake((zo.hasPosition ? zo.fx : FNV_STICK_ZONE_FRACTION * 0.5) * b.size.width,
+                                     (zo.hasPosition ? zo.fy : 0.5) * b.size.height);
+    }
+    if (g.state != UIGestureRecognizerStateChanged && g.state != UIGestureRecognizerStateBegan) {
+        if (g.state == UIGestureRecognizerStateEnded) [FNVLayoutStore.shared flush];
+        if (_dragging) [self setChromeAway:NO];
+        return;
+    }
+    CGPoint t = [g translationInView:self.view];
+    CGPoint p = CGPointMake(_zoneDragStart.x + t.x, _zoneDragStart.y + t.y);
+    FNVStickZoneOverride o = {
+        YES,
+        b.size.width > 0 ? p.x / b.size.width : FNV_STICK_ZONE_FRACTION * 0.5,
+        b.size.height > 0 ? p.y / b.size.height : 0.5
+    };
+    [FNVLayoutStore.shared setStickZoneOverride:o inSet:set];
+    [self layoutDiscs];
+    _resetOne.enabled = [FNVLayoutStore.shared isStickZoneModifiedInSet:set];
+}
+
 - (void)sizeMoved {
     if (!_selected) return;
     double v = round(_sizeSlider.value / 0.05) * 0.05;
@@ -512,6 +585,13 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
 }
 
 - (void)resetOne {
+    if (_zoneSelected) {
+        [FNVLayoutStore.shared resetStickZoneInSet:[self currentSet]];
+        [self refreshInspector];
+        [self layoutDiscs];
+        [self placeChrome];
+        return;
+    }
     if (!_selected) return;
     [FNVLayoutStore.shared resetControl:_selected.control inSet:[self currentSet]];
     [self refreshInspector];
@@ -530,7 +610,7 @@ static CGRect PlacePanel(CGSize size, CGRect safe, BOOL bottomFirst,
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
         [FNVLayoutStore.shared resetAll];
-        if (self->_selected) [self refreshInspector];
+        if (self->_selected || self->_zoneSelected) [self refreshInspector];
         [self layoutDiscs];
         [self placeChrome];
     }]];

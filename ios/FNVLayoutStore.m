@@ -17,6 +17,7 @@ static NSString *const kLegacyKey = @"fnv.layout.overrides.v1";
 static NSString *const kSetPlay = @"play", *const kSetMenu = @"menu";
 static NSString *const kKeyX = @"x", *const kKeyY = @"y", *const kKeySize = @"size";
 static NSString *const kKeyHide = @"hide";
+static NSString *const kStickZoneKey = @"stickZone";
 static NSString *const kLegacyHidePlay = @"hidePlay", *const kLegacyHideMenu = @"hideMenu";
 
 static const CGFloat kSizeLo = 0.5, kSizeHi = 2.0;
@@ -133,14 +134,16 @@ const FNVControl *FNVLayoutStickControl(void) {
 }
 
 CGRect FNVLayoutStickZone(const FNVControl *c, FNVLayoutSet set, FNVLayoutSpace sp, CGRect bounds) {
+    (void)c; (void)sp;
     CGRect zone = CGRectMake(bounds.origin.x, bounds.origin.y,
                              bounds.size.width * FNV_STICK_ZONE_FRACTION, bounds.size.height);
-    // No position stored (or from the device's profile): the zone nothing has ever moved.
-    // Decided by whether there is a position, not by comparing numbers, so that a ring the
-    // resolver had to clamp on a very small window does not drag the zone with it.
-    if (!c || ![FNVLayoutStore.shared overrideForControl:c inSet:set].hasPosition) return zone;
-    CGPoint home = FNVLayoutDefaultCenter(c, sp), now = FNVLayoutResolve(c, set, sp).center;
-    return CGRectIntersection(CGRectOffset(zone, now.x - home.x, now.y - home.y), bounds);
+    FNVStickZoneOverride o = [FNVLayoutStore.shared stickZoneOverrideInSet:set];
+    if (!o.hasPosition) return zone;
+    CGFloat zw = bounds.size.width * FNV_STICK_ZONE_FRACTION;
+    CGFloat zh = bounds.size.height;
+    CGFloat cx = bounds.origin.x + Clamp(o.fx, 0, 1) * bounds.size.width;
+    CGFloat cy = bounds.origin.y + Clamp(o.fy, 0, 1) * bounds.size.height;
+    return CGRectIntersection(CGRectMake(cx - zw * 0.5, cy - zh * 0.5, zw, zh), bounds);
 }
 
 // ---- the store ----------------------------------------------------------------------------
@@ -267,8 +270,8 @@ static FNVControlOverride DefaultOverride(void) {
 // The device profile's entry and the player's, one dictionary, the player's field winning
 // wherever they both have one. A field the player has no opinion about follows the profile,
 // and a profile with nothing for this control leaves the table's own numbers in place.
-- (NSDictionary *)entryForControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
-    NSString *key = @(c->id), *sk = SetKey(set);
+- (NSDictionary *)entryForKey:(NSString *)key inSet:(FNVLayoutSet)set {
+    NSString *sk = SetKey(set);
     NSDictionary *base = _profile[key][sk], *top = _entries[key][sk];
     if (!base.count) return top ?: @{};
     if (!top.count) return base;
@@ -277,6 +280,30 @@ static FNVControlOverride DefaultOverride(void) {
     if (top[kKeySize]) out[kKeySize] = top[kKeySize];
     if (top[kKeyHide]) out[kKeyHide] = top[kKeyHide];
     return out;
+}
+
+- (NSDictionary *)entryForControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
+    return [self entryForKey:@(c->id) inSet:set];
+}
+
+- (void)storeSetEntry:(NSDictionary *)e forKey:(NSString *)key inSet:(FNVLayoutSet)set {
+    NSString *sk = SetKey(set);
+    NSDictionary *control = _entries[key];
+    if ([e isEqualToDictionary:(control[sk] ?: @{})]) return;   // nothing to write, nothing to clear
+    NSMutableDictionary *merged = [(control ?: @{}) mutableCopy];
+    if (e.count) merged[sk] = e; else [merged removeObjectForKey:sk];
+    if (merged.count) _entries[key] = merged; else [_entries removeObjectForKey:key];
+    [self changed];
+}
+
+- (void)resetKey:(NSString *)key inSet:(FNVLayoutSet)set {
+    NSString *sk = SetKey(set);
+    NSDictionary *control = _entries[key];
+    if (!control[sk]) return;
+    NSMutableDictionary *merged = [control mutableCopy];
+    [merged removeObjectForKey:sk];
+    if (merged.count) _entries[key] = merged; else [_entries removeObjectForKey:key];
+    [self changed];
 }
 
 - (FNVControlOverride)overrideForControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
@@ -311,13 +338,7 @@ static FNVControlOverride DefaultOverride(void) {
     if (fabs(size - baseSize) > 0.005) e[kKeySize] = @(size);
     if (!FNVControlIsEssential(c) && o.hidden != [base[kKeyHide] boolValue]) e[kKeyHide] = @(o.hidden);
 
-    NSString *key = @(c->id), *sk = SetKey(set);
-    NSDictionary *control = _entries[key];
-    if ([e isEqualToDictionary:(control[sk] ?: @{})]) return;   // nothing to write, nothing to clear
-    NSMutableDictionary *merged = [(control ?: @{}) mutableCopy];
-    if (e.count) merged[sk] = e; else [merged removeObjectForKey:sk];
-    if (merged.count) _entries[key] = merged; else [_entries removeObjectForKey:key];
-    [self changed];
+    [self storeSetEntry:e forKey:@(c->id) inSet:set];
 }
 
 // Reset means "no opinion", so the entry goes away and whatever is underneath -- the device
@@ -325,13 +346,38 @@ static FNVControlOverride DefaultOverride(void) {
 // override saying "size 1.0, shown", which on a device with a profile is a different layout
 // from the one the player asked to go back to.
 - (void)resetControl:(const FNVControl *)c inSet:(FNVLayoutSet)set {
-    NSString *key = @(c->id), *sk = SetKey(set);
-    NSDictionary *control = _entries[key];
-    if (!control[sk]) return;
-    NSMutableDictionary *merged = [control mutableCopy];
-    [merged removeObjectForKey:sk];
-    if (merged.count) _entries[key] = merged; else [_entries removeObjectForKey:key];
-    [self changed];
+    [self resetKey:@(c->id) inSet:set];
+}
+
+- (FNVStickZoneOverride)stickZoneOverrideInSet:(FNVLayoutSet)set {
+    FNVStickZoneOverride o = { NO, 0, 0 };
+    NSDictionary *e = [self entryForKey:kStickZoneKey inSet:set];
+    if (e[kKeyX] && e[kKeyY]) {
+        o.hasPosition = YES;
+        o.fx = [e[kKeyX] doubleValue];
+        o.fy = [e[kKeyY] doubleValue];
+    }
+    return o;
+}
+
+- (void)setStickZoneOverride:(FNVStickZoneOverride)o inSet:(FNVLayoutSet)set {
+    NSDictionary *base = _profile[kStickZoneKey][SetKey(set)];
+    NSMutableDictionary *e = [NSMutableDictionary dictionary];
+    if (o.hasPosition && isfinite(o.fx) && isfinite(o.fy)) {
+        CGFloat fx = Clamp(o.fx, 0, 1), fy = Clamp(o.fy, 0, 1);
+        BOOL same = base[kKeyX] && fabs(fx - [base[kKeyX] doubleValue]) < 0.0005 &&
+                                   fabs(fy - [base[kKeyY] doubleValue]) < 0.0005;
+        if (!same) { e[kKeyX] = @(fx); e[kKeyY] = @(fy); }
+    }
+    [self storeSetEntry:e forKey:kStickZoneKey inSet:set];
+}
+
+- (void)resetStickZoneInSet:(FNVLayoutSet)set {
+    [self resetKey:kStickZoneKey inSet:set];
+}
+
+- (BOOL)isStickZoneModifiedInSet:(FNVLayoutSet)set {
+    return _entries[kStickZoneKey][SetKey(set)] != nil;
 }
 
 - (void)resetAll {

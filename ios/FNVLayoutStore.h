@@ -58,11 +58,12 @@
 // rest, which is what lets the editor pick it up: nothing here is special-cased on disk, so a
 // layout written before the stick was an entry is read unchanged -- it has no "stick" key, and
 // a control with no key is the table's default -- and the key stayed fnv.layout.overrides.v2.
-// What differs is how the entry is read. Its position is where the ring rests, its size
-// multiplies the Movement stick radius setting rather than the global control size, and the
-// area a finger has to land in to take hold of it -- the ZONE, FNVLayoutStickZone -- follows
-// it. The overlay's touch handling and the editor both ask for the zone here, so there is one
-// definition of where the stick listens and the editor can draw it.
+// What differs is how the entry is read. Its position is where the ring rests, and its size
+// multiplies the Movement stick radius setting rather than the global control size. The touch
+// area a finger lands in to take hold of it -- the ZONE, FNVLayoutStickZone -- is positioned
+// independently of the stick ring so the player can move the ring and its zone separately. The
+// overlay's touch handling and the editor both ask for the zone here, so there is one
+// definition of where the stick listens and the editor can draw and move it.
 //
 // Main thread only.
 
@@ -88,6 +89,12 @@ typedef struct {
     CGFloat size;              // multiplier on the table radius; 1 is the table's own
     BOOL hidden;               // in this set only
 } FNVControlOverride;
+
+// One layout's worth of position changes to the stick's touch zone.
+typedef struct {
+    BOOL hasPosition;
+    CGFloat fx, fy;            // unclipped centre, as a fraction of view bounds, when hasPosition
+} FNVStickZoneOverride;
 
 // Everything the resolver needs to know about the view it is placing controls in.
 typedef struct {
@@ -123,11 +130,9 @@ const FNVControl *FNVLayoutStickControl(void);
 // The part of `bounds` (the whole view, not the safe area) in which a touch that is not on a
 // button takes hold of the stick; every other touch turns the camera. Untouched it is the
 // left FNV_STICK_ZONE_FRACTION of the view, top to bottom, which is what the overlay used
-// before the stick could be moved. Once the player has moved the stick, that rectangle is
-// carried along by however far the ring moved from the table's home and cut to the view, so
-// the ring always rests inside its own zone and moving the stick one way never takes the
-// zone away from a thumb that follows it. Size does not change the zone, only the ring. The
-// result is CGRectNull if the zone has been carried entirely off the view.
+// before the stick could be moved. Moving the stick zone stores a separate override in
+// FNVLayoutStore (independent of the stick ring's position or size) and places the same-sized
+// rectangle around that centre, clipped to `bounds`.
 CGRect FNVLayoutStickZone(const FNVControl *stick, FNVLayoutSet set, FNVLayoutSpace space, CGRect bounds);
 
 @interface FNVLayoutStore : NSObject
@@ -138,6 +143,12 @@ CGRect FNVLayoutStickZone(const FNVControl *stick, FNVLayoutSet set, FNVLayoutSp
 // "reset" and "set it back by hand" leave the same thing behind.
 - (void)setOverride:(FNVControlOverride)o forControl:(const FNVControl *)c inSet:(FNVLayoutSet)set;
 - (void)resetControl:(const FNVControl *)c inSet:(FNVLayoutSet)set;   // this layout only
+
+- (FNVStickZoneOverride)stickZoneOverrideInSet:(FNVLayoutSet)set;
+- (void)setStickZoneOverride:(FNVStickZoneOverride)o inSet:(FNVLayoutSet)set;
+- (void)resetStickZoneInSet:(FNVLayoutSet)set;
+- (BOOL)isStickZoneModifiedInSet:(FNVLayoutSet)set;
+
 - (void)resetAll;                       // back to the table, for both sets
 - (BOOL)hasAnyOverrides;
 - (BOOL)isModifiedControl:(const FNVControl *)c inSet:(FNVLayoutSet)set;
