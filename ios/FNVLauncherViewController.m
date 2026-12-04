@@ -321,6 +321,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 }
 
 - (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [self stopQRPolling];
     [_downloader cancel];
     [_steamClient disconnect];
@@ -406,6 +407,22 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     [self setupBackgroundViews];
     [self setupForegroundLayout];
     [self refreshGameState];
+
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleWillEnterForeground)
+                                               name:UIApplicationWillEnterForegroundNotification
+                                             object:nil];
+}
+
+- (void)handleWillEnterForeground {
+    if (self.downloader || self.unpackingInFlight || self.gameState == FNVLauncherGameStateReady) {
+        return;
+    }
+    FNVLauncherGameState next = FNVLauncherInspectGameRoot(self.gameRoot, self.expectedExeSHA256, NULL);
+    if (next != self.gameState) {
+        self.steamSetupActive = NO;
+        [self refreshGameState];
+    }
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -712,9 +729,9 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
             self.stateDetailMessage ?: @"TESV.exe version mismatch."];
     } else if (showSteamCard) {
         self.guideLabel.text =
-            @"1. Open Steam Mobile App on your phone.\n"
-            @"2. Scan the QR code (or tap Open in Steam App).\n"
-            @"3. We verify Skyrim (2011) ownership and download directly into Documents/Skyrim.";
+            @"Install Skyrim (2011) in either way:\n\n"
+            @"• Steam QR: Scan the code with the Steam Mobile App (or tap Open in Steam App) to verify ownership and download.\n\n"
+            @"• Manual PC Copy (no Steam sign-in): Transfer your own purchased PC copy of Skyrim (2011) into Files → On My iPad / iPhone → Skyrim (Documents/Skyrim), then tap Recheck Folder.";
     }
 
     if (unpacking && self.unpackingInFlight) {
@@ -806,11 +823,12 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
             errText = [NSString stringWithFormat:@"Could not replace TESV.exe (%s)", strerror(errno)];
             [fm removeItemAtPath:tmpPath error:NULL];
         }
-        dispatch_async(dispatch_get_main_queue(), ^{
+            dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
             if (!s) return;
             s.unpackingInFlight = NO;
             if (ok) {
+                [fm removeItemAtURL:[root URLByAppendingPathComponent:@".steam_download_state.json"] error:NULL];
                 [s refreshGameState];
             } else {
                 s.unpackLabel.text = errText ?: @"Could not unpack TESV.exe.";

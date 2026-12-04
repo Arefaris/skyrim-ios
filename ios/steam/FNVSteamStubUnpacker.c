@@ -298,7 +298,9 @@ static bool scan_ep_stub_params(const uint8_t *code, size_t max_len, uint32_t im
         }
 
         // Common prologue/stub instructions before the movs
-        if ((op >= 0x50 && op <= 0x5F) || op == 0x90 || op == 0xC3 || op == 0xCC) {
+        if ((op >= 0x50 && op <= 0x5F) || op == 0x90 || op == 0xC3 || op == 0xCC ||
+            op == 0xA4 || op == 0xA5 || op == 0xAA || op == 0xAB ||
+            op == 0xFC || op == 0xFD) {
             continue;
         }
         if (op == 0x8B || op == 0x89 || op == 0x8D || op == 0x81 || op == 0x83 ||
@@ -633,7 +635,6 @@ bool fnv_steamstub_unpack_file(const char *src_path, const char *dst_path,
     // Step 6: Realign sections, update NT headers, and write atomically
     for (uint16_t i = 0; i < num_sec; i++) {
         secs[i].VirtualAddress = align_up(secs[i].VirtualAddress, sec_align);
-        secs[i].VirtualSize = align_up(secs[i].VirtualSize, sec_align);
         secs[i].PointerToRawData = align_up(secs[i].PointerToRawData, file_align);
         secs[i].SizeOfRawData = align_up(secs[i].SizeOfRawData, file_align);
     }
@@ -663,8 +664,23 @@ bool fnv_steamstub_unpack_file(const char *src_path, const char *dst_path,
     }
 
     bool write_ok = true;
-    // DOS header + DOS stub up to lfanew
-    if (fwrite(file_data, 1, lfanew, out) != lfanew) write_ok = false;
+    // DOS header + DOS stub up to lfanew (clear Valve VLV\0 DOS stub if present)
+    if (lfanew > 0x40u && memcmp(file_data + 0x40u, "VLV\0", 4) == 0) {
+        if (fwrite(file_data, 1, 0x40u, out) != 0x40u) {
+            write_ok = false;
+        } else {
+            size_t stub_zeros = (size_t)lfanew - 0x40u;
+            uint8_t *zeros = (uint8_t *)calloc(1u, stub_zeros);
+            if (!zeros) {
+                write_ok = false;
+            } else {
+                if (fwrite(zeros, 1, stub_zeros, out) != stub_zeros) write_ok = false;
+                free(zeros);
+            }
+        }
+    } else if (fwrite(file_data, 1, lfanew, out) != lfanew) {
+        write_ok = false;
+    }
     if (write_ok && fwrite(nt_buf, 1, nt_sz, out) != nt_sz) write_ok = false;
     free(nt_buf);
 

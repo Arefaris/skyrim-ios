@@ -317,7 +317,7 @@ static void XteaEncryptPass1(uint8_t *buf, size_t len, const uint32_t keys[4]) {
 static void TestSteamStubUnpacker(NSString *fixtureDir) {
     // Build a synthetic PE32 wrapped by SteamStub Variant 2.1 with .text, .rdata, .bind
     const uint32_t imageBase = 0x00400000u;
-    const uint32_t textRVA = 0x1000u, textRawOff = 0x400u, textSz = 0x200u;
+    const uint32_t textRVA = 0x1000u, textRawOff = 0x400u, textVSz = 0x1F0u, textSz = 0x200u;
     const uint32_t rdataRVA = 0x2000u, rdataRawOff = 0x600u, rdataSz = 0x200u;
     const uint32_t bindRVA = 0x3000u, bindRawOff = 0x800u, bindSz = 0x800u;
     const uint32_t epRVA = 0x3020u, oepRVA = 0x1040u;
@@ -422,6 +422,7 @@ static void TestSteamStubUnpacker(NSString *fixtureDir) {
     NSMutableData *pe = [NSMutableData dataWithLength:bindRawOff + bindSz];
     uint8_t *p = (uint8_t *)pe.mutableBytes;
     Wr16(p, 0x5A4Du);                 // MZ
+    memcpy(p + 0x40u, "VLV\0\x01\x00\x00\x00\xAA\xBB\xCC\xDD", 12);
     Wr32(p + 0x3Cu, 0x80u);           // lfanew
     Wr32(p + 0x80u, 0x00004550u);     // PE\0\0
     Wr16(p + 0x84u, 0x014Cu);         // Machine i386
@@ -438,7 +439,7 @@ static void TestSteamStubUnpacker(NSString *fixtureDir) {
 
     uint8_t *secTbl = p + 0x98u + 0xE0u;
     memcpy(secTbl + 0,  ".text\0\0\0", 8);
-    Wr32(secTbl + 8,  textSz); Wr32(secTbl + 12, textRVA); Wr32(secTbl + 16, textSz); Wr32(secTbl + 20, textRawOff);
+    Wr32(secTbl + 8,  textVSz); Wr32(secTbl + 12, textRVA); Wr32(secTbl + 16, textSz); Wr32(secTbl + 20, textRawOff);
     memcpy(secTbl + 40, ".rdata\0\0", 8);
     Wr32(secTbl + 48, rdataSz); Wr32(secTbl + 52, rdataRVA); Wr32(secTbl + 56, rdataSz); Wr32(secTbl + 60, rdataRawOff);
     memcpy(secTbl + 80, ".bind\0\0\0", 8);
@@ -460,8 +461,10 @@ static void TestSteamStubUnpacker(NSString *fixtureDir) {
     epStub[sOff + 0] = 0xC7; epStub[sOff + 1] = 0x05; Wr32(epStub + sOff + 2, 0x00403500u); Wr32(epStub + sOff + 6, imageBase + bindRVA + 0x100u);
     // mov ecx, sizeof(stubHdr)/4 (B9 <imm32>)
     epStub[sOff + 10] = 0xB9; Wr32(epStub + sOff + 11, sizeof(stubHdr) / 4u);
+    // rep movsd (F3 A5)
+    epStub[sOff + 15] = 0xF3; epStub[sOff + 16] = 0xA5;
     // mov [mem], initXorKey (C7 05 <mem> <initXorKey>)
-    epStub[sOff + 15] = 0xC7; epStub[sOff + 16] = 0x05; Wr32(epStub + sOff + 17, 0x00403504u); Wr32(epStub + sOff + 21, initXorKey);
+    epStub[sOff + 17] = 0xC7; epStub[sOff + 18] = 0x05; Wr32(epStub + sOff + 19, 0x00403504u); Wr32(epStub + sOff + 23, initXorKey);
 
     memcpy(p + bindRawOff + 0x100u, stubHdr, sizeof(stubHdr));
     memcpy(p + bindRawOff + 0x200u, payload, sizeof(payload));
@@ -484,8 +487,14 @@ static void TestSteamStubUnpacker(NSString *fixtureDir) {
         uint16_t outSecs = (uint16_t)op[0x86] | ((uint16_t)op[0x87] << 8);
         uint32_t outOEP = Rd32(op + 0x98u + 16);
         uint32_t outChk = Rd32(op + 0x98u + 64);
-        CHECK(outSecs == 2 && outOEP == oepRVA && outChk == 0,
-              "unpacked PE headers mismatch (secs=%u oep=%#x chk=%u)", outSecs, outOEP, outChk);
+        uint32_t outTextVSz = Rd32(op + 0x98u + 0xE0u + 8);
+        BOOL stubCleared = YES;
+        for (size_t k = 0x40; k < 0x80; k++) {
+            if (op[k] != 0) { stubCleared = NO; break; }
+        }
+        CHECK(outSecs == 2 && outOEP == oepRVA && outChk == 0 && outTextVSz == textVSz && stubCleared,
+              "unpacked PE headers mismatch (secs=%u oep=%#x chk=%u vSz=%#x cleared=%d)",
+              outSecs, outOEP, outChk, outTextVSz, stubCleared);
         CHECK(memcmp(op + textRawOff, origText, textSz) == 0, "decrypted .text mismatch");
     }
 }
