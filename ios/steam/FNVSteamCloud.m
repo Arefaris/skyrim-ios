@@ -4,7 +4,6 @@
 #import "FNVSteamChunk.h"
 #import "FNVProtobuf.h"
 #import "../FNVSettings.h"
-#import "../FNVSaveSync.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <UIKit/UIKit.h>
 
@@ -735,9 +734,6 @@ static NSString *HTTPMethodName(int32_t code) {
 
             NSFileManager *fm = NSFileManager.defaultManager;
             [fm createDirectoryAtURL:localDir withIntermediateDirectories:YES attributes:nil error:NULL];
-            if ([FNVSaveSync shared].localSavesDirectory) {
-                [[FNVSaveSync shared] syncSynchronously];
-            }
 
             FNVSteamClient *client = [FNVSteamClient new];
             dispatch_semaphore_t connSem = dispatch_semaphore_create(0);
@@ -905,11 +901,6 @@ static NSString *HTTPMethodName(int32_t code) {
                    (unsigned long)report.selectedCount];
             [[NSUserDefaults standardUserDefaults] setObject:summary forKey:kCloudLastSummaryKey];
             fprintf(stderr, "[steam-cloud] %s\n", summary.UTF8String);
-
-            if ([FNVSaveSync shared].localSavesDirectory &&
-                (report.downloadedCount > 0 || report.uploadedCount > 0)) {
-                [[FNVSaveSync shared] syncSynchronously];
-            }
 
             self.syncing = NO;
             if (completion) {

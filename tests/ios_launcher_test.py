@@ -104,7 +104,6 @@ def main():
             root / 'ios/steam/FNVSteamAuthStore.m',
             root / 'ios/steam/FNVSteamCloud.m',
             root / 'ios/FNVLauncherViewController.m',
-            root / 'ios/FNVSaveSync.m',
             root / 'ios/FNVSettings.m',
             root / 'ios/FNVGameGraphics.m',
             root / 'ios/FNVSettingsViewController.m',

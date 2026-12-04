@@ -10,7 +10,6 @@
 #import "FNVSteamClient.h"
 #import "FNVSteamDownloader.h"
 #import "FNVLauncherViewController.h"
-#import "FNVSaveSync.h"
 #import "FNVSteamCloud.h"
 #import "FNVSettings.h"
 
@@ -576,58 +575,7 @@ static void TestLauncherInspectionAndUI(NSString *fixtureDir) {
     CHECK(played, "playTapped did not invoke playCallback");
 }
 
-#pragma mark - 7. Persistent Sibling Save Sync
-
-static void TestSaveSync(NSString *fixtureDir) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *parent = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"sync_parent"] isDirectory:YES];
-    NSURL *root1 = [parent URLByAppendingPathComponent:@"Skyrim" isDirectory:YES];
-    [fm createDirectoryAtURL:root1 withIntermediateDirectories:YES attributes:nil error:NULL];
-
-    FNVSaveSync *sync = [FNVSaveSync shared];
-    [sync configureWithGameRoot:root1];
-    NSURL *local1 = sync.localSavesDirectory;
-    NSURL *sibling = sync.siblingSavesDirectory;
-    CHECK(local1 != nil && sibling != nil, "save sync directories nil");
-    CHECK([sibling.path isEqualToString:[parent URLByAppendingPathComponent:@"Saves"].path],
-          "sibling Saves path mismatch: %s", sibling.path.UTF8String);
-
-    NSURL *s1 = [local1 URLByAppendingPathComponent:@"Save1.ess"];
-    [[@"OLD_OR_V1" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:s1 atomically:YES];
-    NSDate *t100 = [NSDate dateWithTimeIntervalSince1970:1700000100.0];
-    [fm setAttributes:@{NSFileModificationDate: t100} ofItemAtPath:s1.path error:NULL];
-
-    // Non-save file should be ignored by sync
-    [[@"ignore" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:[local1 URLByAppendingPathComponent:@"notes.txt"] atomically:YES];
-
-    NSURL *s2 = [sibling URLByAppendingPathComponent:@"Save2.ess"];
-    [[@"EXT_SAVE2" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:s2 atomically:YES];
-    [fm setAttributes:@{NSFileModificationDate: t100} ofItemAtPath:s2.path error:NULL];
-
-    FNVSaveSyncReport *r1 = [sync syncSynchronously];
-    CHECK(!r1.error && r1.pushedCount == 1 && r1.pulledCount == 1 && r1.totalLocalSaves == 2,
-          "initial sync mismatch: push=%lu pull=%lu total=%lu",
-          (unsigned long)r1.pushedCount, (unsigned long)r1.pulledCount, (unsigned long)r1.totalLocalSaves);
-    CHECK([fm fileExistsAtPath:[sibling URLByAppendingPathComponent:@"Save1.ess"].path], "Save1 not pushed to sibling Saves");
-    CHECK(![fm fileExistsAtPath:[sibling URLByAppendingPathComponent:@"notes.txt"].path], "notes.txt should not sync");
-    CHECK([fm fileExistsAtPath:[local1 URLByAppendingPathComponent:@"Save2.ess"].path], "Save2 not pulled from sibling Saves");
-
-    // Second sync should be a no-op
-    FNVSaveSyncReport *r2 = [sync syncSynchronously];
-    CHECK(!r2.error && r2.pushedCount == 0 && r2.pulledCount == 0, "repeat sync was not a no-op");
-
-    // Newer sibling Save1 overwrites older local Save1
-    NSURL *sibS1 = [sibling URLByAppendingPathComponent:@"Save1.ess"];
-    [[@"NEWER_EXT" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:sibS1 atomically:YES];
-    NSDate *t200 = [NSDate dateWithTimeIntervalSince1970:1700000200.0];
-    [fm setAttributes:@{NSFileModificationDate: t200} ofItemAtPath:sibS1.path error:NULL];
-    FNVSaveSyncReport *r3 = [sync syncSynchronously];
-    CHECK(!r3.error && r3.pulledCount == 1 && r3.pushedCount == 0, "newer sibling save not pulled");
-    NSString *gotS1 = [NSString stringWithContentsOfURL:s1 encoding:NSUTF8StringEncoding error:NULL];
-    CHECK([gotS1 isEqualToString:@"NEWER_EXT"], "pulled Save1 content mismatch");
-}
-
-#pragma mark - 8. Steam Cloud Selective Sync & Protobuf Changelist
+#pragma mark - 7. Steam Cloud Selective Sync & Protobuf Changelist
 
 static FNVSteamCloudFile *MakeCloudFile(NSString *name, uint64_t ts, uint32_t state) {
     FNVSteamCloudFile *f = [FNVSteamCloudFile new];
@@ -739,7 +687,6 @@ int main(int argc, char **argv) {
         TestManifestParsing(fixtureDir);
         TestSteamStubUnpacker(fixtureDir);
         TestLauncherInspectionAndUI(fixtureDir);
-        TestSaveSync(fixtureDir);
         TestSteamCloudSelectionAndProto();
     }
     if (failures) {

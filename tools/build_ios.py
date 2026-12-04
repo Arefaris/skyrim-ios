@@ -99,7 +99,6 @@ def main():
     else:
         sources += [I/f for f in (
             'FNVLauncherViewController.m',
-            'FNVSaveSync.m',
             'steam/FNVProtobuf.c',
             'steam/FNVSteamVDF.c',
             'steam/FNVLzmaDec.c',
