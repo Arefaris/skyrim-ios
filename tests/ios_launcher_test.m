@@ -197,6 +197,21 @@ static void TestChunksAndCrypto(NSString *fixtureDir) {
     NSData *gotZip = FNVSteamProcessChunk(encZip, depotKey, (uint32_t)plain.length, shaData, YES, adler, &err);
     CHECK([gotZip isEqualToData:plain], "ZIP process chunk failed: %s", err.localizedDescription.UTF8String);
 
+    for (int iter = 0; iter < 64; iter++) {
+        @autoreleasepool {
+            NSError *loopErr = nil;
+            NSData *decoded = FNVSteamProcessChunk((iter & 1) ? encZip : encVZip,
+                                                   depotKey,
+                                                   (uint32_t)plain.length,
+                                                   shaData,
+                                                   YES,
+                                                   adler,
+                                                   &loopErr);
+            CHECK(decoded != nil && loopErr == nil && [decoded isEqualToData:plain],
+                  "Repeated chunk processing failed at iter %d: %s", iter, loopErr.localizedDescription.UTF8String);
+        }
+    }
+
     // Filename decryption
     NSData *encName = SteamEncryptAES([@"Data\\Meshes\\Actor.nif" dataUsingEncoding:NSUTF8StringEncoding], depotKey, iv);
     NSString *b64Name = [encName base64EncodedStringWithOptions:0];

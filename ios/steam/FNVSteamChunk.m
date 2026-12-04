@@ -55,7 +55,7 @@ NSData *FNVSteamGunzip(NSData *gzData, NSUInteger expectedSize, NSError **error)
     zs.avail_in = (uInt)gzData.length;
 
     NSUInteger cap = expectedSize > 0 ? expectedSize : MAX((NSUInteger)4096, gzData.length * 4);
-    NSMutableData *out = [NSMutableData dataWithLength:cap];
+    NSMutableData *out = [[NSMutableData alloc] initWithLength:cap];
     int status = Z_OK;
     do {
         if (zs.total_out >= out.length) {
@@ -97,7 +97,7 @@ NSData *FNVSteamDecryptData(NSData *encrypted, NSData *depotKey, NSError **error
     }
 
     size_t cipherLen = encrypted.length - kCCBlockSizeAES128;
-    NSMutableData *plain = [NSMutableData dataWithLength:cipherLen + kCCBlockSizeAES128];
+    NSMutableData *plain = [[NSMutableData alloc] initWithLength:cipherLen + kCCBlockSizeAES128];
     size_t plainOut = 0;
     st = CCCrypt(kCCDecrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding,
                  depotKey.bytes, depotKey.length,
@@ -149,7 +149,7 @@ static NSData *DecompressVZip(const uint8_t *bytes, size_t len, NSError **error)
         if (error) *error = ChunkErr(22, @"VZip uncompressed size exceeds safety cap");
         return nil;
     }
-    NSMutableData *out = [NSMutableData dataWithLength:uncompSize];
+    NSMutableData *out = [[NSMutableData alloc] initWithLength:uncompSize];
     if (!fnv_lzma1_decode(bytes + 7, bytes + 12, len - 22, (uint8_t *)out.mutableBytes, uncompSize)) {
         if (error) *error = ChunkErr(23, @"LZMA1 decode failed");
         return nil;
@@ -183,7 +183,7 @@ static NSData *DecompressZipEntry(const uint8_t *bytes, size_t len, NSUInteger e
     size_t streamLen = (compSize > 0 && compSize <= avail) ? compSize : avail;
 
     if (method == 0) {
-        NSData *out = [NSData dataWithBytes:bytes + dataOffset length:streamLen];
+        NSData *out = [[NSData alloc] initWithBytes:bytes + dataOffset length:streamLen];
         if (expectedCRC != 0 && (uint32_t)crc32(0L, out.bytes, (uInt)out.length) != expectedCRC) {
             if (error) *error = ChunkErr(32, @"ZIP stored CRC32 mismatch");
             return nil;
@@ -205,7 +205,7 @@ static NSData *DecompressZipEntry(const uint8_t *bytes, size_t len, NSUInteger e
     zs.avail_in = (uInt)streamLen;
 
     NSUInteger cap = uncompSize > 0 ? uncompSize : (expectedSize > 0 ? expectedSize : MAX((NSUInteger)4096, streamLen * 4));
-    NSMutableData *out = [NSMutableData dataWithLength:cap];
+    NSMutableData *out = [[NSMutableData alloc] initWithLength:cap];
     int status = Z_OK;
     do {
         if (zs.total_out >= out.length) {
@@ -260,6 +260,7 @@ NSData *FNVSteamProcessChunk(NSData *rawChunk,
     NSData *decrypted = FNVSteamDecryptData(rawChunk, depotKey, error);
     if (!decrypted) return nil;
     NSData *plain = FNVSteamDecompressPayload(decrypted, expectedUncompressedSize, error);
+    decrypted = nil;
     if (!plain) return nil;
 
     if (expectedUncompressedSize > 0 && plain.length != expectedUncompressedSize) {

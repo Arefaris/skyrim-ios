@@ -10,7 +10,7 @@
 
 static NSString *const kDownloaderErrorDomain = @"dev.fnvshim.steam.downloader";
 static const uint64_t kDiskHeadroomBytes = 512ULL * 1024ULL * 1024ULL;
-static const NSInteger kMaxConcurrentChunks = 6;
+static const NSInteger kMaxConcurrentChunks = 4;
 
 @implementation FNVSteamManifestChunk
 @end
@@ -268,6 +268,8 @@ NSArray<FNVSteamManifestFile *> *FNVSteamParseManifestData(NSData *rawData,
         _client = client;
         _gameRoot = gameRoot;
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.URLCache = nil;
+        cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
         cfg.HTTPMaximumConnectionsPerHost = kMaxConcurrentChunks;
         cfg.timeoutIntervalForRequest = 30.0;
         cfg.timeoutIntervalForResource = 120.0;
@@ -385,18 +387,34 @@ NSArray<FNVSteamManifestFile *> *FNVSteamParseManifestData(NSData *rawData,
                                      error:(NSError **)error {
     NSError *lastErr = nil;
     NSUInteger count = vhosts.count;
-    NSUInteger attempts = MIN(count * 2, (NSUInteger)6);
+    NSUInteger attempts = MIN(MAX(count * 2, (NSUInteger)4), (NSUInteger)8);
     for (NSUInteger a = 0; a < attempts; a++) {
         if (self.cancelled) {
             if (error) *error = DlErr(99, @"Download cancelled");
             return nil;
         }
-        NSString *host = vhosts[(startIdx + a) % count];
-        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://%@%@", host, urlPath]];
-        NSError *err = nil;
-        NSData *data = [self fetchURLSync:url error:&err];
-        if (data) return data;
-        lastErr = err;
+        if (a > 0) {
+            usleep(250000);
+            if (self.cancelled) {
+                if (error) *error = DlErr(99, @"Download cancelled");
+                return nil;
+            }
+        }
+        NSData *found = nil;
+        NSError *attemptErr = nil;
+        @autoreleasepool {
+            NSString *host = vhosts[(startIdx + a) % count];
+            NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://%@%@", host, urlPath]];
+            NSError *err = nil;
+            NSData *data = [self fetchURLSync:url error:&err];
+            if (data) {
+                found = data;
+            } else {
+                attemptErr = err;
+            }
+        }
+        if (found) return found;
+        lastErr = attemptErr;
     }
     if (error) *error = lastErr ?: DlErr(20, @"All CDN attempts failed");
     return nil;
@@ -559,60 +577,70 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
                 finish(NO, DlErr(99, @"Download cancelled"));
                 return;
             }
-            FNVSteamDepotPlan *depot = depots[dIdx];
-            emitProgress(@"Fetching manifests",
-                         [NSString stringWithFormat:@"Depot %u (%llu)", depot.depotID, depot.manifestID],
-                         0, 0, 0, (uint32_t)(dIdx + 1), totalDepots);
+            BOOL failed = NO;
+            NSError *failErr = nil;
+            @autoreleasepool {
+                FNVSteamDepotPlan *depot = depots[dIdx];
+                emitProgress(@"Fetching manifests",
+                             [NSString stringWithFormat:@"Depot %u (%llu)", depot.depotID, depot.manifestID],
+                             0, 0, 0, (uint32_t)(dIdx + 1), totalDepots);
 
-            dispatch_semaphore_t codeSem = dispatch_semaphore_create(0);
-            __block uint64_t reqCode = 0;
-            __block NSError *codeErr = nil;
-            [self.client requestManifestCodeForAppID:depot.appID
-                                             depotID:depot.depotID
-                                          manifestID:depot.manifestID
-                                              branch:@"public"
-                                          completion:^(uint64_t code, NSError *err) {
-                reqCode = code;
-                codeErr = err;
-                dispatch_semaphore_signal(codeSem);
-            }];
-            dispatch_semaphore_wait(codeSem, DISPATCH_TIME_FOREVER);
-            if (codeErr || reqCode == 0) {
-                finish(NO, codeErr ?: DlErr(11, @"Failed to obtain manifest request code"));
-                return;
-            }
-
-            NSString *mPath = [NSString stringWithFormat:@"/depot/%u/manifest/%llu/5/%llu",
-                               depot.depotID, depot.manifestID, reqCode];
-            NSError *dlErr = nil;
-            NSData *rawManifest = [self downloadFromCDNVHosts:vhosts startHostIdx:dIdx urlPath:mPath error:&dlErr];
-            if (!rawManifest) {
-                finish(NO, dlErr);
-                return;
-            }
-            NSError *parseErr = nil;
-            NSArray<FNVSteamManifestFile *> *files = FNVSteamParseManifestData(rawManifest, depot.decryptionKey, &parseErr);
-            if (!files) {
-                finish(NO, parseErr);
-                return;
-            }
-            fprintf(stderr, "[steam] depot %u: parsed %lu manifest entry(ies)\n",
-                    depot.depotID, (unsigned long)files.count);
-            [depotManifests addObject:files];
-
-            for (FNVSteamManifestFile *mf in files) {
-                if (mf.isDirectory || mf.isSymlink) continue;
-                totalAllBytes += mf.sizeBytes;
-                NSString *cpKey = [NSString stringWithFormat:@"%u:%@", depot.depotID, mf.relativePath];
-                NSDictionary *entry = checkpoint[cpKey];
-                NSString *dest = [self.gameRoot.path stringByAppendingPathComponent:mf.relativePath];
-                NSDictionary *attrs = [fm attributesOfItemAtPath:dest error:NULL];
-                if (entry && attrs && [entry[@"size"] unsignedLongLongValue] == mf.sizeBytes &&
-                    [attrs[NSFileSize] unsignedLongLongValue] == mf.sizeBytes) {
-                    completedInitialBytes += mf.sizeBytes;
+                dispatch_semaphore_t codeSem = dispatch_semaphore_create(0);
+                __block uint64_t reqCode = 0;
+                __block NSError *codeErr = nil;
+                [self.client requestManifestCodeForAppID:depot.appID
+                                                 depotID:depot.depotID
+                                              manifestID:depot.manifestID
+                                                  branch:@"public"
+                                              completion:^(uint64_t code, NSError *err) {
+                    reqCode = code;
+                    codeErr = err;
+                    dispatch_semaphore_signal(codeSem);
+                }];
+                dispatch_semaphore_wait(codeSem, DISPATCH_TIME_FOREVER);
+                if (codeErr || reqCode == 0) {
+                    failed = YES;
+                    failErr = codeErr ?: DlErr(11, @"Failed to obtain manifest request code");
                 } else {
-                    remainingAllBytes += mf.sizeBytes;
+                    NSString *mPath = [NSString stringWithFormat:@"/depot/%u/manifest/%llu/5/%llu",
+                                       depot.depotID, depot.manifestID, reqCode];
+                    NSError *dlErr = nil;
+                    NSData *rawManifest = [self downloadFromCDNVHosts:vhosts startHostIdx:dIdx urlPath:mPath error:&dlErr];
+                    if (!rawManifest) {
+                        failed = YES;
+                        failErr = dlErr;
+                    } else {
+                        NSError *parseErr = nil;
+                        NSArray<FNVSteamManifestFile *> *files = FNVSteamParseManifestData(rawManifest, depot.decryptionKey, &parseErr);
+                        if (!files) {
+                            failed = YES;
+                            failErr = parseErr;
+                        } else {
+                            fprintf(stderr, "[steam] depot %u: parsed %lu manifest entry(ies)\n",
+                                    depot.depotID, (unsigned long)files.count);
+                            [depotManifests addObject:files];
+
+                            for (FNVSteamManifestFile *mf in files) {
+                                if (mf.isDirectory || mf.isSymlink) continue;
+                                totalAllBytes += mf.sizeBytes;
+                                NSString *cpKey = [NSString stringWithFormat:@"%u:%@", depot.depotID, mf.relativePath];
+                                NSDictionary *entry = checkpoint[cpKey];
+                                NSString *dest = [self.gameRoot.path stringByAppendingPathComponent:mf.relativePath];
+                                NSDictionary *attrs = [fm attributesOfItemAtPath:dest error:NULL];
+                                if (entry && attrs && [entry[@"size"] unsignedLongLongValue] == mf.sizeBytes &&
+                                    [attrs[NSFileSize] unsignedLongLongValue] == mf.sizeBytes) {
+                                    completedInitialBytes += mf.sizeBytes;
+                                } else {
+                                    remainingAllBytes += mf.sizeBytes;
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            if (failed) {
+                finish(NO, failErr);
+                return;
             }
         }
 
@@ -622,6 +650,7 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
             return;
         }
         fprintf(stderr, "[steam] starting download: total=%llu remaining=%llu bytes\n", totalAllBytes, remainingAllBytes);
+        [self.client disconnect];
 
         __block uint64_t bytesDownloaded = completedInitialBytes;
         NSDate *startTime = [NSDate date];
@@ -637,58 +666,71 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
             uint32_t depotNum = (uint32_t)(dIdx + 1);
 
             NSMutableArray<FNVDownloadChunkWork *> *chunkQueue = [NSMutableArray array];
+            BOOL setupFailed = NO;
+            NSError *setupErr = nil;
             for (FNVSteamManifestFile *mf in files) {
-                NSString *dest = [self.gameRoot.path stringByAppendingPathComponent:mf.relativePath];
-                if (mf.isDirectory) {
-                    [fm createDirectoryAtPath:dest withIntermediateDirectories:YES attributes:nil error:NULL];
-                    continue;
-                }
-                if (mf.isSymlink) continue;
+                @autoreleasepool {
+                    NSString *dest = [self.gameRoot.path stringByAppendingPathComponent:mf.relativePath];
+                    if (mf.isDirectory) {
+                        [fm createDirectoryAtPath:dest withIntermediateDirectories:YES attributes:nil error:NULL];
+                        continue;
+                    }
+                    if (mf.isSymlink) continue;
 
-                NSString *cpKey = [NSString stringWithFormat:@"%u:%@", depot.depotID, mf.relativePath];
-                NSDictionary *entry = checkpoint[cpKey];
-                NSDictionary *attrs = [fm attributesOfItemAtPath:dest error:NULL];
-                if (entry && attrs && [entry[@"size"] unsignedLongLongValue] == mf.sizeBytes &&
-                    [attrs[NSFileSize] unsignedLongLongValue] == mf.sizeBytes) {
-                    continue;
-                }
+                    NSString *cpKey = [NSString stringWithFormat:@"%u:%@", depot.depotID, mf.relativePath];
+                    NSDictionary *entry = checkpoint[cpKey];
+                    NSDictionary *attrs = [fm attributesOfItemAtPath:dest error:NULL];
+                    if (entry && attrs && [entry[@"size"] unsignedLongLongValue] == mf.sizeBytes &&
+                        [attrs[NSFileSize] unsignedLongLongValue] == mf.sizeBytes) {
+                        continue;
+                    }
 
-                NSString *parentDir = [dest stringByDeletingLastPathComponent];
-                [fm createDirectoryAtPath:parentDir withIntermediateDirectories:YES attributes:nil error:NULL];
+                    NSString *parentDir = [dest stringByDeletingLastPathComponent];
+                    [fm createDirectoryAtPath:parentDir withIntermediateDirectories:YES attributes:nil error:NULL];
 
-                int fd = open(dest.fileSystemRepresentation, O_CREAT | O_RDWR, 0644);
-                if (fd < 0) {
-                    finish(NO, DlErr(errno, [NSString stringWithFormat:@"Failed creating %@ (%s)", mf.relativePath, strerror(errno)]));
-                    return;
-                }
-                if (ftruncate(fd, (off_t)mf.sizeBytes) != 0) {
-                    int e = errno;
+                    int fd = open(dest.fileSystemRepresentation, O_CREAT | O_RDWR, 0644);
+                    if (fd < 0) {
+                        setupFailed = YES;
+                        setupErr = DlErr(errno, [NSString stringWithFormat:@"Failed creating %@ (%s)", mf.relativePath, strerror(errno)]);
+                        break;
+                    }
+                    if (ftruncate(fd, (off_t)mf.sizeBytes) != 0) {
+                        int e = errno;
+                        close(fd);
+                        setupFailed = YES;
+                        setupErr = DlErr(e, [NSString stringWithFormat:@"Failed sizing %@ (%s)", mf.relativePath, strerror(e)]);
+                        break;
+                    }
                     close(fd);
-                    finish(NO, DlErr(e, [NSString stringWithFormat:@"Failed sizing %@ (%s)", mf.relativePath, strerror(e)]));
-                    return;
-                }
-                close(fd);
 
-                if (mf.chunks.count == 0) {
-                    checkpoint[cpKey] = @{@"size": @(mf.sizeBytes), @"sha1": mf.shaContent ? HexLower(mf.shaContent) : @""};
-                    continue;
-                }
+                    if (mf.chunks.count == 0) {
+                        checkpoint[cpKey] = @{@"size": @(mf.sizeBytes), @"sha1": mf.shaContent ? HexLower(mf.shaContent) : @""};
+                        continue;
+                    }
 
-                FNVDownloadFileState *fs = [FNVDownloadFileState new];
-                fs.depot = depot;
-                fs.manifestFile = mf;
-                fs.destinationPath = dest;
-                fs.checkpointKey = cpKey;
-                fs.remainingChunks = (NSInteger)mf.chunks.count;
-                for (FNVSteamManifestChunk *c in mf.chunks) {
-                    FNVDownloadChunkWork *w = [FNVDownloadChunkWork new];
-                    w.fileState = fs;
-                    w.chunk = c;
-                    [chunkQueue addObject:w];
+                    FNVDownloadFileState *fs = [FNVDownloadFileState new];
+                    fs.depot = depot;
+                    fs.manifestFile = mf;
+                    fs.destinationPath = dest;
+                    fs.checkpointKey = cpKey;
+                    fs.remainingChunks = (NSInteger)mf.chunks.count;
+                    for (FNVSteamManifestChunk *c in mf.chunks) {
+                        FNVDownloadChunkWork *w = [FNVDownloadChunkWork new];
+                        w.fileState = fs;
+                        w.chunk = c;
+                        [chunkQueue addObject:w];
+                    }
                 }
             }
+            if (setupFailed) {
+                finish(NO, setupErr);
+                return;
+            }
 
-            if (chunkQueue.count == 0) continue;
+            if (chunkQueue.count == 0) {
+                fprintf(stderr, "[steam] depot %u complete\n", depot.depotID);
+                continue;
+            }
 
             __block NSError *fatalErr = nil;
             __block NSUInteger nextWorkIdx = 0;
@@ -701,104 +743,130 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                     while (true) {
                         if (self.cancelled) break;
-                        FNVDownloadChunkWork *work = nil;
-                        [self.stateLock lock];
-                        if (!fatalErr && nextWorkIdx < chunkQueue.count) {
-                            work = chunkQueue[nextWorkIdx++];
-                        }
-                        [self.stateLock unlock];
-                        if (!work) break;
-
-                        FNVDownloadFileState *fs = work.fileState;
-                        if (!fs || fs.failed) continue;
-
-                        NSString *chunkPath = [NSString stringWithFormat:@"/depot/%u/chunk/%@",
-                                               depot.depotID, HexLower(work.chunk.sha1)];
-                        NSError *cErr = nil;
-                        NSData *rawChunk = [self downloadFromCDNVHosts:vhosts
-                                                          startHostIdx:(NSUInteger)wIdx
-                                                               urlPath:chunkPath
-                                                                 error:&cErr];
-                        if (!rawChunk) {
+                        BOOL shouldBreak = NO;
+                        @autoreleasepool {
+                            FNVDownloadChunkWork *work = nil;
                             [self.stateLock lock];
-                            if (!fatalErr) fatalErr = cErr;
-                            fs.failed = YES;
+                            if (!fatalErr && nextWorkIdx < chunkQueue.count) {
+                                work = chunkQueue[nextWorkIdx++];
+                            }
                             [self.stateLock unlock];
-                            break;
-                        }
+                            if (!work) {
+                                shouldBreak = YES;
+                            } else {
+                                FNVDownloadFileState *fs = work.fileState;
+                                if (fs && !fs.failed) {
+                                    NSString *chunkPath = [NSString stringWithFormat:@"/depot/%u/chunk/%@",
+                                                           depot.depotID, HexLower(work.chunk.sha1)];
+                                    NSError *cErr = nil;
+                                    NSData *rawChunk = [self downloadFromCDNVHosts:vhosts
+                                                                      startHostIdx:(NSUInteger)wIdx
+                                                                           urlPath:chunkPath
+                                                                             error:&cErr];
+                                    if (!rawChunk) {
+                                        [self.stateLock lock];
+                                        if (!fatalErr) fatalErr = cErr;
+                                        fs.failed = YES;
+                                        [self.stateLock unlock];
+                                        shouldBreak = YES;
+                                    } else {
+                                        NSData *plain = FNVSteamProcessChunk(rawChunk,
+                                                                             depot.decryptionKey,
+                                                                             work.chunk.originalSize,
+                                                                             work.chunk.sha1,
+                                                                             work.chunk.hasAdler32,
+                                                                             work.chunk.adler32,
+                                                                             &cErr);
+                                        rawChunk = nil;
+                                        if (!plain) {
+                                            [self.stateLock lock];
+                                            if (!fatalErr) fatalErr = cErr;
+                                            fs.failed = YES;
+                                            [self.stateLock unlock];
+                                            shouldBreak = YES;
+                                        } else if (!PWriteAll(fs.destinationPath, work.chunk.offset, plain.bytes, plain.length, &cErr)) {
+                                            plain = nil;
+                                            [self.stateLock lock];
+                                            if (!fatalErr) fatalErr = cErr;
+                                            fs.failed = YES;
+                                            [self.stateLock unlock];
+                                            shouldBreak = YES;
+                                        } else {
+                                            NSUInteger plainLen = plain.length;
+                                            plain = nil;
 
-                        NSData *plain = FNVSteamProcessChunk(rawChunk,
-                                                             depot.decryptionKey,
-                                                             work.chunk.originalSize,
-                                                             work.chunk.sha1,
-                                                             work.chunk.hasAdler32,
-                                                             work.chunk.adler32,
-                                                             &cErr);
-                        if (!plain) {
-                            [self.stateLock lock];
-                            if (!fatalErr) fatalErr = cErr;
-                            fs.failed = YES;
-                            [self.stateLock unlock];
-                            break;
-                        }
+                                            BOOL fileJustCompleted = NO;
+                                            NSString *completedPath = nil;
+                                            NSString *completedKey = nil;
+                                            FNVSteamManifestFile *completedMF = nil;
 
-                        if (!PWriteAll(fs.destinationPath, work.chunk.offset, plain.bytes, plain.length, &cErr)) {
-                            [self.stateLock lock];
-                            if (!fatalErr) fatalErr = cErr;
-                            fs.failed = YES;
-                            [self.stateLock unlock];
-                            break;
-                        }
+                                            BOOL shouldEmitProgress = NO;
+                                            uint64_t snapDone = 0;
+                                            double snapBps = 0.0;
+                                            NSString *snapFile = nil;
 
-                        BOOL fileJustCompleted = NO;
-                        NSString *completedPath = nil;
-                        NSString *completedKey = nil;
-                        FNVSteamManifestFile *completedMF = nil;
+                                            [self.stateLock lock];
+                                            bytesDownloaded += plainLen;
+                                            fs.remainingChunks -= 1;
+                                            if (fs.remainingChunks == 0 && !fs.failed) {
+                                                fileJustCompleted = YES;
+                                                completedPath = fs.destinationPath;
+                                                completedKey = fs.checkpointKey;
+                                                completedMF = fs.manifestFile;
+                                            }
+                                            NSTimeInterval now = -[startTime timeIntervalSinceNow];
+                                            if (now - lastReportTime >= 0.25 || bytesDownloaded >= totalAllBytes) {
+                                                lastReportTime = now;
+                                                double elapsed = MAX(0.1, now);
+                                                double sessionBytes = bytesDownloaded > completedInitialBytes
+                                                    ? (double)(bytesDownloaded - completedInitialBytes) : 0.0;
+                                                shouldEmitProgress = YES;
+                                                snapDone = bytesDownloaded;
+                                                snapBps = sessionBytes / elapsed;
+                                                snapFile = fs.manifestFile.relativePath;
+                                            }
+                                            [self.stateLock unlock];
 
-                        [self.stateLock lock];
-                        bytesDownloaded += plain.length;
-                        fs.remainingChunks -= 1;
-                        if (fs.remainingChunks == 0 && !fs.failed) {
-                            fileJustCompleted = YES;
-                            completedPath = fs.destinationPath;
-                            completedKey = fs.checkpointKey;
-                            completedMF = fs.manifestFile;
-                        }
-                        NSTimeInterval now = -[startTime timeIntervalSinceNow];
-                        if (now - lastReportTime >= 0.25 || bytesDownloaded >= totalAllBytes) {
-                            lastReportTime = now;
-                            double elapsed = MAX(0.1, now);
-                            double sessionBytes = bytesDownloaded > completedInitialBytes
-                                ? (double)(bytesDownloaded - completedInitialBytes) : 0.0;
-                            double bps = sessionBytes / elapsed;
-                            emitProgress(@"Downloading", fs.manifestFile.relativePath,
-                                         bytesDownloaded, totalAllBytes, bps, depotNum, totalDepots);
-                        }
-                        [self.stateLock unlock];
+                                            if (shouldEmitProgress) {
+                                                emitProgress(@"Downloading", snapFile,
+                                                             snapDone, totalAllBytes, snapBps, depotNum, totalDepots);
+                                            }
 
-                        if (fileJustCompleted && completedMF) {
-                            if (!VerifyFileSHA1(completedPath, completedMF.shaContent)) {
-                                [self.stateLock lock];
-                                if (!fatalErr) {
-                                    fatalErr = DlErr(30, [NSString stringWithFormat:@"File verification failed for %@",
-                                                          completedMF.relativePath]);
+                                            if (fileJustCompleted && completedMF) {
+                                                if (!VerifyFileSHA1(completedPath, completedMF.shaContent)) {
+                                                    [self.stateLock lock];
+                                                    if (!fatalErr) {
+                                                        fatalErr = DlErr(30, [NSString stringWithFormat:@"File verification failed for %@",
+                                                                              completedMF.relativePath]);
+                                                    }
+                                                    fs.failed = YES;
+                                                    [self.stateLock unlock];
+                                                    shouldBreak = YES;
+                                                } else {
+                                                    if (completedMF.sizeBytes >= 64ULL * 1024ULL * 1024ULL) {
+                                                        fprintf(stderr, "[steam] file complete: %s (%llu bytes)\n",
+                                                                completedMF.relativePath.UTF8String, completedMF.sizeBytes);
+                                                    }
+                                                    [self.stateLock lock];
+                                                    checkpoint[completedKey] = @{
+                                                        @"size": @(completedMF.sizeBytes),
+                                                        @"sha1": completedMF.shaContent ? HexLower(completedMF.shaContent) : @"",
+                                                    };
+                                                    filesSinceCheckpoint++;
+                                                    if (completedMF.sizeBytes >= 16ULL * 1024ULL * 1024ULL ||
+                                                        filesSinceCheckpoint >= 20) {
+                                                        filesSinceCheckpoint = 0;
+                                                        [self saveCheckpoint:checkpoint];
+                                                    }
+                                                    [self.stateLock unlock];
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                fs.failed = YES;
-                                [self.stateLock unlock];
-                                break;
                             }
-                            [self.stateLock lock];
-                            checkpoint[completedKey] = @{
-                                @"size": @(completedMF.sizeBytes),
-                                @"sha1": completedMF.shaContent ? HexLower(completedMF.shaContent) : @"",
-                            };
-                            filesSinceCheckpoint++;
-                            if (filesSinceCheckpoint >= 20) {
-                                filesSinceCheckpoint = 0;
-                                [self saveCheckpoint:checkpoint];
-                            }
-                            [self.stateLock unlock];
                         }
+                        if (shouldBreak) break;
                     }
 
                     [self.stateLock lock];
@@ -820,6 +888,7 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
                 finish(NO, fatalErr);
                 return;
             }
+            fprintf(stderr, "[steam] depot %u complete\n", depot.depotID);
         }
 
         // Verify expected core files exist before unpacking
