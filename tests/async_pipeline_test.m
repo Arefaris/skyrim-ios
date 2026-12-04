@@ -244,6 +244,38 @@ int main(void) {
               near_bgr(read_pixels(), 255, 255, 255));
 
         HR(device, 37, 0, backbuffer);
+
+        // ---- 5: shaders created mid-gameplay do not race with background prewarm ----------
+        present_count = 1;
+        uint64_t bg_before = __atomic_load_n(&compile_bg_count, __ATOMIC_RELAXED);
+        uint32_t psLate = pixel_shader_for_const(7);
+        set_ps_const(7, 1, 0.5f, 0);
+        usleep(30000);
+        check("shaders created after the first frame are not queued for background prewarm",
+              __atomic_load_n(&compile_bg_count, __ATOMIC_RELAXED) == bg_before);
+        fg_before = __atomic_load_n(&compile_fg_count, __ATOMIC_RELAXED);
+        clear_black(); draw_once(vs, psLate);
+        check("lazy gameplay shaders still compile synchronously and render on the first draw",
+              __atomic_load_n(&compile_fg_count, __ATOMIC_RELAXED) == fg_before + 1 && near_bgr(read_pixels(), 0, 128, 255));
+        present_count = 0;
+
+        // ---- 6: MetalFX spatial renders directly into a compatible target without mfx_out --
+        if ([MTLFXSpatialScalerDescriptor supportsDevice:dev]) {
+            mfx_out = nil; mfx_scaler = nil;
+            clear_black(); draw_once(vs, ps[1]);
+            HTex *bbTex = host_tex(g_d3d.backbuffer);
+            MTLTextureDescriptor *dtd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                           width:TEST_W * 2 height:TEST_H * 2 mipmapped:NO];
+            dtd.storageMode = MTLStorageModePrivate;
+            dtd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            id<MTLTexture> directTex = [dev newTextureWithDescriptor:dtd];
+            id<MTLTexture> upscaled = run_metalfx_spatial(bbTex.tex, TEST_W * 2, TEST_H * 2, directTex);
+            fprintf(stderr, "[test] MetalFX outputTextureUsage=%lu directTex.usage=%lu\n",
+                    (unsigned long)mfx_scaler.outputTextureUsage, (unsigned long)directTex.usage);
+            check("MetalFX renders directly into the provided compatible target texture",
+                  upscaled == directTex && mfx_out == nil);
+            if (cmd) { [cmd commit]; [cmd waitUntilCompleted]; cmd = nil; }
+        }
         (void)is_black;
     }
     return failures ? 1 : 0;

@@ -2045,6 +2045,10 @@ static void prewarm_shader(uint32_t o) {
         discard = getenv("FNV_PREWARM_DISCARD") != NULL;
     }
     if (off) return;
+    // Boot shaders are created before the first Present. Shaders created lazily mid-gameplay
+    // are needed right away on the frame's thread, so queuing a depth_mask=0 prewarm here
+    // races with shader_compile() in MTLCompilerService and doubles compile stalls.
+    if (present_count > 0) return;
     if (discard) {
         SMInfo ri; char rerr[256];
         const uint32_t *rt = (const uint32_t *)(void *)(MEM + G32(OBJ_F(o, 0)));
@@ -2546,7 +2550,7 @@ static NSUInteger linear_out_w, linear_out_h;
 static NSUInteger mfx_in_w, mfx_in_h, mfx_out_w, mfx_out_h;
 static MTLPixelFormat mfx_in_fmt;
 
-static id<MTLTexture> run_metalfx_spatial(id<MTLTexture> src, NSUInteger outW, NSUInteger outH) {
+static id<MTLTexture> run_metalfx_spatial(id<MTLTexture> src, NSUInteger outW, NSUInteger outH, id<MTLTexture> directTarget) {
     if (!src || !outW || !outH) return nil;
     if (![MTLFXSpatialScalerDescriptor supportsDevice:dev]) return nil;
     if (!mfx_scaler || mfx_in_w != src.width || mfx_in_h != src.height ||
@@ -2565,12 +2569,7 @@ static id<MTLTexture> run_metalfx_spatial(id<MTLTexture> src, NSUInteger outW, N
                     (unsigned long)src.width, (unsigned long)src.height, (unsigned long)outW, (unsigned long)outH);
             return nil;
         }
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                      width:outW height:outH mipmapped:NO];
-        td.storageMode = MTLStorageModePrivate;
-        td.usage = mfx_scaler.outputTextureUsage | MTLTextureUsageShaderRead;
-        mfx_out = [dev newTextureWithDescriptor:td];
-        if (!mfx_out) { mfx_scaler = nil; return nil; }
+        mfx_out = nil;
         mfx_in_w = src.width; mfx_in_h = src.height;
         mfx_out_w = outW; mfx_out_h = outH;
         mfx_in_fmt = src.pixelFormat;
@@ -2580,13 +2579,30 @@ static id<MTLTexture> run_metalfx_spatial(id<MTLTexture> src, NSUInteger outW, N
     }
     MTLTextureUsage req = mfx_scaler.colorTextureUsage;
     if ((src.usage & req) != req) return nil;
+    MTLTextureUsage outReq = mfx_scaler.outputTextureUsage;
+    id<MTLTexture> dst = nil;
+    if (directTarget && directTarget.width == outW && directTarget.height == outH &&
+        directTarget.pixelFormat == MTLPixelFormatBGRA8Unorm &&
+        (directTarget.usage & outReq) == outReq) {
+        dst = directTarget;
+    } else {
+        if (!mfx_out || mfx_out.width != outW || mfx_out.height != outH) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                          width:outW height:outH mipmapped:NO];
+            td.storageMode = MTLStorageModePrivate;
+            td.usage = outReq | MTLTextureUsageShaderRead;
+            mfx_out = [dev newTextureWithDescriptor:td];
+            if (!mfx_out) { mfx_scaler = nil; return nil; }
+        }
+        dst = mfx_out;
+    }
     end_pass(); ensure_cmd();
     mfx_scaler.colorTexture = src;
     mfx_scaler.inputContentWidth = src.width;
     mfx_scaler.inputContentHeight = src.height;
-    mfx_scaler.outputTexture = mfx_out;
+    mfx_scaler.outputTexture = dst;
     [mfx_scaler encodeToCommandBuffer:cmd];
-    return mfx_out;
+    return dst;
 }
 
 void d3d_backend_init(D3DState *s) {
@@ -2686,9 +2702,15 @@ static void d3d_backend_present_impl(D3DState *s) {
         if (final_tex && final_tex.sampleCount > 1) final_tex = resolve_to_1x(final_tex);
         if (final_tex && fnv_graphics_aa() == 1) final_tex = run_smaa(final_tex) ?: final_tex;
         else if (final_tex && fnv_graphics_aa() == 2) final_tex = run_fxaa(final_tex) ?: final_tex;
+        int do_dump = want_dump(s->frames + 1) || input_take_dump_request();
+        int presented_directly = 0;
         if (final_tex && (final_tex.width != outW || final_tex.height != outH) && fnv_graphics_upscaler() == 1) {
-            id<MTLTexture> up = run_metalfx_spatial(final_tex, outW, outH);
-            if (up) final_tex = up;
+            id<MTLTexture> direct = (drawable && !do_dump && !rec_on) ? drawable.texture : nil;
+            id<MTLTexture> up = run_metalfx_spatial(final_tex, outW, outH, direct);
+            if (up) {
+                final_tex = up;
+                if (direct && up == direct) presented_directly = 1;
+            }
         }
         if (!drawable && final_tex && fnv_graphics_upscaler() != 1 &&
             (final_tex.width != outW || final_tex.height != outH)) {
@@ -2702,8 +2724,8 @@ static void d3d_backend_present_impl(D3DState *s) {
             }
             if (linear_out) { blit(final_tex, linear_out, 0, 0, 1); final_tex = linear_out; }
         }
-        if (final_tex && (want_dump(s->frames + 1) || input_take_dump_request())) dump_png(final_tex, s->frames + 1);
-        if (drawable && final_tex) blit(final_tex, drawable.texture, 0, 0, 1);
+        if (final_tex && do_dump) dump_png(final_tex, s->frames + 1);
+        if (drawable && final_tex && !presented_directly) blit(final_tex, drawable.texture, 0, 0, 1);
         if (final_tex) rec_frame(final_tex);
         if (drawable) {
             if (!getenv("FNV_NOVSYNC") && fnv_display_refresh() > 62) {
