@@ -10,6 +10,7 @@
 #import "input.h"
 #ifndef FNV_PROBE
 #import "FNVLauncherViewController.h"
+#import "FNVSaveSync.h"
 #endif
 #import <CommonCrypto/CommonDigest.h>
 #include <pthread.h>
@@ -159,6 +160,9 @@ static void FNVPrepareGameDirectory(NSURL *root) {
         NSString *defaultIni = [root URLByAppendingPathComponent:@"Skyrim_default.ini"].path;
         if ([fm fileExistsAtPath:defaultIni]) [fm copyItemAtPath:defaultIni toPath:skyrimIni error:NULL];
     }
+    NSString *savesDir = [myGamesDir stringByAppendingPathComponent:@"Saves"];
+    [fm createDirectoryAtPath:savesDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [[FNVSaveSync shared] configureWithGameRoot:root];
 }
 #endif
 
@@ -326,6 +330,7 @@ static uint16_t fnv_key_button(long code) {
     fnv_use_analog(1);
 
     FNVPrepareGameDirectory(root);
+    [[FNVSaveSync shared] startWatchingLocalSaves];
 
     NSString *prefs = FNVPrefsPathForGameRoot(root);
     FNVSettingsConfigureDisplay(self.nativeSize, prefs, root.path);
@@ -414,6 +419,7 @@ static uint16_t fnv_key_button(long code) {
 
     if (FNVLauncherInspectGameRoot(root, expected, NULL) == FNVLauncherGameStateReady) {
         FNVPrepareGameDirectory(root);
+        [[FNVSaveSync shared] syncNowWithCompletion:nil];
         FNVSettingsPrepareLauncher(native, FNVPrefsPathForGameRoot(root), root.path);
     }
 
@@ -425,6 +431,7 @@ static uint16_t fnv_key_button(long code) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         FNVPrepareGameDirectory(readyRoot);
+        [[FNVSaveSync shared] syncNowWithCompletion:nil];
         FNVSettingsPrepareLauncher(s.nativeSize, FNVPrefsPathForGameRoot(readyRoot), readyRoot.path);
     } playCallback:^{
         [weakSelf launchGame];
@@ -441,6 +448,7 @@ static uint16_t fnv_key_button(long code) {
         for (int i=0; i<2; ++i) input_mouse_button(i, 0);
         int keys[] = {0xc8,0xd0,0x1c,0x01,0x12,0x0f};
         for (unsigned i=0; i<sizeof keys/sizeof keys[0]; ++i) input_key(keys[i],0);
+        [[FNVSaveSync shared] syncWithBackgroundTask];
 #endif
     }
     setActive(NO);
@@ -450,7 +458,12 @@ static uint16_t fnv_key_button(long code) {
 // Control Centre, and those are moments the game is still visible in.
 - (void)sceneDidEnterBackground:(UIScene *)scene {
     (void)scene;
-    if (self.gameStarted) d3d_save_pipeline_cache();
+    if (self.gameStarted) {
+        d3d_save_pipeline_cache();
+#ifndef FNV_PROBE
+        [[FNVSaveSync shared] syncWithBackgroundTask];
+#endif
+    }
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
 #ifndef FNV_PROBE
