@@ -166,6 +166,7 @@ typedef NS_ENUM(NSInteger, FNVRowKind) { FNVRowSlider, FNVRowSegments, FNVRowAct
     NSArray<NSString *> *_titles;
     NSArray<NSArray<FNVRow *> *> *_sections;
     NSArray<NSString *> *_footers;
+    BOOL _cloudSyncing;
 }
 
 - (instancetype)init {
@@ -455,6 +456,60 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         if (detail.count)
             add(@"Detail", detail, @"Anti-aliasing is set under Rendering; the anti-aliasing lines in the preset files are not used.");
         add(@"Rendering", @[scale, up, aa], @"Render scale is written to SkyrimPrefs.ini when you tap Play. Upscaler and anti-aliasing can also be adjusted in-game.");
+
+        FNVRow *cloudLimit = [self segmentsTitled:@"Saves to sync"
+            options:@[@"Auto + 3", @"Auto + 5", @"Auto + 10", @"All"]
+            values:@[@(FNVSteamCloudLimit3), @(FNVSteamCloudLimit5), @(FNVSteamCloudLimit10), @(FNVSteamCloudLimitAll)]
+            get:^double{ return (double)s.steamCloudSyncCount; }
+            set:^(double v){ s.steamCloudSyncCount = (NSInteger)v; }
+            note:^NSString *{
+                if (s.steamCloudSyncCount == FNVSteamCloudLimitAll) {
+                    return @"Downloads all Skyrim saves stored in your Steam Cloud alongside autosaves and quicksaves.";
+                }
+                return [NSString stringWithFormat:
+                        @"By default syncs your autosaves/quicksaves plus the %ld newest manual saves, keeping devices fast if your Steam Cloud holds gigabytes of older PC saves.",
+                        (long)s.steamCloudSyncCount];
+            }];
+
+        NSMutableArray<FNVRow *> *cloudRows = [NSMutableArray arrayWithObject:cloudLimit];
+        NSString *cloudFooter = @"";
+        if (self.steamCloudSignedInProvider) {
+            BOOL signedIn = self.steamCloudSignedInProvider();
+            NSString *statusLine = self.steamCloudStatusProvider ? self.steamCloudStatusProvider() : @"";
+            if (signedIn) {
+                FNVRow *syncNow = [FNVRow new];
+                syncNow.kind = FNVRowAction;
+                syncNow.title = _cloudSyncing ? @"Syncing Steam Cloud…" : @"Sync Steam Cloud Now";
+                syncNow.action = ^{
+                    if (weak == nil) return;
+                    [weak triggerCloudSyncNow];
+                };
+                FNVRow *signOut = [FNVRow new];
+                signOut.kind = FNVRowAction;
+                signOut.title = @"Sign Out of Steam";
+                signOut.destructive = YES;
+                signOut.action = ^{
+                    if (weak.onSteamCloudSignOut) weak.onSteamCloudSignOut();
+                    [weak rebuildAndReload];
+                };
+                [cloudRows addObject:syncNow];
+                [cloudRows addObject:signOut];
+                cloudFooter = statusLine.length
+                    ? statusLine
+                    : @"Saves sync automatically with Steam Cloud so they persist even if you reinstall the app.";
+            } else {
+                FNVRow *signIn = [FNVRow new];
+                signIn.kind = FNVRowAction;
+                signIn.title = @"Sign In to Steam Cloud (QR)…";
+                signIn.disclosure = YES;
+                signIn.action = ^{
+                    if (weak.onSteamCloudSignIn) weak.onSteamCloudSignIn();
+                };
+                [cloudRows addObject:signIn];
+                cloudFooter = @"Sign in with Steam so your Skyrim saves back up to Steam Cloud and survive deleting the app.";
+            }
+        }
+        add(@"Steam Cloud", cloudRows, cloudFooter);
         add(@"", @[resetDisplay], @"Resets render scale, upscaler and anti-aliasing to their defaults. Your SkyrimPrefs.ini game graphics are kept.");
     } else {
         // ---- In-game mode: live settings only (no restart-required graphics settings) ----
@@ -578,6 +633,24 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         if (![before ?: @"" isEqualToString:c.noteLabel.text ?: @""]) grew = YES;
     }
     if (grew) [_table performBatchUpdates:nil completion:nil];
+}
+
+- (void)rebuildAndReload {
+    [self buildRows];
+    [_table reloadData];
+}
+
+- (void)triggerCloudSyncNow {
+    if (_cloudSyncing || !self.onSteamCloudSyncNow) return;
+    _cloudSyncing = YES;
+    [self rebuildAndReload];
+    __weak typeof(self) weak = self;
+    self.onSteamCloudSyncNow(^{
+        FNVSettingsViewController *strong = weak;
+        if (!strong) return;
+        strong->_cloudSyncing = NO;
+        [strong rebuildAndReload];
+    });
 }
 
 - (void)confirmReset {

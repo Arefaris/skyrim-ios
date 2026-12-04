@@ -43,6 +43,8 @@ uint64_t FNVSteamIDFromRefreshTokenJWT(NSString *jwt);
 // verification, depot decryption key retrieval, and CDN manifest request codes.
 @interface FNVSteamClient : NSObject
 
+@property (nonatomic, readonly) uint32_t currentCellID;
+
 - (void)beginQRAuthSessionWithCompletion:(void (^)(FNVSteamQRSession * _Nullable session,
                                                    NSError * _Nullable error))completion;
 
@@ -64,6 +66,16 @@ uint64_t FNVSteamIDFromRefreshTokenJWT(NSString *jwt);
                              branch:(NSString *)branch
                          completion:(void (^)(uint64_t manifestRequestCode,
                                               NSError * _Nullable error))completion;
+
+- (void)connectWithAuth:(FNVSteamAuthResult *)auth
+             completion:(void (^)(NSError * _Nullable error))completion;
+
+- (void)callServiceMethod:(NSString *)methodName
+                     body:(NSData *)body
+                  timeout:(NSTimeInterval)timeout
+               completion:(void (^)(int32_t eresult,
+                                    NSData * _Nullable responseBody,
+                                    NSError * _Nullable error))completion;
 
 - (void)disconnect;
 

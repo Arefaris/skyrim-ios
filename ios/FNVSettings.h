@@ -51,6 +51,13 @@ typedef NS_ENUM(NSInteger, FNVControlsVisibility) {
     FNVControlsNever     = 2,
 };
 
+typedef NS_ENUM(NSInteger, FNVSteamCloudSyncLimit) {
+    FNVSteamCloudLimitAll = 0,
+    FNVSteamCloudLimit3   = 3,
+    FNVSteamCloudLimit5   = 5,
+    FNVSteamCloudLimit10  = 10,
+};
+
 // True once something feeds fnv_pad_physical_state. Only the wording of the Automatic note
 // depends on it; the behaviour follows fnv_pad_connected() either way.
 extern const BOOL FNVSettingsControllerDetectionWired;
@@ -80,6 +87,10 @@ extern const BOOL FNVSettingsControllerDetectionWired;
 @property (nonatomic) CGFloat lookGain;              // 0.5..2.0 camera sensitivity
 @property (nonatomic) CGFloat movementRadius;        // 40..110 points
 @property (nonatomic) FNVControlsVisibility controlsVisibility;
+
+// --- Steam Cloud ------------------------------------------------------------------------
+// Number of newest non-autosave saves to download alongside autosaves/quicksaves (0 = All).
+@property (nonatomic) NSInteger steamCloudSyncCount;
 
 // The decision the overlay follows: should it be on screen and taking touches right now?
 - (BOOL)overlayWanted;

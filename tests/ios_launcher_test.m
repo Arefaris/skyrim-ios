@@ -11,6 +11,7 @@
 #import "FNVSteamDownloader.h"
 #import "FNVLauncherViewController.h"
 #import "FNVSaveSync.h"
+#import "FNVSteamCloud.h"
 #import "FNVSettings.h"
 
 int fnv_pad_connected(void) { return 0; }
@@ -626,6 +627,105 @@ static void TestSaveSync(NSString *fixtureDir) {
     CHECK([gotS1 isEqualToString:@"NEWER_EXT"], "pulled Save1 content mismatch");
 }
 
+#pragma mark - 8. Steam Cloud Selective Sync & Protobuf Changelist
+
+static FNVSteamCloudFile *MakeCloudFile(NSString *name, uint64_t ts, uint32_t state) {
+    FNVSteamCloudFile *f = [FNVSteamCloudFile new];
+    f.cloudPath = FNVSteamCloudJoinPath(@"%WinMyDocuments%My Games/Skyrim/Saves", name);
+    f.basename = name;
+    f.timestamp = ts;
+    f.rawFileSize = 1024;
+    f.persistState = state;
+    return f;
+}
+
+static void TestSteamCloudSelectionAndProto(void) {
+    NSMutableArray<FNVSteamCloudFile *> *list = [NSMutableArray array];
+    for (int i = 1; i <= 10; i++) {
+        [list addObject:MakeCloudFile([NSString stringWithFormat:@"Save %02d.ess", i], (uint64_t)(1000 + i * 10), 0)];
+    }
+    [list addObject:MakeCloudFile(@"autosave1.ess", 2001, 0)];
+    [list addObject:MakeCloudFile(@"autosave2.ess", 2002, 0)];
+    [list addObject:MakeCloudFile(@"autosave3.ess", 2003, 0)];
+    [list addObject:MakeCloudFile(@"quicksave.ess", 2004, 0)];
+    [list addObject:MakeCloudFile(@"Save 99.ess", 3000, 2)]; // deleted -> must be skipped
+    [list addObject:MakeCloudFile(@"notes.txt", 3001, 0)];   // non-.ess -> must be skipped
+
+    NSArray<FNVSteamCloudFile *> *sel3 = FNVSteamCloudSelectFilesToDownload(list, 3);
+    CHECK(sel3.count == 7, "limit=3 expected 7 files, got %lu", (unsigned long)sel3.count);
+    NSSet *names3 = [NSSet setWithArray:[sel3 valueForKey:@"basename"]];
+    CHECK([names3 containsObject:@"autosave1.ess"] && [names3 containsObject:@"autosave2.ess"] &&
+          [names3 containsObject:@"autosave3.ess"] && [names3 containsObject:@"quicksave.ess"] &&
+          [names3 containsObject:@"Save 10.ess"] && [names3 containsObject:@"Save 09.ess"] &&
+          [names3 containsObject:@"Save 08.ess"] && ![names3 containsObject:@"Save 07.ess"] &&
+          ![names3 containsObject:@"Save 99.ess"] && ![names3 containsObject:@"notes.txt"],
+          "limit=3 wrong save selection");
+
+    NSArray<FNVSteamCloudFile *> *sel5 = FNVSteamCloudSelectFilesToDownload(list, 5);
+    CHECK(sel5.count == 9, "limit=5 expected 9 files, got %lu", (unsigned long)sel5.count);
+
+    NSArray<FNVSteamCloudFile *> *selAll = FNVSteamCloudSelectFilesToDownload(list, 0);
+    CHECK(selAll.count == 14, "limit=0 expected 14 files, got %lu", (unsigned long)selAll.count);
+
+    // Modded autosave cap: 20 autosaves + 5 manual saves -> 4 newest autosaves + 3 manual saves = 7
+    NSMutableArray<FNVSteamCloudFile *> *spam = [NSMutableArray array];
+    for (int i = 1; i <= 20; i++) {
+        [spam addObject:MakeCloudFile([NSString stringWithFormat:@"autosave_%02d.ess", i], (uint64_t)(5000 + i), 0)];
+    }
+    for (int i = 1; i <= 5; i++) {
+        [spam addObject:MakeCloudFile([NSString stringWithFormat:@"Manual_%02d.ess", i], (uint64_t)(4000 + i), 0)];
+    }
+    NSArray<FNVSteamCloudFile *> *selSpam = FNVSteamCloudSelectFilesToDownload(spam, 3);
+    CHECK(selSpam.count == 7, "autosave cap expected 7 files, got %lu", (unsigned long)selSpam.count);
+    NSSet *namesSpam = [NSSet setWithArray:[selSpam valueForKey:@"basename"]];
+    CHECK([namesSpam containsObject:@"autosave_20.ess"] && [namesSpam containsObject:@"autosave_17.ess"] &&
+          ![namesSpam containsObject:@"autosave_16.ess"] && [namesSpam containsObject:@"Manual_05.ess"],
+          "autosave cap selected wrong saves");
+
+    // Synthetic CCloud_GetAppFileChangelist_Response protobuf
+    uint8_t sha[20];
+    for (int i = 0; i < 20; i++) sha[i] = (uint8_t)(0x30 + i);
+    FNVPBEncoder fEnc, clEnc;
+    fnv_pb_init(&fEnc);
+    fnv_pb_write_string(&fEnc, 1, "Save 1.ess");
+    fnv_pb_write_bytes(&fEnc, 2, sha, sizeof(sha));
+    fnv_pb_write_varint(&fEnc, 3, 1796000123ULL);
+    fnv_pb_write_varint(&fEnc, 4, 4800000);
+    fnv_pb_write_varint(&fEnc, 5, 0); // persisted
+    fnv_pb_write_varint(&fEnc, 7, 0); // path_prefix_index 0
+
+    fnv_pb_init(&clEnc);
+    fnv_pb_write_varint(&clEnc, 1, 42);
+    fnv_pb_write_bytes(&clEnc, 2, fEnc.buf, fEnc.len);
+    fnv_pb_write_string(&clEnc, 4, "%WinMyDocuments%My Games/Skyrim/Saves");
+    NSData *clData = [NSData dataWithBytes:clEnc.buf length:clEnc.len];
+    fnv_pb_free(&fEnc);
+    fnv_pb_free(&clEnc);
+
+    NSString *prefix = nil;
+    NSArray<FNVSteamCloudFile *> *parsed = FNVSteamCloudParseChangelistResponse(clData, &prefix);
+    CHECK(parsed.count == 1, "changelist count=%lu", (unsigned long)parsed.count);
+    if (parsed.count == 1) {
+        FNVSteamCloudFile *pf = parsed[0];
+        CHECK([pf.basename isEqualToString:@"Save 1.ess"] &&
+              [pf.cloudPath isEqualToString:@"%WinMyDocuments%My Games/Skyrim/Saves/Save 1.ess"] &&
+              pf.timestamp == 1796000123ULL && pf.rawFileSize == 4800000u &&
+              pf.persistState == 0u && pf.sha1.length == 20 && memcmp(pf.sha1.bytes, sha, 20) == 0,
+              "changelist parsed fields wrong: path=%s", pf.cloudPath.UTF8String);
+    }
+    CHECK([prefix isEqualToString:@"%WinMyDocuments%My Games/Skyrim/Saves/"],
+          "inferred prefix mismatch: %s", prefix.UTF8String);
+
+    // Settings steamCloudSyncCount defaults & persistence
+    FNVSettings *st = FNVSettings.shared;
+    NSInteger origCount = st.steamCloudSyncCount;
+    st.steamCloudSyncCount = 5;
+    CHECK(st.steamCloudSyncCount == 5, "steamCloudSyncCount set 5 failed");
+    st.steamCloudSyncCount = 0;
+    CHECK(st.steamCloudSyncCount == 0, "steamCloudSyncCount set 0 failed");
+    st.steamCloudSyncCount = origCount;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 2) {
@@ -640,6 +740,7 @@ int main(int argc, char **argv) {
         TestSteamStubUnpacker(fixtureDir);
         TestLauncherInspectionAndUI(fixtureDir);
         TestSaveSync(fixtureDir);
+        TestSteamCloudSelectionAndProto();
     }
     if (failures) {
         printf("ios_launcher_test: %d failure(s)\n", failures);

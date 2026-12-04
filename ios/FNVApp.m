@@ -11,6 +11,7 @@
 #ifndef FNV_PROBE
 #import "FNVLauncherViewController.h"
 #import "FNVSaveSync.h"
+#import "FNVSteamCloud.h"
 #endif
 #import <CommonCrypto/CommonDigest.h>
 #include <pthread.h>
@@ -163,6 +164,7 @@ static void FNVPrepareGameDirectory(NSURL *root) {
     NSString *savesDir = [myGamesDir stringByAppendingPathComponent:@"Saves"];
     [fm createDirectoryAtPath:savesDir withIntermediateDirectories:YES attributes:nil error:NULL];
     [[FNVSaveSync shared] configureWithGameRoot:root];
+    [[FNVSteamCloud shared] configureWithGameRoot:root];
 }
 #endif
 
@@ -421,6 +423,7 @@ static uint16_t fnv_key_button(long code) {
     if (FNVLauncherInspectGameRoot(root, expected, NULL) == FNVLauncherGameStateReady) {
         FNVPrepareGameDirectory(root);
         [[FNVSaveSync shared] syncNowWithCompletion:nil];
+        [[FNVSteamCloud shared] syncNowWithCompletion:nil];
         FNVSettingsPrepareLauncher(native, FNVPrefsPathForGameRoot(root), root.path);
     }
 
@@ -433,6 +436,7 @@ static uint16_t fnv_key_button(long code) {
         if (!s) return;
         FNVPrepareGameDirectory(readyRoot);
         [[FNVSaveSync shared] syncNowWithCompletion:nil];
+        [[FNVSteamCloud shared] syncNowWithCompletion:nil];
         FNVSettingsPrepareLauncher(s.nativeSize, FNVPrefsPathForGameRoot(readyRoot), readyRoot.path);
     } playCallback:^{
         [weakSelf launchGame];
@@ -463,6 +467,7 @@ static uint16_t fnv_key_button(long code) {
         d3d_save_pipeline_cache();
 #ifndef FNV_PROBE
         [[FNVSaveSync shared] syncWithBackgroundTask];
+        [[FNVSteamCloud shared] syncWithBackgroundTask];
 #endif
     }
 }

@@ -101,6 +101,8 @@ def main():
             root / 'ios/steam/FNVSteamStubUnpacker.c',
             root / 'ios/steam/FNVSteamClient.m',
             root / 'ios/steam/FNVSteamDownloader.m',
+            root / 'ios/steam/FNVSteamAuthStore.m',
+            root / 'ios/steam/FNVSteamCloud.m',
             root / 'ios/FNVLauncherViewController.m',
             root / 'ios/FNVSaveSync.m',
             root / 'ios/FNVSettings.m',
@@ -124,6 +126,7 @@ def main():
             '-framework', 'CoreGraphics',
             '-framework', 'QuartzCore',
             '-framework', 'CoreImage',
+            '-framework', 'Security',
             '-o', str(binary),
         ], check=True)
         subprocess.run([str(binary), str(tdir)], check=True, timeout=30)

@@ -22,4 +22,10 @@ typedef NS_ENUM(NSInteger, FNVSettingsMode) {
 // Called when the player closes the screen: Done, or swiping the sheet down. Not called when
 // the owner dismisses it itself to open the editor; the owner already knows about that.
 @property (nonatomic, copy) void (^onDismiss)(void);
+// Optional Steam Cloud callbacks (used in FNVSettingsModeLauncher when presented from the launcher).
+@property (nonatomic, copy) BOOL (^steamCloudSignedInProvider)(void);
+@property (nonatomic, copy) NSString * (^steamCloudStatusProvider)(void);
+@property (nonatomic, copy) void (^onSteamCloudSignIn)(void);
+@property (nonatomic, copy) void (^onSteamCloudSyncNow)(void (^done)(void));
+@property (nonatomic, copy) void (^onSteamCloudSignOut)(void);
 @end

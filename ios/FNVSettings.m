@@ -61,6 +61,8 @@ static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (
                             FNVSettings.movementRadiusMin, FNVSettings.movementRadiusMax);
     NSInteger v = [self integer:KEY("controlsVisibility") fallback:FNVControlsAutomatic from:ud];
     _controlsVisibility = (v == FNVControlsAlways || v == FNVControlsNever) ? v : FNVControlsAutomatic;
+    NSInteger sc = [self integer:KEY("steamCloudSyncCount") fallback:FNVSteamCloudLimit3 from:ud];
+    _steamCloudSyncCount = (sc == 0 || sc == 3 || sc == 5 || sc == 10) ? sc : FNVSteamCloudLimit3;
     _launchRenderScalePct = _renderScalePct;   // until ConfigureDisplay says otherwise
     return self;
 }
@@ -140,6 +142,11 @@ static CGFloat Clamp(CGFloat v, CGFloat lo, CGFloat hi) { return v < lo ? lo : (
     if (v != FNVControlsAlways && v != FNVControlsNever) v = FNVControlsAutomatic;
     if (v == _controlsVisibility) return;
     _controlsVisibility = v; [self changedKey:KEY("controlsVisibility") value:@(v)];
+}
+- (void)setSteamCloudSyncCount:(NSInteger)count {
+    if (count != 0 && count != 3 && count != 5 && count != 10) count = FNVSteamCloudLimit3;
+    if (count == _steamCloudSyncCount) return;
+    _steamCloudSyncCount = count; [self changedKey:KEY("steamCloudSyncCount") value:@(count)];
 }
 
 // The one place the three-way setting becomes a yes or a no.

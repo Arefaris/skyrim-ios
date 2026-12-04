@@ -1290,4 +1290,77 @@ static BOOL IsAllowedDLCAppID(uint32_t dlcAppID) {
     });
 }
 
+- (uint32_t)currentCellID {
+    return self.cellID;
+}
+
+- (void)connectWithAuth:(FNVSteamAuthResult *)auth
+             completion:(void (^)(NSError * _Nullable error))completion {
+    if (!auth || auth.steamID == 0 || !auth.refreshToken.length) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            completion(SteamErr(1, @"Missing Steam sign-in credentials"));
+        });
+        return;
+    }
+    [self fetchCMServersWithCompletion:^(NSArray<NSString *> *endpoints, NSError *err) {
+        if (err) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                completion(err);
+            });
+            return;
+        }
+        [self connectAndLogonWithAuth:auth endpoints:endpoints index:0 completion:^(NSError *logonErr) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                completion(logonErr);
+            });
+        }];
+    }];
+}
+
+- (void)callServiceMethod:(NSString *)methodName
+                     body:(NSData *)body
+                  timeout:(NSTimeInterval)timeout
+               completion:(void (^)(int32_t eresult,
+                                    NSData * _Nullable responseBody,
+                                    NSError * _Nullable error))completion {
+    dispatch_async(self.queue, ^{
+        if (!self.wsTask || !self.loggedOn) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                completion(0, nil, SteamErr(30, @"Not connected to Steam CM"));
+            });
+            return;
+        }
+        uint64_t jobID = self.nextJobID++;
+        NSTimeInterval t = timeout > 0 ? timeout : 20.0;
+        [self addWaiterForEMsgOnQueue:FNVEMsgServiceMethodResponse
+                                jobID:jobID
+                        filterDepotID:0
+                              timeout:t
+                              handler:^BOOL(uint32_t emsg, const FNVDecodedPBHeader *hdr, NSData *respBody) {
+            if (emsg == 0) {
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    completion(0, nil, SteamErr(31, [NSString stringWithFormat:@"Disconnected during %@", methodName]));
+                });
+                return YES;
+            }
+            int32_t er = hdr->eresult;
+            NSData *copy = respBody ? [respBody copy] : [NSData data];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                completion(er, copy, nil);
+            });
+            return YES;
+        } onTimeout:^{
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                completion(0, nil, SteamErr(33, [NSString stringWithFormat:@"Timed out waiting for %@", methodName]));
+            });
+        }];
+
+        [self sendProtoEMsgOnQueue:FNVEMsgServiceMethodCallFromClient
+                             jobID:jobID
+                     targetJobName:methodName
+                              body:(body ?: [NSData data])
+                        completion:nil];
+    });
+}
+
 @end

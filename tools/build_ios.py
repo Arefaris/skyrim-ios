@@ -107,6 +107,8 @@ def main():
             'steam/FNVSteamStubUnpacker.c',
             'steam/FNVSteamClient.m',
             'steam/FNVSteamDownloader.m',
+            'steam/FNVSteamAuthStore.m',
+            'steam/FNVSteamCloud.m',
         )]
         sources += [I/'FNVAudioMixer.c',I/'FNVNativeMedia.m',I/'FNVNativeVideo.m']
         # fallback.c is the Unicorn-based interpreter for functions the static recompiler
@@ -217,7 +219,7 @@ def main():
         if host_check:
             print(f'PASS: compiled {len(objects)} public game-host sources; no game inputs or package')
             return
-        frameworks=['Foundation','UIKit','Metal','MetalFX','QuartzCore','CoreGraphics','CoreImage','AVFoundation','CoreVideo','CoreMedia','ImageIO','UniformTypeIdentifiers']
+        frameworks=['Foundation','UIKit','Metal','MetalFX','QuartzCore','CoreGraphics','CoreImage','AVFoundation','CoreVideo','CoreMedia','ImageIO','UniformTypeIdentifiers','Security']
         libraries=[str(codec/'lib'/('lib'+n+'.a')) for n in ['vorbisfile','vorbis','ogg']] if codec else []
         if ffmpeg:libraries+=[str(ffmpeg/'lib'/('lib'+n+'.a')) for n in ['avcodec','swresample','avutil']]
         run(base+objects+libraries+['-lz']+[v for f in frameworks for v in ('-framework',f)]+['-o',str(bindir/name)])

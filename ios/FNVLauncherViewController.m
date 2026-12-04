@@ -5,6 +5,8 @@
 #import "FNVSteamClient.h"
 #import "FNVSteamDownloader.h"
 #import "FNVSteamStubUnpacker.h"
+#import "FNVSteamAuthStore.h"
+#import "FNVSteamCloud.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreImage/CoreImage.h>
 #include <errno.h>
@@ -288,6 +290,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 @property (nonatomic, strong) UIButton *tryAnotherAccountButton;
 @property (nonatomic, strong) UIButton *retryDownloadButton;
 @property (nonatomic, strong) UIButton *cancelDownloadButton;
+@property (nonatomic, strong) UIButton *cancelCloudAuthButton;
 
 // Steam runtime state
 @property (nonatomic, strong, nullable) FNVSteamClient *steamClient;
@@ -298,6 +301,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 @property (nonatomic, strong, nullable) NSTimer *qrPollTimer;
 @property (nonatomic) BOOL qrPollInFlight;
 @property (nonatomic) BOOL steamSetupActive;
+@property (nonatomic) BOOL steamCloudAuthOnly;
 @property (nonatomic) BOOL unpackingInFlight;
 @property (nonatomic) FNVSteamPanelPhase steamPanelPhase;
 @property (nonatomic, copy, nullable) NSString *stateDetailMessage;
@@ -621,6 +625,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     self.tryAnotherAccountButton = [self makeGlassButtonWithTitle:@"Try Another Account" symbol:@"person.crop.circle.badge.xmark" action:@selector(refreshQRTapped)];
     self.retryDownloadButton = [self makeGoldPrimaryButtonWithTitle:@"Retry Download" symbol:@"arrow.clockwise" action:@selector(retryDownloadTapped)];
     self.cancelDownloadButton = [self makeGlassButtonWithTitle:@"Cancel" symbol:@"xmark" action:@selector(cancelDownloadTapped)];
+    self.cancelCloudAuthButton = [self makeGlassButtonWithTitle:@"Cancel" symbol:@"xmark" action:@selector(cancelCloudAuthTapped)];
 
     UIStackView *qrButtonRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.refreshQRButton, self.openSteamAppButton]];
     qrButtonRow.axis = UILayoutConstraintAxisHorizontal;
@@ -638,6 +643,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     [cardStack addArrangedSubview:self.tryAnotherAccountButton];
     [cardStack addArrangedSubview:self.retryDownloadButton];
     [cardStack addArrangedSubview:self.cancelDownloadButton];
+    [cardStack addArrangedSubview:self.cancelCloudAuthButton];
 
     [NSLayoutConstraint activateConstraints:@[
         // Left column anchors (landscape-first)
@@ -675,6 +681,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
         [self.tryAnotherAccountButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.retryDownloadButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.cancelDownloadButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.cancelCloudAuthButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
     ]];
 }
 
@@ -706,7 +713,9 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     FNVSettings *s = FNVSettings.shared;
     NSString *presetName = s.gameGraphics ? FNVQualityPresetName([s.gameGraphics matchAtLaunch:NO].preset) : @"Default";
     NSString *scaleStr = [NSString stringWithFormat:@"%ld%% scale", (long)s.renderScalePct];
-    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)", presetName, scaleStr];
+    FNVSteamCloud *cloud = [FNVSteamCloud shared];
+    NSString *cloudStr = cloud.isSignedIn ? @" · Steam Cloud" : @"";
+    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@", presetName, scaleStr, cloudStr];
 }
 
 - (void)applyVisibleUIForState {
@@ -719,7 +728,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     self.unpackCard.hidden = !unpacking;
     self.retryUnpackButton.hidden = !(unpacking && !self.unpackingInFlight);
     self.guideLabel.hidden = !(mismatch || showSteamCard);
-    self.recheckButton.hidden = !(mismatch || showSteamCard);
+    self.recheckButton.hidden = self.steamCloudAuthOnly || !(mismatch || showSteamCard);
     self.forceSteamButton.hidden = !mismatch;
     self.steamCard.hidden = !showSteamCard;
 
@@ -727,6 +736,9 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
         self.guideLabel.text = [NSString stringWithFormat:
             @"%@\n\nReplace TESV.exe in Documents/Skyrim or sign in to Steam to download a matching copy.",
             self.stateDetailMessage ?: @"TESV.exe version mismatch."];
+    } else if (self.steamCloudAuthOnly && showSteamCard) {
+        self.guideLabel.text =
+            @"Scan the QR code with the Steam Mobile App (or tap Open in Steam App) to enable automatic Steam Cloud save sync.";
     } else if (showSteamCard) {
         self.guideLabel.text =
             @"Install Skyrim (2011) in either way:\n\n"
@@ -757,8 +769,9 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     self.downloadProgressView.hidden = (p != FNVSteamPanelDownloading);
     self.downloadDetailLabel.hidden = (p != FNVSteamPanelDownloading);
     self.cancelDownloadButton.hidden = (p != FNVSteamPanelDownloading);
-    self.tryAnotherAccountButton.hidden = !(p == FNVSteamPanelNotOwned || p == FNVSteamPanelError);
-    self.retryDownloadButton.hidden = !(p == FNVSteamPanelError && self.lastAuth != nil);
+    self.tryAnotherAccountButton.hidden = !(p == FNVSteamPanelNotOwned || (p == FNVSteamPanelError && !self.steamCloudAuthOnly));
+    self.retryDownloadButton.hidden = !(p == FNVSteamPanelError && self.lastAuth != nil && !self.steamCloudAuthOnly);
+    self.cancelCloudAuthButton.hidden = !(self.steamCloudAuthOnly && p != FNVSteamPanelDownloading);
 }
 
 #pragma mark - Ready Actions
@@ -770,6 +783,32 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 - (void)graphicsTapped {
     FNVSettingsViewController *vc = [[FNVSettingsViewController alloc] initWithMode:FNVSettingsModeLauncher];
     __weak typeof(self) weakSelf = self;
+    vc.steamCloudSignedInProvider = ^BOOL{
+        return [FNVSteamCloud shared].isSignedIn;
+    };
+    vc.steamCloudStatusProvider = ^NSString *{
+        FNVSteamCloud *cloud = [FNVSteamCloud shared];
+        NSString *acct = cloud.signedInAccountName;
+        NSString *prefix = acct.length ? [NSString stringWithFormat:@"Signed in as %@ · ", acct] : @"";
+        return [NSString stringWithFormat:@"%@%@\nSaves sync automatically so they persist even if you reinstall the app.",
+                prefix, cloud.lastSyncSummary];
+    };
+    vc.onSteamCloudSignIn = ^{
+        [weakSelf dismissViewControllerAnimated:YES completion:^{
+            [weakSelf startSteamCloudQRSignIn];
+        }];
+    };
+    vc.onSteamCloudSyncNow = ^(void (^done)(void)) {
+        [[FNVSteamCloud shared] syncNowWithCompletion:^(FNVSteamCloudSyncReport *report) {
+            (void)report;
+            [weakSelf updateFooterSummary];
+            if (done) done();
+        }];
+    };
+    vc.onSteamCloudSignOut = ^{
+        [[FNVSteamCloud shared] signOut];
+        [weakSelf updateFooterSummary];
+    };
     vc.onDismiss = ^{ [weakSelf updateFooterSummary]; };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
@@ -789,8 +828,22 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 }
 
 - (void)forceSteamSetupTapped {
+    self.steamCloudAuthOnly = NO;
     self.steamSetupActive = YES;
     [self startSteamQRFlow];
+}
+
+- (void)startSteamCloudQRSignIn {
+    self.steamCloudAuthOnly = YES;
+    [self startSteamQRFlow];
+}
+
+- (void)cancelCloudAuthTapped {
+    [self stopQRPolling];
+    [self.steamClient disconnect];
+    self.steamCloudAuthOnly = NO;
+    self.steamSetupActive = NO;
+    [self refreshGameState];
 }
 
 - (void)retryUnpackTapped {
@@ -858,7 +911,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     self.steamClient = [FNVSteamClient new];
 
     self.steamPanelPhase = FNVSteamPanelVerifying;
-    self.steamCardTitle.text = @"Sign In with Steam";
+    self.steamCardTitle.text = self.steamCloudAuthOnly ? @"Sign In for Steam Cloud" : @"Sign In with Steam";
     self.steamStatusLabel.text = @"Requesting Steam QR login session...";
     [self applyVisibleUIForState];
 
@@ -880,7 +933,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 - (void)displayQRSession:(FNVSteamQRSession *)session {
     self.qrSession = session;
     self.steamPanelPhase = FNVSteamPanelQR;
-    self.steamCardTitle.text = @"Sign In with Steam";
+    self.steamCardTitle.text = self.steamCloudAuthOnly ? @"Sign In for Steam Cloud" : @"Sign In with Steam";
     self.steamStatusLabel.text = @"Scan with the Steam Mobile App to sign in.";
     self.qrImageView.image = FNVQRCodeImageForString(session.challengeURL, 320);
     [self applyVisibleUIForState];
@@ -949,6 +1002,29 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 
 - (void)verifyOwnershipWithAuth:(FNVSteamAuthResult *)auth {
     self.lastAuth = auth;
+    [FNVSteamAuthStore saveAuth:auth];
+
+    if (self.steamCloudAuthOnly) {
+        [self.steamClient disconnect];
+        self.steamPanelPhase = FNVSteamPanelVerifying;
+        self.steamCardTitle.text = auth.accountName.length
+            ? [NSString stringWithFormat:@"Signed in as %@", auth.accountName]
+            : @"Steam Cloud";
+        self.steamStatusLabel.text = @"Syncing Skyrim saves with Steam Cloud...";
+        [self applyVisibleUIForState];
+
+        __weak typeof(self) weakSelf = self;
+        [[FNVSteamCloud shared] syncNowWithCompletion:^(FNVSteamCloudSyncReport *report) {
+            (void)report;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.steamCloudAuthOnly = NO;
+            s.steamSetupActive = NO;
+            [s refreshGameState];
+        }];
+        return;
+    }
+
     self.steamPanelPhase = FNVSteamPanelVerifying;
     self.steamCardTitle.text = auth.accountName.length
         ? [NSString stringWithFormat:@"Signed in as %@", auth.accountName]
