@@ -29,7 +29,7 @@ static NSString *const kFNVSteamKeychainAccount = @"primary";
 
     NSMutableDictionary *attrs = [query mutableCopy];
     attrs[(__bridge id)kSecValueData] = json;
-    attrs[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
+    attrs[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
     OSStatus st = SecItemAdd((__bridge CFDictionaryRef)attrs, NULL);
     return st == errSecSuccess;
 }

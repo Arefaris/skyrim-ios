@@ -19,8 +19,8 @@ OUT="${2:?usage: capture-ios.sh <script-name> <output-dir>}"
 SCRIPT="$ROOT/scripts/capture/$NAME.script"
 [ -f "$SCRIPT" ] || { echo "no such script: $SCRIPT" >&2; exit 1; }
 
-UDID="${FNV_UDID:-00008120-001649813AA00032}"
-BUNDLE="${FNV_BUNDLE:-dev.fnvshim.game.ZFKMK3658W}"
+UDID="${FNV_UDID:?set FNV_UDID to your device UDID}"
+BUNDLE="${FNV_BUNDLE:-dev.fnvshim.game}"
 SLOW_MS="${FNV_SLOW_MS:-100}"
 TIMEOUT="${FNV_TIMEOUT:-900}"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-$HOME/Documents/Xcode-beta.app/Contents/Developer}"

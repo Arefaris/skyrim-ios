@@ -11,7 +11,7 @@ import zipfile
 
 
 def verify(path, target):
-    name = 'FNVShimProbe' if target == 'probe' else 'FNVGame'
+    name = 'FNVShimProbe' if target == 'probe' else 'SKYgame'
     prefix = f'Payload/{name}.app/'
     with zipfile.ZipFile(path) as archive:
         bad = archive.testzip()

@@ -1,156 +1,164 @@
-# Skyrim on iPad and iPhone
+# SKYgame — Skyrim on iPad and iPhone
 
-A native `arm64` iOS/iPadOS port of **The Elder Scrolls V: Skyrim** (32-bit DirectX 9 "Oldrim",
-build `1.9.32.0.8`), built by **static recompilation**: the game's x86 machine code is translated
-to C ahead of time and compiled into the app, so nothing is emulated or JIT-compiled at runtime.
-Direct3D 9 is translated straight to **Metal** — no Wine, no DXVK, no MoltenVK, one layer.
+A native `arm64` iOS and iPadOS port of **The Elder Scrolls V: Skyrim** (32-bit DirectX 9 "Oldrim", build `1.9.32.0.8`, Steam AppID `72850`), built by **static recompilation**: the game's x86 machine code is translated to C ahead of time and compiled directly into the app, so nothing is emulated or JIT-compiled at runtime. Direct3D 9 translates straight to **Metal** — no Wine, no DXVK, no MoltenVK, one layer.
 
-Bring your own game: this repository holds the port, never the game.
-
-## What was built here
-
-- The iOS layer brought back onto the Skyrim base, which had replaced it with a macOS one.
-- Touch controls reworked for Skyrim: a contextual main button, per-layout placement for gameplay
-  and menus, a conversation state read out of the game, and control layouts shipped per device
-  model (`ios/FNVLayoutProfiles.m`).
-- A settings screen: our own controls (render scale, upscaler, anti-aliasing, sensitivity,
-  layout) and the game's own graphics, which Skyrim has no in-game menu for at all -- quality
-  presets merged into `SkyrimPrefs.ini` key by key, texture detail, shadows, anisotropy and draw
-  distance, with the screen saying which preset is in effect and "Custom" when none is.
-- Shaders and pipelines built off the frame's thread, with Metal's binary archive written when the
-  game leaves the screen rather than mid-fight, which halved the hitches in play.
-- Three SSE operations the recompiler could not lower (`sqrtps`, `psllw`, `packssdw`), which was
-  worth doing because a function it skipped becomes a trap: on the Mac an interpreter catches it,
-  on iOS there is no JIT memory for one and the thread dies. The translation now has no function
-  left untranslated for want of an instruction.
-- Interlocked imports translated into native ARM64 atomics instead of host calls — 11,011 call
-  sites (`tools/translate/emit.py`, `rt.h`).
-- A guest heap that stops zeroing memory the kernel already zeroed, which took about 700 MB off
-  the resident footprint on the device.
-- The frame diagnostics the performance work needed: per-frame page faults, heap growth, host
-  import counts, and whether the frame's thread was computing or waiting.
+**Bring your own game:** this repository and `SKYgame.ipa` contain no copyrighted game assets (`Data/`, `.bsa`, `.esm`, textures, audio) or saves.
 
 ---
 
-## Where it stands
+## Features
 
-Verified on the author's own hardware, not promised for anyone else's.
+- **Built-in iOS Launcher & Auto-Unpacker (`SKYgame`):**
+  - Supports **two installation methods**: copy your own PC Skyrim installation via Files / Finder / USB, or sign in via Steam QR code directly in the launcher to download your owned Steam depots.
+  - Built-in **SteamStub v2.1 unpacker** automatically unpacks `TESV.exe` on-device when needed and verifies executable integrity.
+- **Direct BC1–BC5 → Hardware ASTC 4×4 Texture Pipeline & On-Device Cache:**
+  - Apple GPUs without native desktop BC texture compression (such as **iPad A16**) transcode `DXT1/3/5`, `ATI1` (`BC4`), and `ATI2` (`BC5` normal maps) directly into hardware **`MTLPixelFormatASTC_4x4_LDR`** instead of decompressing to uncompressed RGBA8 in RAM.
+  - At first launch on non-BC GPUs, the launcher builds a deduplicated **on-device ASTC disk cache** (`UserDocuments/textures_astc.cache`) from your BSA / DDS archives in parallel (with a progress bar and **Skip for Now** option), cutting runtime texture stalls and keeping memory footprint low.
+- **One-Time Shader Precompilation & Sharded `MTLBinaryArchive` Pipeline Cache:**
+  - At first launch, **Optimizing Shaders** extracts all unique DX9 shaders (`6,659` unique shaders across `Skyrim - Shaders.bsa`) and compiles them in parallel into Metal's system source cache (with a progress bar and **Skip for Now** button).
+  - Pipelines are built synchronously on first sight (eliminating missing/popping geometry) and persisted across sessions into write-once **sharded `MTLBinaryArchive` files** (`UserDocuments/pipelines_cache/*.metallib`) when the app enters the background.
+- **MetalFX Spatial Upscaling & Full Graphics Settings:**
+  - Built-in **Graphics Settings** screen in both the launcher and in-game pause overlay: render scale slider, **MetalFX** spatial upscaler or native scaling, anti-aliasing (`Off`, `FXAA`, `SMAA`), camera sensitivity, and direct `SkyrimPrefs.ini` controls (`Low`–`Very High` presets, texture detail, shadow resolution, shadow distance, anisotropic filtering, object/grass draw distances) — exposing settings Skyrim does not have an in-game menu for.
+- **Customizable Touch Controls & Automatic Context Switching:**
+  - Floating analog movement stick whose stick origin and touch activation zone can be moved **independently** in the layout editor.
+  - Drag, resize, and hide any control with separate saved layouts for **gameplay** and **menus/journal**.
+  - Automatic game-state detection switches instantly between gameplay, menus, journal, dialogue, lockpicking/loading screens, and native iOS text entry (character naming / console).
+  - Ships per-device default control profiles (`ios/FNVLayoutProfiles.m`).
+- **Steam Cloud Save Sync with Conflict Protection:**
+  - Passwordless **Steam QR sign-in** backed by the iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) — saves survive deleting or reinstalling the IPA.
+  - Configurable sync cap (autosaves/quicksaves + latest `3`, `5`, `10`, or `All` manual `.ess` saves) so tens of gigabytes of PC saves do not fill mobile storage.
+  - **3-way conflict detection** against the last synced SHA-1 baseline: if saves differ on both the device and Steam Cloud, the launcher prompts **Keep Device Saves (Upload)**, **Use Steam Cloud Saves (Download)**, or **Don't Sync** before overwriting anything.
+- **Low-Level Runtime Optimizations:**
+  - Native ARM64 atomic intrinsics for `11,011` interlocked guest sites (`tools/translate/emit.py`, `rt.h`), lowered SSE ops (`sqrtps`, `psllw`, `packssdw`) so no function traps on iOS, lazy guest heap page allocation (~700 MB lower footprint), hardware `AVFoundation` video/audio decoding, and per-frame CPU/GPU/thermal diagnostics.
 
-| | |
+---
+
+## Performance ("Where it stands")
+
+Measured directly on the author's **iPad (`iPad15,7`, A16)** running **65% render scale** (`1534×1066` → `2360×1640` via MetalFX, `Low` graphics preset, `Half` textures, ASTC 4×4 cache + precompiled shader cache):
+
+| Device / Build | Result |
 |---|---|
-| iPad (`iPad15,7`, A16) | runs: 60 fps exploring, 38-40 fps in scripted combat, at 60% render scale (1416×984, presented at 2360×1640) |
-| iPhone 15 (`iPhone15,4`, A16) | the app runs; frame rate not measured |
-| Mac (Apple Silicon) | runs as a Mac Catalyst build, which is the development loop |
-| What limits the frame | neither side alone: across three combat scenarios the GPU median was 18.8-23.3 ms against 20.6-25.1 ms of main-thread CPU |
-| Resident memory | ~1.9 GB on the device |
+| **iPad (`iPad15,7`, A16)** — Open world exploration & gameplay (`139s`, `8,015` frames, up to `1,360` draws/frame) | **57.6–58.6 FPS average**, **60.0 FPS median** (`71–89%` of windows locked at `≥ 58 FPS`, `94–98%` at `≥ 50 FPS`) |
+| Frame timing (`iPad15,7`) | `8.3–9.3 ms` main-thread CPU average, `15.6–15.8 ms` GPU average, **thermal state `0`** (no throttling) |
+| Resident RAM (`iPad15,7`) | **~1.4–1.7 GB** (`1,512 MB` avg, down from `~1.9+ GB` before ASTC 4×4) |
+| **iPhone 15 (`iPhone15,4`, A16)** | Runs; frame rate not formally benchmarked on recent ASTC/shader builds |
+| **Mac (Apple Silicon)** | Runs natively as a Mac Catalyst `.app` (`SKYgame.app`) |
+
+> Verified on the author's own hardware, not guaranteed across every iOS device or OS version.
 
 ---
 
-## What you need
+## Installing `SKYgame.ipa` (End Users)
 
-- An **Apple Silicon Mac** with **Xcode** (the iOS SDK; a beta is fine) — the build happens here.
-- **Your own PC copy of Skyrim LE**, patch `1.9.32.0.8` (Steam AppID `72850`). Not Special or
-  Anniversary Edition: those are 64-bit DirectX 11 and nothing here applies to them.
-- An **iPhone or iPad on iOS/iPadOS 18 or later** with about 10 GB free.
-- A way to install an unsigned app on your own device — a free Apple ID with a sideloading tool, or
-  a container app. Signing and installing is yours to do; this repository produces an unsigned IPA.
+### Requirements
+- **iPhone or iPad running iOS / iPadOS 18.0 or later**.
+- **~15–16 GB of free storage** (for Skyrim game files + the on-device ASTC 4×4 texture cache on non-BC devices).
+- **Your own legally owned copy of The Elder Scrolls V: Skyrim (2011, 32-bit LE, Steam AppID `72850`)**, patch `1.9.32.0.8`.
+  > **Note:** **Special Edition** and **Anniversary Edition** (64-bit DirectX 11, AppID `489830`) are **not supported**.
+- A sideloading / signing tool to install an unsigned IPA on your device (**AltStore**, **SideStore**, **Sideloadly**, **LiveContainer**, or **Xcode** with an Apple ID).
 
-## Building
+### Step 1: Install the App
+1. Download **`SKYgame.ipa`** from the repository's **Releases** page (or build it locally — see *Building from Source* below).
+2. Sign and install `SKYgame.ipa` onto your iPhone or iPad using AltStore, SideStore, Sideloadly, LiveContainer, or Xcode.
+3. Launch **SKYgame** once so iOS creates the app's `Documents` folder and displays the setup screen.
 
-The translation of `TESV.exe` is shared with the macOS build and is what `quick-install.sh`
-produces, so that runs once first:
+### Step 2: Add Your Copy of Skyrim (Choose One Method)
+
+#### Option A — Copy Your Existing PC Installation (No Steam Sign-In)
+1. On a PC with **Skyrim (2011, LE)** installed, locate your Skyrim folder containing `TESV.exe`, `Data/`, and `.ini` files.
+2. Transfer those files into the app's `Skyrim` directory:
+   ```text
+   Files → On My iPad / iPhone → SKYgame → Skyrim/
+     ├── TESV.exe
+     ├── Data/            (Skyrim.esm, Update.esm, .bsa archives, DLCs)
+     └── *.ini            (Skyrim_default.ini, etc.)
+   ```
+   You can copy them over USB using **Finder → iPad/iPhone → Files → SKYgame**, over AirDrop / Files app, or via `afcclient --container <bundle-id>` (`libimobiledevice`).
+3. Return to the **SKYgame** launcher and tap **Recheck Folder**.
+   - If your `TESV.exe` still has SteamStub DRM, the launcher unpacks it automatically on-device into the runnable binary.
+
+#### Option B — Sign In with Steam (QR Code in Launcher)
+1. Open **SKYgame** — the launcher automatically displays a **Sign In with Steam** QR card.
+2. Scan the QR code using the **Steam Mobile App** on your phone (or tap **Open in Steam App** if installed on the same device) and approve the login.
+   - Your Steam password is **never** typed into `SKYgame`.
+   - Login uses official Steam QR authentication over HTTPS/WSS (`api.steampowered.com` / Valve CM WebSockets), and the refresh token is stored solely in the **device-only iOS Keychain** (`AfterFirstUnlockThisDeviceOnly`, excluded from backups and other devices). It is only saved if your account owns Skyrim (2011, AppID `72850`).
+3. Once license ownership (`72850`) is verified, **SKYgame** downloads the official depots straight from Steam's CDN servers, verifies chunk SHA-1 hashes, and unpacks `TESV.exe`. Downloads support pause/resume via checkpoints if interrupted.
+4. *(Optional)* Signing in also enables **Steam Cloud Save Sync** in **Graphics Settings → Steam Cloud** (configure how many recent saves to sync: `3`, `5`, `10`, or `All`).
+
+### Step 3: One-Time First-Launch Optimization
+When game files are ready, the launcher runs one-time on-device optimization (you can tap **Skip for Now** at any time, though performance will be smoother if allowed to finish):
+1. **Optimizing Textures** *(on devices without hardware BC texture support, such as iPad A16)*: converts game textures into hardware ASTC 4×4 (`UserDocuments/textures_astc.cache`, ~3.9 GB).
+2. **Optimizing Shaders**: precompiles Skyrim's DX9 shaders into Metal's local shader cache (~3–4 minutes once per app installation/iOS update).
+
+Once finished, tap **Play** to launch Skyrim.
+
+---
+
+## Building from Source
+
+Requires an **Apple Silicon Mac** with **Xcode** (iOS SDK) and your own copy of **Skyrim (2011) `TESV.exe`**.
+
+The static translation of `TESV.exe` is shared with the macOS build and produced once by `quick-install.sh`:
 
 ```sh
 ./quick-install.sh
 ```
 
-It walks through the Command Line Tools, Homebrew, the Ghidra analysis, SteamStub removal and the
-macOS app, and leaves the translated C in `~/Library/Caches/skyrim-macos/translate-<sha>/generated`.
-That directory is what the iOS build consumes. Details and flags: [`docs/MACOS-PORT.md`](docs/MACOS-PORT.md).
-
-Then, for the device and for the window on the Mac:
+That generates the translated C sources in `~/Library/Caches/skyrim-macos/translate-<sha>/generated` (see [`docs/MACOS-PORT.md`](docs/MACOS-PORT.md) for flags). Then build the iOS IPA or Mac Catalyst `.app`:
 
 ```sh
-scripts/build-ios.sh      # unsigned build/FNVGame.ipa for the device
-scripts/build-mac.sh      # the same app as a Mac Catalyst build, in a window
-scripts/run-mac.sh        # run the Catalyst build
-python3 tools/verify_ipa.py build/FNVGame.ipa --target game
+scripts/build-ios.sh                                 # builds unsigned build/SKYgame.ipa
+scripts/build-mac.sh                                 # builds build-catalyst/SKYgame.app
+scripts/run-mac.sh                                   # launches Mac Catalyst build
+python3 tools/verify_ipa.py build/SKYgame.ipa --target game
 ```
 
-Both scripts read the translated sources, your `TESV.exe` and the prebuilt codec prefixes from
-`deps/`; every path can be overridden from the environment (see the top of each script). Objects
-are cached per unit against the headers they actually include, so an ordinary edit rebuilds in
-seconds rather than minutes.
+---
 
-## Getting the game onto the device
+## Touch Controls & Settings
 
-Install the IPA, launch it once so the container exists, then put the game's files in the app's
-`Documents/Skyrim`:
+- **Movement & Camera:** Left-side floating analog stick; right-half drag looks around; contextual main button adapts to gameplay and prompts.
+- **Customization:** Open **Settings → Edit Layout** (available in the launcher and over any in-game menu) to drag, resize, reset, or hide buttons. Gameplay and Menu/Journal layouts are edited independently, and the **movement stick** and **stick activation zone** can be positioned separately.
+- **Documentation:** [`docs/TOUCH-CONTROLS.md`](docs/TOUCH-CONTROLS.md), [`docs/TOUCH-SETTINGS.md`](docs/TOUCH-SETTINGS.md), [`docs/TOUCH-DESIGN.md`](docs/TOUCH-DESIGN.md).
 
-```
-Documents/Skyrim/
-  TESV.exe
-  Data/            (Skyrim.esm, Update.esm, the BSAs, any DLC)
-  *.ini
-```
-
-The app declares `UIFileSharingEnabled`, so the folder is visible in Finder under the device's
-Files tab and the data can be dragged straight in. Over USB, `afcclient --container <bundle-id>`
-from libimobiledevice does the same thing from a terminal. The container survives reinstalling the
-app, so the ~9 GB of data is copied once.
-
-## Touch controls
-
-Every control can be moved, resized and hidden, with separate arrangements for gameplay and for
-menus; the editor is in Settings, which shows over any menu. An arrangement read off one device
-can be compiled in as the default for that model, which is how the iPad layout in
-`ios/FNVLayoutProfiles.m` got there.
-See [`docs/TOUCH-CONTROLS.md`](docs/TOUCH-CONTROLS.md), [`docs/TOUCH-SETTINGS.md`](docs/TOUCH-SETTINGS.md),
-[`docs/TOUCH-DESIGN.md`](docs/TOUCH-DESIGN.md) and what is left in
-[`docs/TOUCH-ROADMAP.md`](docs/TOUCH-ROADMAP.md).
+---
 
 ## Tests
 
+Every test compiles real host/iOS sources against Metal or local fixtures (no Skyrim game files needed):
+
 ```sh
-bash tests/run.sh                          # host probe: guest map, D3D COM, input
-python3 tests/ios_layout_test.py           # touch layout, profiles, settings
-python3 tests/inline_atomics_test.py       # the translator's native atomics, end to end
-python3 tests/sync_shims_test.py           # wait/event behaviour against a recorded baseline
-python3 tests/virtual_alloc_test.py        # guest allocator
+bash tests/run.sh                           # host probe: guest map, D3D COM, input
+python3 tests/ios_layout_test.py            # touch layout, profiles, settings, INI presets
+python3 tests/world_state_test.py           # world/load-screen/menu state transitions (+35 mutants)
+python3 tests/ios_launcher_test.py          # Steam proto/VDF/LZMA/AES, SteamStub, Cloud planner, Shader prewarm
+python3 tests/astc_transcode_test.py        # real Metal GPU BC1-BC5 -> ASTC 4x4 & BSA cache tests
+python3 tests/async_pipeline_test.py        # Metal synchronous pipeline compile & sharded binary archive
+python3 tests/movie_draw_test.py            # movie FVF draw & Metal perf counters
+python3 tests/inline_atomics_test.py        # native ARM64 atomics
+python3 tests/sync_shims_test.py            # Win32 wait/event shims
+python3 tests/virtual_alloc_test.py         # guest virtual memory allocator
 ```
 
-`tests/` holds a driver per subsystem; each compiles the real source and checks behaviour rather
-than mocks. Nothing in the suite needs the game's files.
+---
 
-## Documentation
+## Further Documentation
 
-| | |
+| Document | Contents |
 |---|---|
-| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | build entry points and the working loop |
-| [`docs/INSTALL.md`](docs/INSTALL.md) | installing on a device |
-| [`docs/PERFORMANCE-INVESTIGATION.md`](docs/PERFORMANCE-INVESTIGATION.md) | what the frame time is made of, and every measurement that settled it |
-| [`docs/PORT-MAP.md`](docs/PORT-MAP.md) | which symbols came from where when the iOS layer was brought back |
-| [`docs/HANDOVER-COLOUR-BUG.md`](docs/HANDOVER-COLOUR-BUG.md) | a solved bug, kept for how it was found |
-| [`docs/MACOS-PORT.md`](docs/MACOS-PORT.md) | the macOS build this one is grown from |
-
-## Bring your own game
-
-No asset, executable or byte of Skyrim is in this repository, and `.gitignore` is written to keep
-it that way. You need your own legally obtained copy of the game, and the port is useless without
-it.
-
-The same rule covers what is derived from the executable. The function table Ghidra found in
-`TESV.exe` (78,497 boundaries), the jump tables and the hashes that identify the build are **not**
-in this repository and are ignored by git. `quick-install.sh` uses them when they are present in
-`symbols/skyrim/`, which turns hours of auto-analysis into a couple of minutes; with no such files
-it runs the full analysis against your own executable and reaches the same place unaided. Nothing
-in the build requires them to be published.
+| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Build entry points and working loop |
+| [`docs/INSTALL.md`](docs/INSTALL.md) | Detailed sideloading & data container notes |
+| [`docs/IOS-LAUNCHER.md`](docs/IOS-LAUNCHER.md) | Launcher architecture, Steam QR downloader & SteamStub unpacker |
+| [`docs/PERFORMANCE-INVESTIGATION.md`](docs/PERFORMANCE-INVESTIGATION.md) | Frame-time breakdown and historical device profiling |
+| [`docs/PORT-MAP.md`](docs/PORT-MAP.md) | Symbol mapping when bringing the iOS layer back |
+| [`docs/MACOS-PORT.md`](docs/MACOS-PORT.md) | macOS base repository documentation |
 
 ---
 
 ## Credits
 
-Code from these projects is used here.
+Code from these projects is used here:
 
 | Project | Author | What it provides |
 |---|---|---|
@@ -159,6 +167,4 @@ Code from these projects is used here.
 | **[Skyrim-macOS-Port](https://github.com/pedroh77/Skyrim-macOS-Port)** | **pedroh77** | Everything Skyrim-specific: the renderer grown to Skyrim's scale, the XAudio2 implementation, the Steam shims, the Ghidra analysis scripts and the symbol tables for `TESV.exe` (78,497 functions). The base this repository was forked from. |
 | **[macIV](https://github.com/tanmayisdumb/macIV)** | **tanmayisdumb** | App bundle packaging and the shape of `quick-install.sh`. |
 
-Also relied on: **[Ghidra](https://ghidra-sre.org/)** for the disassembly and p-code the translator
-consumes, **[Steamless](https://github.com/atom0s/Steamless)** by **atom0s** for removing SteamStub
-from the player's own executable, **Unicorn**, **libogg/libvorbis** and **FFmpeg**.
+Also relied on: **[Ghidra](https://ghidra-sre.org/)** for disassembly/p-code, **[Steamless](https://github.com/atom0s/Steamless)** by **atom0s** (SteamStub algorithm reference), **Unicorn**, **libogg/libvorbis**, and **FFmpeg**.

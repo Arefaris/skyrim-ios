@@ -18,7 +18,7 @@ identity.
 
 ## Game folder
 
-Import the IPA into LiveContainer and launch it once. Open **FNVGame's own data
+Import the IPA into LiveContainer and launch it once. Open **SKYgame's own data
 container**, then prepare this layout:
 
 ```text
@@ -76,7 +76,7 @@ for that comparison. Higher quality settings have separate performance costs.
 
 ## Updating and saves
 
-Back up the existing game data container. Update the existing FNVGame entry in
+Back up the existing game data container. Update the existing SKYgame entry in
 LiveContainer while keeping its data, then fully close and reopen LiveContainer.
 Check that an existing save loads before continuing.
 

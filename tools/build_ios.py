@@ -90,7 +90,7 @@ def main():
             for stale in args.cache.glob('*.o'):stale.unlink(missing_ok=True)
             (args.cache/'manifest.json').unlink(missing_ok=True)
             print('object cache: cleared, the key has changed',flush=True)
-    name = 'FNVShimProbe' if probe else 'FNVGame'
+    name = 'FNVShimProbe' if probe else 'SKYgame'
     sources = [I/'FNVApp.m',I/'FNVGameplayTouchView.m',I/'FNVPad.c',I/'FNVDisplay.c',H/'d3d9_metal.m']
     sources += [I/f for f in ('FNVSettings.m','FNVGameGraphics.m','FNVSettingsCoordinator.m','FNVSettingsViewController.m','FNVLayoutStore.m','FNVLayoutEditorController.m','FNVLayoutProfiles.m')]
     if probe:

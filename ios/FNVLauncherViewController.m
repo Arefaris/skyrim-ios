@@ -1214,9 +1214,9 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 
 - (void)verifyOwnershipWithAuth:(FNVSteamAuthResult *)auth {
     self.lastAuth = auth;
-    [FNVSteamAuthStore saveAuth:auth];
 
     if (self.steamCloudAuthOnly) {
+        [FNVSteamAuthStore saveAuth:auth];
         [self.steamClient disconnect];
         self.steamPanelPhase = FNVSteamPanelVerifying;
         self.steamCardTitle.text = auth.accountName.length
@@ -1262,6 +1262,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
             return;
         }
         if (!result.ownsSkyrim2011) {
+            s.lastAuth = nil;
             s.steamPanelPhase = FNVSteamPanelNotOwned;
             s.steamCardTitle.text = @"Skyrim (2011) Not Owned";
             s.steamStatusLabel.text = [NSString stringWithFormat:
@@ -1270,6 +1271,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
             [s applyVisibleUIForState];
             return;
         }
+        [FNVSteamAuthStore saveAuth:auth];
         s.lastOwnership = result;
         [s beginGameDownloadWithOwnership:result];
     }];
