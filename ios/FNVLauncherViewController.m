@@ -7,6 +7,7 @@
 #import "FNVSteamStubUnpacker.h"
 #import "FNVSteamAuthStore.h"
 #import "FNVSteamCloud.h"
+#import "FNVShaderPrewarm.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
@@ -287,6 +288,8 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 @property (nonatomic, strong) UIButton *astcSkipButton;
 @property (nonatomic) BOOL astcBuilding;
 @property (nonatomic) BOOL astcSkipped;
+@property (nonatomic) BOOL shaderBuilding;
+@property (nonatomic) BOOL shaderSkipped;
 
 // Right Steam setup / download card
 @property (nonatomic, strong) UIVisualEffectView *steamCard;
@@ -321,6 +324,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 
 @implementation FNVLauncherViewController {
     volatile int _astcCancelFlag;
+    volatile int _shaderCancelFlag;
 }
 
 typedef struct {
@@ -471,6 +475,9 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     if (self.isMovingFromParentViewController || self.isBeingDismissed) {
+        _astcCancelFlag = 1;
+        _shaderCancelFlag = 1;
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
         [self stopQRPolling];
         [self.downloader cancel];
         [self.steamClient disconnect];
@@ -779,6 +786,8 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         if (FNVDeviceNeedsASTCTextureCache() && !self.astcSkipped && !self.astcBuilding &&
             rootPath && astc_cache_has_bsa_textures(rootPath) && !astc_cache_is_ready(rootPath)) {
             [self startASTCOptimization];
+        } else {
+            [self maybeStartShaderOptimization];
         }
     }
 
@@ -799,12 +808,13 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     NSString *cloudStr = cloud.isSignedIn ? @" · Steam Cloud" : @"";
     const char *rootPath = self.gameRoot.fileSystemRepresentation;
     NSString *astcStr = (rootPath && astc_cache_is_ready(rootPath)) ? @" · ASTC cache" : @"";
-    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@%@", presetName, scaleStr, cloudStr, astcStr];
+    NSString *shaderStr = FNVShaderPrewarmIsReady(self.gameRoot) ? @" · Shader cache" : @"";
+    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@%@%@", presetName, scaleStr, cloudStr, astcStr, shaderStr];
 }
 
 - (void)applyVisibleUIForState {
     BOOL ready = (self.gameState == FNVLauncherGameStateReady && !self.steamSetupActive);
-    BOOL optimizing = (ready && self.astcBuilding);
+    BOOL optimizing = (ready && (self.astcBuilding || self.shaderBuilding));
     BOOL unpacking = (self.gameState == FNVLauncherGameStateNeedsUnpack && !self.steamSetupActive);
     BOOL mismatch = (self.gameState == FNVLauncherGameStateHashMismatch && !self.steamSetupActive);
     BOOL showSteamCard = (self.gameState == FNVLauncherGameStateMissingGame || self.steamSetupActive);
@@ -937,9 +947,18 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 }
 
 - (void)skipAstcTapped {
-    _astcCancelFlag = 1;
-    self.astcSkipped = YES;
-    self.astcBuilding = NO;
+    if (self.astcBuilding) {
+        _astcCancelFlag = 1;
+        self.astcSkipped = YES;
+        self.astcBuilding = NO;
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
+        [self maybeStartShaderOptimization];
+    } else if (self.shaderBuilding) {
+        _shaderCancelFlag = 1;
+        self.shaderSkipped = YES;
+        self.shaderBuilding = NO;
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
+    }
     [self updateFooterSummary];
     [self applyVisibleUIForState];
 }
@@ -948,6 +967,8 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     if (self.astcBuilding) return;
     _astcCancelFlag = 0;
     self.astcBuilding = YES;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    self.astcTitleLabel.text = @"Optimizing Textures";
     self.astcProgressView.progress = 0.0f;
     self.astcStatusLabel.text = @"Optimizing textures for this iPad (one-time)...";
     self.astcDetailLabel.text = @"Scanning BSA archives...";
@@ -969,10 +990,70 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
             FNVLauncherViewController *s = weakSelf;
             if (!s) return;
             s.astcBuilding = NO;
+            UIApplication.sharedApplication.idleTimerDisabled = NO;
             if (!ok) {
                 s.astcSkipped = YES;
                 if (errMsg.length && !s->_astcCancelFlag) {
                     NSLog(@"[launcher] ASTC optimization skipped: %@", errMsg);
+                }
+            }
+            [s updateFooterSummary];
+            [s maybeStartShaderOptimization];
+            [s applyVisibleUIForState];
+        });
+    });
+}
+
+- (void)maybeStartShaderOptimization {
+    if (self.gameState != FNVLauncherGameStateReady || self.steamSetupActive) return;
+    if (self.astcBuilding || self.shaderBuilding || self.shaderSkipped) return;
+    if (!FNVShaderPrewarmNeedsRun(self.gameRoot)) return;
+    [self startShaderOptimization];
+}
+
+- (void)startShaderOptimization {
+    if (self.shaderBuilding) return;
+    _shaderCancelFlag = 0;
+    self.shaderBuilding = YES;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    self.astcTitleLabel.text = @"Optimizing Shaders";
+    self.astcProgressView.progress = 0.0f;
+    self.astcStatusLabel.text = @"Precompiling shaders for smooth gameplay (one-time)...";
+    self.astcDetailLabel.text = @"Scanning shader archives...";
+    [self applyVisibleUIForState];
+
+    NSURL *root = self.gameRoot;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *err = nil;
+        BOOL ok = FNVShaderPrewarmRun(root, &self->_shaderCancelFlag, ^(NSUInteger done, NSUInteger total, NSUInteger compiled, NSString *phase) {
+            (void)compiled;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FNVLauncherViewController *s = weakSelf;
+                if (!s || !s.shaderBuilding) return;
+                float frac = total > 0 ? (float)done / (float)total : 0.0f;
+                s.astcProgressView.progress = MIN(1.0f, MAX(0.0f, frac));
+                s.astcStatusLabel.text = total > 0
+                    ? [NSString stringWithFormat:@"Precompiling shaders for smooth gameplay (%lu / %lu)...",
+                       (unsigned long)done, (unsigned long)total]
+                    : (phase ?: @"Scanning shader archives...");
+                if (total > 0) {
+                    s.astcDetailLabel.text = [NSString stringWithFormat:@"%u%% complete · prevents mid-combat shader hitches",
+                                              (unsigned)(frac * 100.0f + 0.5f)];
+                } else {
+                    s.astcDetailLabel.text = phase ?: @"";
+                }
+            });
+        }, &err);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FNVLauncherViewController *s = weakSelf;
+            if (!s) return;
+            s.shaderBuilding = NO;
+            UIApplication.sharedApplication.idleTimerDisabled = NO;
+            if (!ok) {
+                s.shaderSkipped = YES;
+                if (err && !s->_shaderCancelFlag) {
+                    NSLog(@"[launcher] Shader prewarm skipped: %@", err.localizedDescription);
                 }
             }
             [s updateFooterSummary];

@@ -12,6 +12,9 @@
 #import "FNVLauncherViewController.h"
 #import "FNVSteamCloud.h"
 #import "FNVSettings.h"
+#import "FNVShaderPrewarm.h"
+#import <Metal/Metal.h>
+#include "sm2msl.h"
 
 int fnv_pad_connected(void) { return 0; }
 
@@ -758,6 +761,145 @@ static void TestSteamCloudSelectionAndProto(void) {
     }
 }
 
+#pragma mark - 8. One-Time Shader Prewarm (BSA Scan + Deduplication + Metal Compile)
+
+static void AppendLE32(NSMutableData *buf, uint32_t v) {
+    [buf appendBytes:&v length:4];
+}
+
+static void AppendLE64(NSMutableData *buf, uint64_t v) {
+    [buf appendBytes:&v length:8];
+}
+
+static void AppendFXPShader(NSMutableData *fxp, const char tag[4], uint32_t sid,
+                            const uint32_t *tok, size_t ntok) {
+    uint32_t slen = (uint32_t)(ntok * 4);
+    [fxp appendBytes:tag length:4];
+    AppendLE32(fxp, sid);
+    AppendLE32(fxp, slen);
+    [fxp appendBytes:tok length:slen];
+}
+
+static void TestShaderPrewarm(NSString *fixtureDir) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *root = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"prewarm_root"] isDirectory:YES];
+    NSURL *dataDir = [root URLByAppendingPathComponent:@"Data" isDirectory:YES];
+    [fm createDirectoryAtURL:dataDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    NSString *markerPath = [fixtureDir stringByAppendingPathComponent:@"prewarm_marker.json"];
+    [fm removeItemAtPath:markerPath error:NULL];
+    setenv("FNV_SHADER_PREWARM_MARKER", markerPath.UTF8String, 1);
+    unsetenv("FNV_NO_SHADER_PREWARM");
+
+    const uint32_t vs0[] = {
+        0xFFFE0300u,
+        (31u | (2u << 24)), 0x80000000u, 0x900F0000u, // dcl_position v0
+        (31u | (2u << 24)), 0x80000000u, 0xE00F0000u, // dcl_position o0
+        (1u | (2u << 24)),  0xE00F0000u, 0x90E40000u, // mov o0, v0
+        0x0000FFFFu,
+    };
+    const uint32_t ps0[] = {0xFFFF0300u, (1u | (2u << 24)), 0x800F0800u, 0xA0E40000u, 0x0000FFFFu};
+    const uint32_t ps1[] = {0xFFFF0300u, (1u | (2u << 24)), 0x800F0800u, 0xA0E40001u, 0x0000FFFFu};
+
+    NSMutableData *fxp = [NSMutableData data];
+    AppendFXPShader(fxp, "BSVS", 1, vs0, sizeof(vs0) / 4);
+    AppendFXPShader(fxp, "BSPS", 2, ps0, sizeof(ps0) / 4);
+    AppendFXPShader(fxp, "BSPS", 3, ps1, sizeof(ps1) / 4);
+    AppendFXPShader(fxp, "BSPS", 4, ps0, sizeof(ps0) / 4); // intentional duplicate
+
+    NSArray<NSData *> *extracted = FNVShaderPrewarmExtractShadersFromFXP(fxp);
+    CHECK(extracted.count == 4, "expected 4 extracted shaders, got %lu", (unsigned long)extracted.count);
+
+    // Build a valid uncompressed BSA v104 holding shadersfx/shaders001.fxp
+    const char folderStr[] = "shadersfx";
+    const char fileStr[] = "shaders001.fxp";
+    uint32_t folderNameBlockLen = 1 + (uint32_t)(sizeof(folderStr)); // len byte + chars + nul
+    uint32_t fileNameBlockLen = (uint32_t)sizeof(fileStr);         // chars + nul
+    uint32_t offsetToFileRecs = 36u + 16u;
+    uint32_t offsetToData = offsetToFileRecs + folderNameBlockLen + 16u + fileNameBlockLen;
+
+    NSMutableData *bsa = [NSMutableData data];
+    [bsa appendBytes:"BSA\0" length:4];
+    AppendLE32(bsa, 104);                    // version
+    AppendLE32(bsa, 36);                     // offset
+    AppendLE32(bsa, 0x3);                    // archiveFlags (dir+file names, uncompressed)
+    AppendLE32(bsa, 1);                      // folderCount
+    AppendLE32(bsa, 1);                      // fileCount
+    AppendLE32(bsa, (uint32_t)sizeof(folderStr));
+    AppendLE32(bsa, fileNameBlockLen);
+    AppendLE32(bsa, 0);                      // fileFlags
+
+    // FolderRecord (16 bytes)
+    AppendLE64(bsa, 0x1122334455667788ULL);
+    AppendLE32(bsa, 1);                      // fileCount
+    AppendLE32(bsa, offsetToFileRecs + fileNameBlockLen);
+
+    // Folder name block: length byte (including NUL) + "shadersfx\0"
+    uint8_t flen = (uint8_t)sizeof(folderStr);
+    [bsa appendBytes:&flen length:1];
+    [bsa appendBytes:folderStr length:sizeof(folderStr)];
+
+    // FileRecord (16 bytes)
+    AppendLE64(bsa, 0x8877665544332211ULL);
+    AppendLE32(bsa, (uint32_t)fxp.length);
+    AppendLE32(bsa, offsetToData);
+
+    // File name table
+    [bsa appendBytes:fileStr length:sizeof(fileStr)];
+    [bsa appendData:fxp];
+
+    NSURL *bsaURL = [dataDir URLByAppendingPathComponent:@"Skyrim - Shaders.bsa"];
+    CHECK([bsa writeToURL:bsaURL atomically:YES], "failed writing test shader BSA");
+
+    CHECK(FNVShaderPrewarmHasShaderData(root), "HasShaderData should be YES");
+    CHECK(!FNVShaderPrewarmIsReady(root), "IsReady should be NO before running");
+
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (dev) {
+        CHECK(FNVShaderPrewarmNeedsRun(root), "NeedsRun should be YES with Metal device");
+
+        volatile int preCancelled = 1;
+        NSError *cancelErr = nil;
+        BOOL cancelOK = FNVShaderPrewarmRun(root, &preCancelled, nil, &cancelErr);
+        CHECK(!cancelOK && !FNVShaderPrewarmIsReady(root),
+              "cancelled prewarm must return NO and leave marker incomplete");
+
+        volatile int cancel = 0;
+        __block NSUInteger lastTotal = 0;
+        __block NSUInteger lastCompiled = 0;
+        NSError *runErr = nil;
+        BOOL ok = FNVShaderPrewarmRun(root, &cancel, ^(NSUInteger done, NSUInteger total, NSUInteger compiled, NSString *phase) {
+            (void)done; (void)phase;
+            if (total > 0) { lastTotal = total; lastCompiled = compiled; }
+        }, &runErr);
+        CHECK(ok, "FNVShaderPrewarmRun failed: %s", runErr.localizedDescription.UTF8String);
+        CHECK(lastTotal == 3 && lastCompiled == 3,
+              "expected 3 unique compiled shaders (dedup from 4), got %lu/%lu",
+              (unsigned long)lastCompiled, (unsigned long)lastTotal);
+        CHECK(FNVShaderPrewarmIsReady(root), "IsReady should be YES after completion");
+        CHECK(!FNVShaderPrewarmNeedsRun(root), "NeedsRun should be NO after completion");
+
+        // Compile one shader directly with exact d3d9_metal options to verify translation & options match
+        SMInfo info;
+        char err[256];
+        CHECK(sm_reflect(ps1, sizeof(ps1) / 4, &info, err, sizeof(err)), "sm_reflect failed");
+        info.depth_mask_in = 0;
+        char *msl = sm_translate(ps1, sizeof(ps1) / 4, &info, NULL, 0, err, sizeof(err));
+        CHECK(msl != NULL, "sm_translate failed");
+        if (msl) {
+            MTLCompileOptions *copts = [MTLCompileOptions new];
+            if (@available(macOS 15.0, iOS 18.0, *)) copts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:msl] options:copts error:nil];
+            free(msl);
+            CHECK(lib != nil, "MTLDevice failed compiling translated ps1");
+        }
+    }
+
+    unsetenv("FNV_SHADER_PREWARM_MARKER");
+    [fm removeItemAtPath:markerPath error:NULL];
+    [fm removeItemAtURL:root error:NULL];
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 2) {
@@ -772,6 +914,7 @@ int main(int argc, char **argv) {
         TestSteamStubUnpacker(fixtureDir);
         TestLauncherInspectionAndUI(fixtureDir);
         TestSteamCloudSelectionAndProto();
+        TestShaderPrewarm(fixtureDir);
     }
     if (failures) {
         printf("ios_launcher_test: %d failure(s)\n", failures);

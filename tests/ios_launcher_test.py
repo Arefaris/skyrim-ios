@@ -104,12 +104,14 @@ def main():
             root / 'ios/steam/FNVSteamAuthStore.m',
             root / 'ios/steam/FNVSteamCloud.m',
             root / 'ios/FNVLauncherViewController.m',
+            root / 'ios/FNVShaderPrewarm.m',
             root / 'ios/FNVSettings.m',
             root / 'ios/FNVGameGraphics.m',
             root / 'ios/FNVSettingsViewController.m',
             root / 'ios/FNVDisplay.c',
             root / 'upstream/recomp/host/bc_to_astc.c',
             root / 'upstream/recomp/host/astc_cache.c',
+            root / 'upstream/recomp/host/sm2msl.c',
         ]
         subprocess.run([
             'xcrun', 'clang', '-O1', '-fobjc-arc',
