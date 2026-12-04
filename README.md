@@ -6,6 +6,14 @@ A native `arm64` iOS and iPadOS port of **The Elder Scrolls V: Skyrim** (32-bit 
 
 ---
 
+## Screenshots
+
+| iOS Launcher | In-Game Gameplay (Riverwood) |
+|---|---|
+| ![SKYgame iOS Launcher](docs/assets/launcher.jpg) | ![Skyrim Gameplay on iPad with Touch Controls](docs/assets/gameplay-riverwood.jpg) |
+
+---
+
 ## Features
 
 - **Built-in iOS Launcher & Auto-Unpacker (`SKYgame`):**
