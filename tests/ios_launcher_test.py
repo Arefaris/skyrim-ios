@@ -48,11 +48,16 @@ def build_manifest_bytes(encrypted_name_b64=None):
     mapping = (
         pb_bytes(1, name) +
         pb_varint(2, 512) +
-        pb_varint(3, 32) +  # Executable flag (0x20) must NOT be skipped!
-        pb_bytes(4, chunk_data)
+        pb_varint(3, 32) +        # Executable flag (0x20) must NOT be skipped
+        pb_bytes(4, b'\x11' * 20) +  # sha_filename
+        pb_bytes(5, b'\x22' * 20) +  # sha_content
+        pb_bytes(6, chunk_data)      # repeated chunks
     )
     payload = pb_bytes(1, mapping)
-    meta = pb_varint(5, 1 if encrypted_name_b64 else 0)
+    meta = (
+        pb_varint(4, 1 if encrypted_name_b64 else 0) +  # filenames_encrypted
+        pb_varint(5, 5000000)                           # cb_disk_original (non-zero must NOT trigger decrypt)
+    )
     return (
         struct.pack('<II', 0x71F617D0, len(payload)) + payload +
         struct.pack('<II', 0x1F4812BE, len(meta)) + meta +

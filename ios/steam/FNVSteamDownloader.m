@@ -111,19 +111,22 @@ static FNVSteamManifestFile *ParseFileMappingProto(const uint8_t *bytes, size_t 
             if (f.wire_type == FNV_PB_WIRE_VARINT) mf.flags = (uint32_t)f.varint;
             break;
         case 4:
+            // sha_filename (20 bytes)
+            break;
+        case 5:
+            if (f.wire_type == FNV_PB_WIRE_BYTES) {
+                mf.shaContent = [NSData dataWithBytes:f.bytes length:f.bytes_len];
+            }
+            break;
+        case 6:
             if (f.wire_type == FNV_PB_WIRE_BYTES) {
                 FNVSteamManifestChunk *c = ParseChunkProto(f.bytes, f.bytes_len);
                 if (c) [chunks addObject:c];
             }
             break;
-        case 5:
+        case 7:
             if (f.wire_type == FNV_PB_WIRE_BYTES) {
                 linkTarget = [[NSString alloc] initWithBytes:f.bytes length:f.bytes_len encoding:NSUTF8StringEncoding];
-            }
-            break;
-        case 6:
-            if (f.wire_type == FNV_PB_WIRE_BYTES) {
-                mf.shaContent = [NSData dataWithBytes:f.bytes length:f.bytes_len];
             }
             break;
         default:
@@ -181,7 +184,7 @@ NSArray<FNVSteamManifestFile *> *FNVSteamParseManifestData(NSData *rawData,
             fnv_pb_reader_init(&r, block, blockLen);
             FNVPBField f;
             while (fnv_pb_next(&r, &f)) {
-                if (f.field == 5 && f.wire_type == FNV_PB_WIRE_VARINT) {
+                if (f.field == 4 && f.wire_type == FNV_PB_WIRE_VARINT) {
                     filenamesEncrypted = (f.varint != 0);
                 }
             }
@@ -342,6 +345,12 @@ NSArray<FNVSteamManifestFile *> *FNVSteamParseManifestData(NSData *rawData,
                 NSString *vhost = d[@"vhost"];
                 if (![vhost isKindOfClass:NSString.class] || !vhost.length) continue;
                 if ([https isKindOfClass:NSString.class] && [https isEqualToString:@"unavailable"]) continue;
+                if ([d[@"use_as_proxy"] boolValue]) continue;
+                NSArray *allowedApps = d[@"allowed_app_ids"];
+                if ([allowedApps isKindOfClass:NSArray.class] && allowedApps.count > 0 &&
+                    ![allowedApps containsObject:@(kFNVSkyrim2011AppID)]) {
+                    continue;
+                }
                 if ([type isKindOfClass:NSString.class] &&
                     ([type isEqualToString:@"CDN"] || [type isEqualToString:@"SteamCache"])) {
                     [candidates addObject:d];
@@ -516,6 +525,9 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
         };
 
     void (^finish)(BOOL, NSError *) = ^(BOOL ok, NSError *err) {
+        if (!ok && err) {
+            fprintf(stderr, "[steam] download failed: %s\n", err.localizedDescription.UTF8String);
+        }
         self.active = NO;
         [self setIdleTimerDisabled:NO];
         [self.client disconnect];
@@ -584,6 +596,8 @@ static BOOL PWriteAll(NSString *path, uint64_t offset, const void *bytes, size_t
                 finish(NO, parseErr);
                 return;
             }
+            fprintf(stderr, "[steam] depot %u: parsed %lu manifest entry(ies)\n",
+                    depot.depotID, (unsigned long)files.count);
             [depotManifests addObject:files];
 
             for (FNVSteamManifestFile *mf in files) {

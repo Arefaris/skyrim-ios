@@ -103,7 +103,7 @@ Implemented cleanly in pure C/Objective-C using `NSURLSession` / `NSURLSessionWe
 ### CDN Manifest & Concurrent Chunk Download (`FNVSteamDownloader`)
 
 1. Discovers HTTPS CDN/SteamCache servers via `IContentServerDirectoryService/GetServersForSteamPipe/v1/?cell_id=<cellID>` (sorted by `weighted_load`).
-2. Obtains a per-manifest request code via `ContentServerDirectory.GetManifestRequestCode#1` (`EMsgServiceMethodCallFromClient` `151` -> `152`), downloads `/depot/<id>/manifest/<gid>/5/<code>`, unzips if `PK\x03\x04`, parses magic-delimited protobuf sections (`0x71F617D0` payload, `0x1F4812BE` metadata, `0x1B81B817` sig, `0x32C415AB` EOF), decrypts Base64 filenames if encrypted, and rejects any path traversal (`..`).
+2. Obtains a per-manifest request code via `ContentServerDirectory.GetManifestRequestCode#1` (`EMsgServiceMethodCallFromClient` `151` -> `147`), downloads `/depot/<id>/manifest/<gid>/5/<code>`, unzips if `PK\x03\x04`, parses magic-delimited protobuf sections (`0x71F617D0` payload, `0x1F4812BE` metadata, `0x1B81B817` sig, `0x32C415AB` EOF), decrypts Base64 filenames if encrypted, and rejects any path traversal (`..`).
 3. Verifies free storage via `NSURLVolumeAvailableCapacityForImportantUsageKey` requiring `remainingBytes + 512 MiB` headroom before starting writes.
 4. Pre-creates directories and pre-sizes target files (`ftruncate`), skipping files already completed in `<gameRoot>/.steam_download_state.json`. Disables idle sleep (`UIApplication.idleTimerDisabled = YES`) for the duration of the download and restores `NO` on any finish/cancel/error path.
 5. Downloads chunks across up to **6 concurrent workers** with multi-CDN failover retries. Each chunk goes through `FNVSteamProcessChunk`:

@@ -10,8 +10,8 @@ static const uint32_t kProtoMask = 0x80000000u;
 
 typedef NS_ENUM(uint32_t, FNVEMsg) {
     FNVEMsgMulti                          = 1,
+    FNVEMsgServiceMethodResponse          = 147,
     FNVEMsgServiceMethodCallFromClient    = 151,
-    FNVEMsgServiceMethodResponse          = 152,
     FNVEMsgClientHeartBeat                = 703,
     FNVEMsgClientLogOnResponse            = 751,
     FNVEMsgClientLicenseList              = 780,
@@ -1244,12 +1244,14 @@ static BOOL IsAllowedDLCAppID(uint32_t dlcAppID) {
                               timeout:20.0
                               handler:^BOOL(uint32_t emsg, const FNVDecodedPBHeader *hdr, NSData *respBody) {
             if (emsg == 0) {
+                fprintf(stderr, "[steam] manifest code disconnected (depot=%u)\n", depotID);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     completion(0, SteamErr(31, @"Disconnected while requesting manifest code"));
                 });
                 return YES;
             }
             if (hdr->eresult != 0 && hdr->eresult != 1) {
+                fprintf(stderr, "[steam] manifest code error (depot=%u eresult=%d)\n", depotID, hdr->eresult);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     completion(0, SteamErr(hdr->eresult,
                                            [NSString stringWithFormat:@"GetManifestRequestCode failed (EResult %d)", hdr->eresult]));
@@ -1264,6 +1266,8 @@ static BOOL IsAllowedDLCAppID(uint32_t dlcAppID) {
                 if (f.field == 1 && f.wire_type == FNV_PB_WIRE_VARINT) code = f.varint;
             }
             if (code == 0) {
+                fprintf(stderr, "[steam] manifest code empty (depot=%u len=%lu)\n",
+                        depotID, (unsigned long)respBody.length);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     completion(0, SteamErr(32, @"Steam returned an empty manifest request code"));
                 });
@@ -1272,6 +1276,7 @@ static BOOL IsAllowedDLCAppID(uint32_t dlcAppID) {
             dispatch_async(dispatch_get_main_queue(), ^{ completion(code, nil); });
             return YES;
         } onTimeout:^{
+            fprintf(stderr, "[steam] manifest code timeout (depot=%u manifest=%llu)\n", depotID, manifestID);
             dispatch_async(dispatch_get_main_queue(), ^{
                 completion(0, SteamErr(33, @"Timed out requesting manifest code"));
             });

@@ -230,7 +230,7 @@ static void TestManifestParsing(NSString *fixtureDir) {
     if (files.count == 1) {
         FNVSteamManifestFile *mf = files[0];
         CHECK([mf.relativePath isEqualToString:@"Data/Skyrim.esm"] && mf.sizeBytes == 512 &&
-              !mf.isDirectory && mf.chunks.count == 1 &&
+              !mf.isDirectory && !mf.isSymlink && mf.shaContent.length == 20 && mf.chunks.count == 1 &&
               mf.chunks[0].hasAdler32 && mf.chunks[0].adler32 == 0x12345678u,
               "manifest file fields wrong: %s", mf.relativePath.UTF8String);
     }
@@ -249,7 +249,7 @@ static void TestManifestParsing(NSString *fixtureDir) {
     fnv_pb_write_varint(&mapEnc, 2, 0);
     fnv_pb_write_varint(&mapEnc, 3, 0);
     fnv_pb_write_bytes(&payEnc, 1, mapEnc.buf, mapEnc.len);
-    fnv_pb_write_varint(&metaEnc, 5, 1);
+    fnv_pb_write_varint(&metaEnc, 4, 1); // filenames_encrypted = true (field 4)
 
     NSMutableData *badMan = [NSMutableData data];
     uint8_t b4[4];
