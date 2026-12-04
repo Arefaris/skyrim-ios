@@ -672,6 +672,90 @@ static void TestSteamCloudSelectionAndProto(void) {
     st.steamCloudSyncCount = 0;
     CHECK(st.steamCloudSyncCount == 0, "steamCloudSyncCount set 0 failed");
     st.steamCloudSyncCount = origCount;
+
+    // 3-way Steam Cloud conflict detection & planner tests
+    NSData * (^makeSHA)(uint8_t) = ^NSData *(uint8_t byteVal) {
+        uint8_t buf[20];
+        memset(buf, byteVal, sizeof(buf));
+        return [NSData dataWithBytes:buf length:sizeof(buf)];
+    };
+    NSString * (^makeHex)(uint8_t) = ^NSString *(uint8_t byteVal) {
+        NSMutableString *s = [NSMutableString stringWithCapacity:40];
+        for (int i = 0; i < 20; i++) [s appendFormat:@"%02x", byteVal];
+        return s;
+    };
+    FNVSteamCloudLocalFile * (^makeLocal)(NSString *, uint8_t, uint64_t) =
+        ^FNVSteamCloudLocalFile *(NSString *name, uint8_t shaByte, uint64_t ts) {
+            FNVSteamCloudLocalFile *lf = [FNVSteamCloudLocalFile new];
+            lf.basename = name;
+            lf.fileURL = [NSURL fileURLWithPath:[NSString stringWithFormat:@"/tmp/%@", name]];
+            lf.sha1 = makeSHA(shaByte);
+            lf.timestamp = ts;
+            lf.fileSize = 2048;
+            return lf;
+        };
+
+    NSString *upPfx = @"%WinMyDocuments%My Games/Skyrim/Saves/";
+
+    // Case 1: Identical SHA-1 -> 0 downloads, 0 uploads, 0 conflicts
+    {
+        FNVSteamCloudFile *rf = MakeCloudFile(@"Save 1.ess", 1000, 0);
+        rf.sha1 = makeSHA(0xAA);
+        FNVSteamCloudLocalFile *lf = makeLocal(@"Save 1.ess", 0xAA, 1000);
+        FNVSteamCloudSyncPlan *p = FNVSteamCloudBuildSyncPlan(@[lf], @[rf], @[rf], upPfx, nil);
+        CHECK(p.downloads.count == 0 && p.uploads.count == 0 && p.conflicts.count == 0,
+              "identical SHA-1 should require zero transfers or conflicts");
+    }
+
+    // Case 2: Clean fast-forward download (local matches baseline, cloud changed)
+    {
+        FNVSteamCloudFile *rf = MakeCloudFile(@"Save 1.ess", 2000, 0);
+        rf.sha1 = makeSHA(0xBB);
+        FNVSteamCloudLocalFile *lf = makeLocal(@"Save 1.ess", 0xAA, 1000);
+        FNVSteamCloudSyncPlan *p = FNVSteamCloudBuildSyncPlan(@[lf], @[rf], @[rf], upPfx, @{@"save 1.ess": makeHex(0xAA)});
+        CHECK(p.downloads.count == 1 && p.uploads.count == 0 && p.conflicts.count == 0,
+              "clean cloud update should queue download with zero conflicts");
+    }
+
+    // Case 3: Clean fast-forward upload (cloud matches baseline, local changed)
+    {
+        FNVSteamCloudFile *rf = MakeCloudFile(@"Save 1.ess", 1000, 0);
+        rf.sha1 = makeSHA(0xAA);
+        FNVSteamCloudLocalFile *lf = makeLocal(@"Save 1.ess", 0xCC, 2000);
+        FNVSteamCloudSyncPlan *p = FNVSteamCloudBuildSyncPlan(@[lf], @[rf], @[rf], upPfx, @{@"save 1.ess": makeHex(0xAA)});
+        CHECK(p.downloads.count == 0 && p.uploads.count == 1 && p.conflicts.count == 0,
+              "clean device update should queue upload with zero conflicts");
+    }
+
+    // Case 4: Diverged since baseline (both local and cloud changed) -> conflict, nothing clobbered
+    {
+        FNVSteamCloudFile *rf = MakeCloudFile(@"Save 1.ess", 2500, 0);
+        rf.sha1 = makeSHA(0xBB);
+        FNVSteamCloudLocalFile *lf = makeLocal(@"Save 1.ess", 0xCC, 2400);
+        FNVSteamCloudSyncPlan *p = FNVSteamCloudBuildSyncPlan(@[lf], @[rf], @[rf], upPfx, @{@"save 1.ess": makeHex(0xAA)});
+        CHECK(p.downloads.count == 0 && p.uploads.count == 0 && p.conflicts.count == 1,
+              "diverged local+cloud save must produce conflict and zero automatic transfers");
+    }
+
+    // Case 5: No baseline (first sync where same filename exists locally & in cloud with different SHA-1) -> conflict
+    {
+        FNVSteamCloudFile *rf = MakeCloudFile(@"quicksave.ess", 3000, 0);
+        rf.sha1 = makeSHA(0x11);
+        FNVSteamCloudLocalFile *lf = makeLocal(@"quicksave.ess", 0x22, 1000);
+        FNVSteamCloudSyncPlan *p = FNVSteamCloudBuildSyncPlan(@[lf], @[rf], @[rf], upPfx, nil);
+        CHECK(p.downloads.count == 0 && p.uploads.count == 0 && p.conflicts.count == 1,
+              "missing baseline with differing save content must trigger conflict prompt");
+    }
+
+    // Case 6: Non-overlapping local-only + cloud-only saves -> clean upload + clean download, 0 conflicts
+    {
+        FNVSteamCloudFile *rf = MakeCloudFile(@"autosave1.ess", 2000, 0);
+        rf.sha1 = makeSHA(0x33);
+        FNVSteamCloudLocalFile *lf = makeLocal(@"Save 2.ess", 0x44, 1500);
+        FNVSteamCloudSyncPlan *p = FNVSteamCloudBuildSyncPlan(@[lf], @[rf], @[rf], upPfx, nil);
+        CHECK(p.downloads.count == 1 && p.uploads.count == 1 && p.conflicts.count == 0,
+              "non-overlapping saves should sync cleanly in both directions");
+    }
 }
 
 int main(int argc, char **argv) {

@@ -302,6 +302,84 @@ static uint16_t fnv_key_button(long code) {
 }
 
 #ifndef FNV_PROBE
+- (void)installSteamCloudConflictHandler {
+    __weak typeof(self) weakSelf = self;
+    [FNVSteamCloud shared].conflictHandler = ^(NSArray<FNVSteamCloudConflictItem *> *conflicts,
+                                               void (^decision)(FNVSteamCloudConflictResolution)) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.gameStarted || !s.window ||
+            UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+            decision(FNVSteamCloudConflictSkip);
+            return;
+        }
+
+        UIViewController *presenter = s.window.rootViewController;
+        while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
+            presenter = presenter.presentedViewController;
+        }
+        if (!presenter || presenter.viewIfLoaded.window == nil) {
+            decision(FNVSteamCloudConflictSkip);
+            return;
+        }
+
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        uint64_t newestLocal = 0, newestCloud = 0;
+        for (FNVSteamCloudConflictItem *c in conflicts) {
+            if (names.count < 3 && c.basename.length) [names addObject:c.basename];
+            if (c.localTimestamp > newestLocal) newestLocal = c.localTimestamp;
+            if (c.cloudTimestamp > newestCloud) newestCloud = c.cloudTimestamp;
+        }
+        NSString *listStr = [names componentsJoinedByString:@", "];
+        if (conflicts.count > 3) {
+            listStr = [NSString stringWithFormat:@"%@, and %lu more", listStr, (unsigned long)(conflicts.count - 3)];
+        }
+
+        NSDateFormatter *df = [NSDateFormatter new];
+        df.dateStyle = NSDateFormatterMediumStyle;
+        df.timeStyle = NSDateFormatterShortStyle;
+        NSString *localDateStr = newestLocal > 0
+            ? [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)newestLocal]]
+            : @"unknown";
+        NSString *cloudDateStr = newestCloud > 0
+            ? [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)newestCloud]]
+            : @"unknown";
+
+        NSString *msg = [NSString stringWithFormat:
+            @"%lu save file%@ differ%@ between this device and Steam Cloud (%@).\n\n"
+            @"This Device: %@\nSteam Cloud: %@\n\n"
+            @"Nothing has been overwritten yet. Choose which saves to keep:",
+            (unsigned long)conflicts.count,
+            conflicts.count == 1 ? @"" : @"s",
+            conflicts.count == 1 ? @"s" : @"",
+            listStr,
+            localDateStr,
+            cloudDateStr];
+
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Steam Cloud Save Conflict"
+                                                                       message:msg
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Keep Device Saves (Upload)"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+            (void)a;
+            decision(FNVSteamCloudConflictKeepDevice);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Use Steam Cloud Saves (Download)"
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *a) {
+            (void)a;
+            decision(FNVSteamCloudConflictUseCloud);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Don't Sync"
+                                                  style:UIAlertActionStyleCancel
+                                                handler:^(UIAlertAction *a) {
+            (void)a;
+            decision(FNVSteamCloudConflictSkip);
+        }]];
+        [presenter presentViewController:alert animated:YES completion:nil];
+    };
+}
+
 - (void)launchGame {
     if (self.gameStarted) return;
     self.gameStarted = YES;
@@ -416,9 +494,11 @@ static uint16_t fnv_key_button(long code) {
         return;
     }
 
-    if (FNVLauncherInspectGameRoot(root, expected, NULL) == FNVLauncherGameStateReady) {
+    [self installSteamCloudConflictHandler];
+
+    BOOL readyAtLaunch = (FNVLauncherInspectGameRoot(root, expected, NULL) == FNVLauncherGameStateReady);
+    if (readyAtLaunch) {
         FNVPrepareGameDirectory(root);
-        [[FNVSteamCloud shared] syncNowWithCompletion:nil];
         FNVSettingsPrepareLauncher(native, FNVPrefsPathForGameRoot(root), root.path);
     }
 
@@ -437,6 +517,9 @@ static uint16_t fnv_key_button(long code) {
     }];
     self.window.rootViewController = launcher;
     [self.window makeKeyAndVisible];
+    if (readyAtLaunch) {
+        [[FNVSteamCloud shared] syncNowWithCompletion:nil];
+    }
 #endif
 }
 - (void)sceneWillResignActive:(UIScene *)scene {

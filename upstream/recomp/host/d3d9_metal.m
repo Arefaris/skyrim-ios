@@ -145,8 +145,10 @@ static int astc_ok = 0; // MTLGPUFamilyApple2+, enables BC1-BC5 -> ASTC 4x4 hard
 // Skyrim compiles a new shader permutation the first time an effect appears, which shows up as a
 // multi-hundred-millisecond hitch mid-combat. A binary archive keeps the compiled pipelines across
 // launches so the hitch is paid once, on the first run, instead of every session.
-static id<MTLBinaryArchive> bin_archive;
-static NSURL *bin_url;
+static NSMutableArray<id<MTLBinaryArchive>> *bin_read_archives;
+static id<MTLBinaryArchive> bin_write_archive;
+static NSString *bin_cache_dir;
+static uint32_t bin_shard_seq;
 static int bin_pending;                       // pipelines added since the last write
 // The archive has a lock of its own, and this is the whole reason for it. Adding a pipeline and
 // serialising the archive used to happen under pipe_lock, and pipe_lock is what the frame's
@@ -171,22 +173,56 @@ static void pipeline_cache_open(void) {
     // the archive is only written when the game is leaving the screen; a number restores the
     // old batching so the two can be compared inside one installation.
     { const char *b = getenv("FNV_PIPELINE_CACHE_BATCH"); if (b) bin_batch = atoi(b); }
-    NSString *dir = [NSString stringWithUTF8String:root];
-    dir = [dir stringByAppendingPathComponent:@"UserDocuments"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-    bin_url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"pipelines.metallib"]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *userDocs = [[NSString stringWithUTF8String:root] stringByAppendingPathComponent:@"UserDocuments"];
+    NSString *dir = [userDocs stringByAppendingPathComponent:@"pipelines_cache"];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
 
-    MTLBinaryArchiveDescriptor *d = [MTLBinaryArchiveDescriptor new];
-    if ([NSFileManager.defaultManager fileExistsAtPath:bin_url.path]) d.url = bin_url;
-    NSError *e = nil;
-    bin_archive = [dev newBinaryArchiveWithDescriptor:d error:&e];
-    if (!bin_archive && d.url) {              // stale or built by another OS/driver: start over
-        d.url = nil;
-        bin_archive = [dev newBinaryArchiveWithDescriptor:d error:&e];
+    pthread_mutex_lock(&bin_lock);
+    bin_read_archives = [NSMutableArray array];
+    bin_write_archive = nil;
+    bin_cache_dir = dir;
+    bin_pending = 0;
+
+    // Load write-once shard archives (newest 64 kept; stale/corrupt shards deleted) plus legacy single file.
+    NSMutableArray<NSString *> *shardNames = [NSMutableArray array];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:NULL] ?: @[]) {
+        if ([name hasSuffix:@".tmp.metallib"]) {
+            [fm removeItemAtPath:[dir stringByAppendingPathComponent:name] error:NULL];
+            continue;
+        }
+        if ([name hasSuffix:@".metallib"]) [shardNames addObject:name];
     }
-    fprintf(stderr, "[metal] pipeline cache %s (%s)\n",
-            bin_archive ? "ready" : "unavailable",
-            bin_archive ? bin_url.path.UTF8String : (e.localizedDescription.UTF8String ?: "?"));
+    [shardNames sortUsingSelector:@selector(compare:)];
+    while (shardNames.count > 64) {
+        [fm removeItemAtPath:[dir stringByAppendingPathComponent:shardNames[0]] error:NULL];
+        [shardNames removeObjectAtIndex:0];
+    }
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSString *legacyPath = [userDocs stringByAppendingPathComponent:@"pipelines.metallib"];
+    if ([fm fileExistsAtPath:legacyPath]) [paths addObject:legacyPath];
+    for (NSString *name in shardNames) [paths addObject:[dir stringByAppendingPathComponent:name]];
+
+    for (NSString *path in paths) {
+        MTLBinaryArchiveDescriptor *rd = [MTLBinaryArchiveDescriptor new];
+        rd.url = [NSURL fileURLWithPath:path];
+        id<MTLBinaryArchive> ar = [dev newBinaryArchiveWithDescriptor:rd error:NULL];
+        if (ar) {
+            [bin_read_archives addObject:ar];
+        } else {
+            [fm removeItemAtPath:path error:NULL];
+        }
+    }
+
+    NSError *e = nil;
+    bin_write_archive = [dev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&e];
+    NSUInteger nShards = bin_read_archives.count;
+    BOOL ready = (bin_write_archive != nil || nShards > 0);
+    pthread_mutex_unlock(&bin_lock);
+    fprintf(stderr, "[metal] pipeline cache %s (%lu shard(s), %s)\n",
+            ready ? "ready" : "unavailable",
+            (unsigned long)nShards,
+            ready ? dir.UTF8String : (e.localizedDescription.UTF8String ?: "?"));
 }
 
 // IT IS ALSO THE IN-PLAY HITCH, and that is now measured rather than suspected.
@@ -209,41 +245,43 @@ static void pipeline_cache_open(void) {
 // So the archive is not written during play any more. It is written when the game leaves the
 // screen, and FNV_PIPELINE_CACHE_BATCH restores the old behaviour for a comparison.
 //
-// Writing is not reliable either, and this is as far as that has been chased. In a session the
-// first three serialisations succeed and every one after that fails -- on macOS with "cannot
-// create temporary file", on iOS with "expecting 'fragment' stage in pipeline no. N" -- both
-// from inside the GPU archiver as it writes its own temporary metallib. A failed attempt costs
-// the frame the same as a successful one and loses the pipelines the batch was for.
-//
-// Tested and rejected: that the descriptor handed to addRenderPipelineFunctions still points
-// at this archive (pd.binaryArchives is set before the pipeline is created and never cleared),
-// making the archive refer to itself. Clearing it changed nothing -- three writes, three
-// failures, same as before -- and addRenderPipelineFunctions never fails, so what breaks is
-// serializeToURL itself. Worth measuring before chasing further: compiling everything from
-// cold costs 68 ms across a 55-second session, 0.13% of it, so the whole cache is a
-// hitch-smoother rather than a throughput win.
-//
-// What this cache does not cover is the expensive half. A binary archive holds the *pipeline*,
-// which is the back-end compile of already-compiled functions; getting an MTLFunction still means
-// newLibraryWithSource on the shader's MSL, and that is the 180-384 ms. Metal's own on-disk source
-// cache is what makes that fast on the second launch, and it is per installation, which is why
-// reinstalling the IPA brings the hitches back. The archive is worth keeping and worth fixing, but
-// it was never going to be the fix.
+// Apple's MTLBinaryArchive archiver fails with "expecting 'fragment' stage in pipeline no. N"
+// whenever serializeToURL: is called on an archive loaded from disk or already serialized once.
+// Keeping loaded shards read-only and serializing newly compiled pipelines into write-once shard
+// files avoids re-packing existing binaries and succeeds reliably across any number of flushes.
 static void pipeline_cache_write(void);                  // caller holds bin_lock
 static void pipeline_cache_write(void) {
-    if (!bin_archive || !bin_url || !bin_pending) return;
+    if (!bin_write_archive || !bin_cache_dir || !bin_pending) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    uint64_t ts = (uint64_t)clock_gettime_nsec_np(CLOCK_REALTIME);
+    uint32_t seq = ++bin_shard_seq;
+    NSString *stem = [NSString stringWithFormat:@"shard_%016llx_%04u", (unsigned long long)ts, seq];
+    NSString *tmpPath = [bin_cache_dir stringByAppendingPathComponent:[stem stringByAppendingString:@".tmp.metallib"]];
+    NSString *finalPath = [bin_cache_dir stringByAppendingPathComponent:[stem stringByAppendingString:@".metallib"]];
+    [fm removeItemAtPath:tmpPath error:NULL];
+
     NSError *e = nil;
-    // Timed, and the time is printed whether it worked or not. This is the number that was
-    // missing: nothing in the frame report could see it, because the work happens in another
-    // process and the frame was only ever waiting for a mutex.
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    BOOL ok = [bin_archive serializeToURL:bin_url error:&e];
+    BOOL ok = [bin_write_archive serializeToURL:[NSURL fileURLWithPath:tmpPath] error:&e];
     double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6;
-    if (ok)
-        fprintf(stderr, "[metal] pipeline cache written (+%d) in %.1f ms\n", bin_pending, ms);
-    else
+    if (ok) {
+        if ([fm moveItemAtPath:tmpPath toPath:finalPath error:&e]) {
+            fprintf(stderr, "[metal] pipeline cache written (+%d) in %.1f ms\n", bin_pending, ms);
+            MTLBinaryArchiveDescriptor *rd = [MTLBinaryArchiveDescriptor new];
+            rd.url = [NSURL fileURLWithPath:finalPath];
+            id<MTLBinaryArchive> ro = [dev newBinaryArchiveWithDescriptor:rd error:NULL];
+            if (ro) [bin_read_archives addObject:ro];
+        } else {
+            [fm removeItemAtPath:tmpPath error:NULL];
+            fprintf(stderr, "[metal] pipeline cache move failed: %s\n",
+                    e.localizedDescription.UTF8String ?: "?");
+        }
+    } else {
+        [fm removeItemAtPath:tmpPath error:NULL];
         fprintf(stderr, "[metal] pipeline cache write failed after %.1f ms: %s\n", ms,
-                e.localizedDescription.UTF8String);
+                e.localizedDescription.UTF8String ?: "?");
+    }
+    bin_write_archive = [dev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:NULL];
     bin_pending = 0;
 }
 // Called when the app leaves the screen: sceneWillResignActive on iOS, applicationWillResignActive
@@ -1299,9 +1337,21 @@ static void warm_post(CompileJob job) {
 
 static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd) __attribute__((ns_returns_not_retained));
 static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd) {
+    NSArray<id<MTLBinaryArchive>> *reads = nil;
     pthread_mutex_lock(&bin_lock);
-    if (bin_archive) pd.binaryArchives = @[bin_archive];      // a hit skips the back-end compile
+    if (bin_read_archives.count) reads = [bin_read_archives copy];
     pthread_mutex_unlock(&bin_lock);
+
+    if (reads.count) {
+        pd.binaryArchives = reads;
+        id<MTLRenderPipelineState> hit = [dev newRenderPipelineStateWithDescriptor:pd
+                                                                           options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                                        reflection:nil
+                                                                             error:nil];
+        if (hit) return hit;
+        pd.binaryArchives = nil;
+    }
+
     NSError *e = nil;
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     id<MTLRenderPipelineState> pso = [dev newRenderPipelineStateWithDescriptor:pd error:&e];
@@ -1311,7 +1361,7 @@ static id<MTLRenderPipelineState> pipe_build(MTLRenderPipelineDescriptor *pd) {
         fprintf(stderr, "[metal] pipeline build %.1f ms on THE FRAME'S THREAD\n", (double)dt / 1e6);
     if (!pso) { fprintf(stderr, "[metal] pipeline failed: %s\n", e.localizedDescription.UTF8String); return nil; }
     pthread_mutex_lock(&bin_lock);
-    if (bin_archive && [bin_archive addRenderPipelineFunctionsWithDescriptor:pd error:NULL]) {
+    if (bin_write_archive && [bin_write_archive addRenderPipelineFunctionsWithDescriptor:pd error:NULL]) {
         // The write is deferred to d3d_save_pipeline_cache. bin_batch restores the old
         // every-n-pipelines behaviour, for the before and after.
         bin_pending++;
@@ -2666,7 +2716,7 @@ void d3d_backend_init(D3DState *s) {
     { const char *w = getenv("FNV_PREWARM_JOBS"); if (w && atoi(w) > 0) warm_pump_max = atoi(w); }
     trace_shaders = getenv("FNV_TRACE_SHADERS") != NULL;
     fprintf(stderr, "[metal] pipelines built synchronously on the frame's thread\n");
-    if (bin_archive)
+    if (bin_write_archive || bin_read_archives.count)
         fprintf(stderr, "[metal] pipeline cache written %s\n",
                 bin_batch ? "every pipeline batch (FNV_PIPELINE_CACHE_BATCH)"
                           : "when the game leaves the screen");

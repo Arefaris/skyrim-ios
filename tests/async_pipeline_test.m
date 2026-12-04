@@ -276,6 +276,52 @@ int main(void) {
                   upscaled == directTex && mfx_out == nil);
             if (cmd) { [cmd commit]; [cmd waitUntilCompleted]; cmd = nil; }
         }
+        // ---- 7: sharded binary archive persists across multiple flushes and hits on reload -
+        {
+            char tmpl[] = "/tmp/fnv-pipe-cache-XXXXXX";
+            char *tmpRoot = mkdtemp(tmpl);
+            assert(tmpRoot);
+            setenv("SKYRIM_ROOT", tmpRoot, 1);
+            pipeline_cache_open();
+
+            NSString *cacheDir = [[NSString stringWithUTF8String:tmpRoot] stringByAppendingPathComponent:@"UserDocuments/pipelines_cache"];
+            NSFileManager *fm = NSFileManager.defaultManager;
+
+            clear_black(); draw_once(vs, ps[2]);
+            check("first uncached pipeline queues for archive write", bin_pending == 1);
+            d3d_save_pipeline_cache();
+            NSArray<NSString *> *shards1 = [[fm contentsOfDirectoryAtPath:cacheDir error:NULL]
+                                            filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF ENDSWITH '.metallib'"]];
+            check("first pipeline archive flush writes shard 1", shards1.count == 1 && bin_pending == 0);
+
+            clear_black(); draw_once(vs, ps[3]);
+            d3d_save_pipeline_cache();
+            NSArray<NSString *> *shards2 = [[fm contentsOfDirectoryAtPath:cacheDir error:NULL]
+                                            filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF ENDSWITH '.metallib'"]];
+            check("second pipeline archive flush writes shard 2 without fragment-stage error",
+                  shards2.count == 2 && bin_pending == 0);
+
+            // Simulate next launch: reopen from disk, reset in-memory pipe_tab, verify shard hits.
+            pipeline_cache_open();
+            check("reopening pipeline cache loads both saved shards", bin_read_archives.count == 2);
+            memset(pipe_tab, 0, PIPE_TAB * sizeof *pipe_tab);
+            ec.pso = nil;
+            clear_black(); draw_once(vs, ps[2]);
+            int hit2 = near_bgr(read_pixels(), 255, 0, 0);
+            clear_black(); draw_once(vs, ps[3]);
+            int hit3 = near_bgr(read_pixels(), 0, 255, 255);
+            check("reloaded binary archive shards satisfy pipelines cleanly without re-queuing",
+                  hit2 && hit3 && bin_pending == 0);
+
+            clear_black(); draw_once(vs, ps[4]);
+            d3d_save_pipeline_cache();
+            NSArray<NSString *> *shards3 = [[fm contentsOfDirectoryAtPath:cacheDir error:NULL]
+                                            filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF ENDSWITH '.metallib'"]];
+            check("third flush after reload writes shard 3 cleanly", shards3.count == 3 && bin_pending == 0);
+
+            unsetenv("SKYRIM_ROOT");
+            [fm removeItemAtPath:[NSString stringWithUTF8String:tmpRoot] error:NULL];
+        }
         (void)is_black;
     }
     return failures ? 1 : 0;
