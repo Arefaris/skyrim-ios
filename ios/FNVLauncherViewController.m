@@ -5,10 +5,8 @@
 #import "FNVSteamClient.h"
 #import "FNVSteamDownloader.h"
 #import "FNVSteamStubUnpacker.h"
-#import "FNVSaveSync.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreImage/CoreImage.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <errno.h>
 
 static NSString *FNVComputeFileSHA256(NSURL *url) {
@@ -239,249 +237,6 @@ UIImage *FNVQRCodeImageForString(NSString *content, CGFloat dimension) {
 
 @end
 
-#pragma mark - Persistent Saves Modal
-
-typedef NS_ENUM(NSInteger, FNVSavesPickerPurpose) {
-    FNVSavesPickerLinkFolder = 1,
-    FNVSavesPickerImportFiles = 2,
-};
-
-@interface FNVSavesViewController : UITableViewController <UIDocumentPickerDelegate>
-@property (nonatomic, copy) void (^onDismiss)(void);
-@property (nonatomic, copy) NSArray<NSURL *> *saveFiles;
-@property (nonatomic) FNVSavesPickerPurpose pickerPurpose;
-@property (nonatomic) BOOL syncingNow;
-@property (nonatomic, strong) NSByteCountFormatter *sizeFormatter;
-@property (nonatomic, strong) NSDateFormatter *dateFormatter;
-@end
-
-@implementation FNVSavesViewController
-
-- (instancetype)init {
-    self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) {
-        _sizeFormatter = [NSByteCountFormatter new];
-        _sizeFormatter.countStyle = NSByteCountFormatterCountStyleFile;
-        _dateFormatter = [NSDateFormatter new];
-        _dateFormatter.dateStyle = NSDateFormatterMediumStyle;
-        _dateFormatter.timeStyle = NSDateFormatterShortStyle;
-    }
-    return self;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"Saves";
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                                      target:self
-                                                      action:@selector(closeTapped)];
-    [self reloadSaves];
-}
-
-- (void)viewDidDisappear:(BOOL)animated {
-    [super viewDidDisappear:animated];
-    if (self.isBeingDismissed || self.navigationController.isBeingDismissed) {
-        if (self.onDismiss) self.onDismiss();
-    }
-}
-
-- (void)closeTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)reloadSaves {
-    self.saveFiles = [[FNVSaveSync shared] localSaveFiles];
-    [self.tableView reloadData];
-}
-
-- (void)presentAlertWithTitle:(NSString *)title message:(NSString *)message {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
-                                                                message:message
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)openFolderPicker {
-    self.pickerPurpose = FNVSavesPickerLinkFolder;
-    UIDocumentPickerViewController *picker =
-        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
-    picker.delegate = self;
-    picker.allowsMultipleSelection = NO;
-    [self presentViewController:picker animated:YES completion:nil];
-}
-
-- (void)openImportPicker {
-    self.pickerPurpose = FNVSavesPickerImportFiles;
-    UIDocumentPickerViewController *picker =
-        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeItem]];
-    picker.delegate = self;
-    picker.allowsMultipleSelection = YES;
-    [self presentViewController:picker animated:YES completion:nil];
-}
-
-- (void)triggerManualSync {
-    if (self.syncingNow) return;
-    self.syncingNow = YES;
-    [self.tableView reloadData];
-    __weak typeof(self) weakSelf = self;
-    [[FNVSaveSync shared] syncNowWithCompletion:^(FNVSaveSyncReport *report) {
-        __strong typeof(weakSelf) s = weakSelf;
-        if (!s) return;
-        s.syncingNow = NO;
-        [s reloadSaves];
-        if (report.error) {
-            [s presentAlertWithTitle:@"Sync Error" message:report.error.localizedDescription];
-        }
-    }];
-}
-
-- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    (void)controller;
-    if (!urls.count) return;
-    if (self.pickerPurpose == FNVSavesPickerLinkFolder) {
-        NSError *err = nil;
-        if (![[FNVSaveSync shared] linkExternalFolderURL:urls.firstObject error:&err]) {
-            [self presentAlertWithTitle:@"Folder Link Error"
-                                message:err.localizedDescription ?: @"Could not link the selected folder."];
-            return;
-        }
-        [self triggerManualSync];
-    } else if (self.pickerPurpose == FNVSavesPickerImportFiles) {
-        NSError *err = nil;
-        NSUInteger imported = [[FNVSaveSync shared] importSaveURLs:urls error:&err];
-        [self reloadSaves];
-        if (imported == 0) {
-            [self presentAlertWithTitle:@"No Saves Imported"
-                                message:err.localizedDescription ?: @"Select Skyrim .ess save files to import."];
-        }
-    }
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    (void)tableView;
-    return 3;
-}
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    (void)tableView;
-    if (section == 0) {
-        return [FNVSaveSync shared].hasLinkedExternalFolder ? 4 : 2;
-    }
-    if (section == 1) return 1;
-    return MAX(1, (NSInteger)self.saveFiles.count);
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    (void)tableView;
-    if (section == 0) return @"Persistent Backup Folder";
-    if (section == 1) return @"Import";
-    return [NSString stringWithFormat:@"Saves in Game (%lu)", (unsigned long)self.saveFiles.count];
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"saveCell"];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"saveCell"];
-    }
-    cell.accessoryView = nil;
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.textLabel.textColor = UIColor.labelColor;
-    cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
-    cell.detailTextLabel.text = nil;
-    cell.detailTextLabel.numberOfLines = 0;
-    cell.imageView.image = nil;
-
-    FNVSaveSync *sync = [FNVSaveSync shared];
-    if (indexPath.section == 0) {
-        if (indexPath.row == 0) {
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            if (sync.hasLinkedExternalFolder) {
-                cell.imageView.image = [UIImage systemImageNamed:@"checkmark.icloud.fill"];
-                cell.imageView.tintColor = UIColor.systemGreenColor;
-                cell.textLabel.text = [NSString stringWithFormat:@"Linked: %@", sync.linkedFolderName ?: @"External Folder"];
-                cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-                cell.detailTextLabel.text = [NSString stringWithFormat:@"%@\nSaves auto-sync with this folder so they survive deleting or reinstalling the app.", sync.lastSyncSummary];
-            } else {
-                cell.imageView.image = [UIImage systemImageNamed:@"externaldrive.badge.exclamationmark"];
-                cell.imageView.tintColor = [UIColor colorWithRed:0.83 green:0.64 blue:0.35 alpha:1.0];
-                cell.textLabel.text = @"Local Storage Only";
-                cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-                cell.detailTextLabel.text = @"Saves inside the app are removed if the app is uninstalled. Choose a folder in iCloud Drive or On My iPad so your saves survive deleting the IPA.";
-            }
-            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-        } else if (indexPath.row == 1) {
-            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            cell.imageView.image = [UIImage systemImageNamed:@"folder.badge.plus"];
-            cell.imageView.tintColor = UIColor.systemBlueColor;
-            cell.textLabel.text = sync.hasLinkedExternalFolder ? @"Change Persistent Folder…" : @"Choose Persistent Folder…";
-            cell.textLabel.textColor = UIColor.systemBlueColor;
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 2) {
-            cell.selectionStyle = self.syncingNow ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
-            cell.imageView.image = [UIImage systemImageNamed:@"arrow.triangle.2.circlepath"];
-            cell.imageView.tintColor = UIColor.systemBlueColor;
-            cell.textLabel.text = self.syncingNow ? @"Syncing…" : @"Sync Now";
-            cell.textLabel.textColor = self.syncingNow ? UIColor.secondaryLabelColor : UIColor.systemBlueColor;
-        } else {
-            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            cell.imageView.image = [UIImage systemImageNamed:@"link.badge.minus"];
-            cell.imageView.tintColor = UIColor.systemRedColor;
-            cell.textLabel.text = @"Unlink Folder";
-            cell.textLabel.textColor = UIColor.systemRedColor;
-        }
-        return cell;
-    }
-
-    if (indexPath.section == 1) {
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        cell.imageView.image = [UIImage systemImageNamed:@"square.and.arrow.down"];
-        cell.imageView.tintColor = UIColor.systemBlueColor;
-        cell.textLabel.text = @"Import Save Files (.ess)…";
-        cell.textLabel.textColor = UIColor.systemBlueColor;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (self.saveFiles.count == 0) {
-        cell.textLabel.text = @"No save files (.ess) yet";
-        cell.textLabel.textColor = UIColor.secondaryLabelColor;
-        return cell;
-    }
-    NSURL *u = self.saveFiles[(NSUInteger)indexPath.row];
-    NSNumber *sz = nil;
-    NSDate *dt = nil;
-    [u getResourceValue:&sz forKey:NSURLFileSizeKey error:NULL];
-    [u getResourceValue:&dt forKey:NSURLContentModificationDateKey error:NULL];
-    cell.imageView.image = [UIImage systemImageNamed:@"doc.fill"];
-    cell.imageView.tintColor = [UIColor colorWithRed:0.83 green:0.64 blue:0.35 alpha:1.0];
-    cell.textLabel.text = u.lastPathComponent;
-    cell.textLabel.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightMedium];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
-                                 [self.sizeFormatter stringFromByteCount:sz.longLongValue],
-                                 dt ? [self.dateFormatter stringFromDate:dt] : @""];
-    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-    return cell;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 0) {
-        if (indexPath.row == 1) [self openFolderPicker];
-        else if (indexPath.row == 2) [self triggerManualSync];
-        else if (indexPath.row == 3) {
-            [[FNVSaveSync shared] unlinkExternalFolder];
-            [self reloadSaves];
-        }
-    } else if (indexPath.section == 1) {
-        [self openImportPicker];
-    }
-}
-
-@end
-
 #pragma mark - Launcher View Controller
 
 typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
@@ -507,7 +262,6 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 @property (nonatomic, strong) UIStackView *menuStack;
 @property (nonatomic, strong, readwrite) UIButton *playButton;
 @property (nonatomic, strong, readwrite) UIButton *graphicsButton;
-@property (nonatomic, strong, readwrite) UIButton *savesButton;
 @property (nonatomic, strong, readwrite) UIButton *modsButton;
 @property (nonatomic, strong) UILabel *footerSummaryLabel;
 
@@ -753,7 +507,6 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     // Ready state menu stack
     self.playButton = [self makeGoldPrimaryButtonWithTitle:@"Play" symbol:@"play.fill" action:@selector(playTapped)];
     self.graphicsButton = [self makeGlassButtonWithTitle:@"Graphics Settings" symbol:@"slider.horizontal.3" action:@selector(graphicsTapped)];
-    self.savesButton = [self makeGlassButtonWithTitle:@"Saves" symbol:@"externaldrive.badge.icloud" action:@selector(savesTapped)];
     self.modsButton = [self makeGlassButtonWithTitle:@"Mods" symbol:@"puzzlepiece.extension" action:@selector(modsTapped)];
 
     self.footerSummaryLabel = [UILabel new];
@@ -762,7 +515,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     self.footerSummaryLabel.numberOfLines = 0;
 
     self.menuStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.playButton, self.graphicsButton, self.savesButton, self.modsButton, self.footerSummaryLabel
+        self.playButton, self.graphicsButton, self.modsButton, self.footerSummaryLabel
     ]];
     self.menuStack.axis = UILayoutConstraintAxisVertical;
     self.menuStack.spacing = 10;
@@ -953,12 +706,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     FNVSettings *s = FNVSettings.shared;
     NSString *presetName = s.gameGraphics ? FNVQualityPresetName([s.gameGraphics matchAtLaunch:NO].preset) : @"Default";
     NSString *scaleStr = [NSString stringWithFormat:@"%ld%% scale", (long)s.renderScalePct];
-    FNVSaveSync *sync = [FNVSaveSync shared];
-    NSString *saveStr = sync.hasLinkedExternalFolder
-        ? [NSString stringWithFormat:@"Saves: %@", sync.linkedFolderName ?: @"External"]
-        : @"Saves: Local";
-    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@) · %@",
-                                    presetName, scaleStr, saveStr];
+    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)", presetName, scaleStr];
 }
 
 - (void)applyVisibleUIForState {
@@ -1031,15 +779,6 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 - (void)modsTapped {
     FNVModsPlaceholderViewController *mods = [[FNVModsPlaceholderViewController alloc] initWithGameRoot:self.gameRoot];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:mods];
-    nav.modalPresentationStyle = UIModalPresentationFormSheet;
-    [self presentViewController:nav animated:YES completion:nil];
-}
-
-- (void)savesTapped {
-    FNVSavesViewController *saves = [FNVSavesViewController new];
-    __weak typeof(self) weakSelf = self;
-    saves.onDismiss = ^{ [weakSelf updateFooterSummary]; };
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:saves];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
     [self presentViewController:nav animated:YES completion:nil];
 }

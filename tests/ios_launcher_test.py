@@ -124,7 +124,6 @@ def main():
             '-framework', 'CoreGraphics',
             '-framework', 'QuartzCore',
             '-framework', 'CoreImage',
-            '-framework', 'UniformTypeIdentifiers',
             '-o', str(binary),
         ], check=True)
         subprocess.run([str(binary), str(tdir)], check=True, timeout=30)

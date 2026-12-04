@@ -330,6 +330,7 @@ static uint16_t fnv_key_button(long code) {
     fnv_use_analog(1);
 
     FNVPrepareGameDirectory(root);
+    [[FNVSaveSync shared] syncSynchronously];
     [[FNVSaveSync shared] startWatchingLocalSaves];
 
     NSString *prefs = FNVPrefsPathForGameRoot(root);

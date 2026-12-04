@@ -24,7 +24,6 @@ UIImage * _Nullable FNVQRCodeImageForString(NSString *content, CGFloat dimension
 @property (nonatomic, readonly) FNVLauncherGameState gameState;
 @property (nonatomic, readonly) UIButton *playButton;
 @property (nonatomic, readonly) UIButton *graphicsButton;
-@property (nonatomic, readonly) UIButton *savesButton;
 @property (nonatomic, readonly) UIButton *modsButton;
 @property (nonatomic, readonly) UIImageView *qrImageView;
 

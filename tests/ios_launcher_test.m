@@ -565,10 +565,9 @@ static void TestLauncherInspectionAndUI(NSString *fixtureDir) {
     readyVC.view.frame = CGRectMake(0, 0, 1024, 768);
     [readyVC.view layoutIfNeeded];
     CHECK(readyVC.gameState == FNVLauncherGameStateReady && prepared, "readyVC did not prepare");
-    CHECK(readyVC.playButton && readyVC.graphicsButton && readyVC.savesButton && readyVC.modsButton,
+    CHECK(readyVC.playButton && readyVC.graphicsButton && readyVC.modsButton,
           "readyVC missing menu buttons");
-    CHECK(!readyVC.playButton.hidden && !readyVC.graphicsButton.hidden &&
-          !readyVC.savesButton.hidden && !readyVC.modsButton.hidden, "readyVC menu buttons hidden");
+    CHECK(!readyVC.playButton.hidden && !readyVC.graphicsButton.hidden && !readyVC.modsButton.hidden, "readyVC menu buttons hidden");
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
     [readyVC performSelector:NSSelectorFromString(@"playTapped")];
@@ -576,19 +575,21 @@ static void TestLauncherInspectionAndUI(NSString *fixtureDir) {
     CHECK(played, "playTapped did not invoke playCallback");
 }
 
-#pragma mark - 7. Persistent Save Sync
+#pragma mark - 7. Persistent Sibling Save Sync
 
 static void TestSaveSync(NSString *fixtureDir) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *root1 = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"sync_root1"] isDirectory:YES];
-    NSURL *extDir = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"sync_ext"] isDirectory:YES];
+    NSURL *parent = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"sync_parent"] isDirectory:YES];
+    NSURL *root1 = [parent URLByAppendingPathComponent:@"Skyrim" isDirectory:YES];
     [fm createDirectoryAtURL:root1 withIntermediateDirectories:YES attributes:nil error:NULL];
-    [fm createDirectoryAtURL:extDir withIntermediateDirectories:YES attributes:nil error:NULL];
 
     FNVSaveSync *sync = [FNVSaveSync shared];
     [sync configureWithGameRoot:root1];
     NSURL *local1 = sync.localSavesDirectory;
-    CHECK(local1 != nil, "localSavesDirectory nil");
+    NSURL *sibling = sync.siblingSavesDirectory;
+    CHECK(local1 != nil && sibling != nil, "save sync directories nil");
+    CHECK([sibling.path isEqualToString:[parent URLByAppendingPathComponent:@"Saves"].path],
+          "sibling Saves path mismatch: %s", sibling.path.UTF8String);
 
     NSURL *s1 = [local1 URLByAppendingPathComponent:@"Save1.ess"];
     [[@"OLD_OR_V1" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:s1 atomically:YES];
@@ -598,51 +599,31 @@ static void TestSaveSync(NSString *fixtureDir) {
     // Non-save file should be ignored by sync
     [[@"ignore" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:[local1 URLByAppendingPathComponent:@"notes.txt"] atomically:YES];
 
-    NSURL *s2 = [extDir URLByAppendingPathComponent:@"Save2.ess"];
+    NSURL *s2 = [sibling URLByAppendingPathComponent:@"Save2.ess"];
     [[@"EXT_SAVE2" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:s2 atomically:YES];
     [fm setAttributes:@{NSFileModificationDate: t100} ofItemAtPath:s2.path error:NULL];
 
-    FNVSaveSyncReport *r1 = FNVSaveSyncDirectories(local1, extDir);
+    FNVSaveSyncReport *r1 = [sync syncSynchronously];
     CHECK(!r1.error && r1.pushedCount == 1 && r1.pulledCount == 1 && r1.totalLocalSaves == 2,
           "initial sync mismatch: push=%lu pull=%lu total=%lu",
           (unsigned long)r1.pushedCount, (unsigned long)r1.pulledCount, (unsigned long)r1.totalLocalSaves);
-    CHECK([fm fileExistsAtPath:[extDir URLByAppendingPathComponent:@"Save1.ess"].path], "Save1 not pushed");
-    CHECK(![fm fileExistsAtPath:[extDir URLByAppendingPathComponent:@"notes.txt"].path], "notes.txt should not sync");
-    CHECK([fm fileExistsAtPath:[local1 URLByAppendingPathComponent:@"Save2.ess"].path], "Save2 not pulled");
+    CHECK([fm fileExistsAtPath:[sibling URLByAppendingPathComponent:@"Save1.ess"].path], "Save1 not pushed to sibling Saves");
+    CHECK(![fm fileExistsAtPath:[sibling URLByAppendingPathComponent:@"notes.txt"].path], "notes.txt should not sync");
+    CHECK([fm fileExistsAtPath:[local1 URLByAppendingPathComponent:@"Save2.ess"].path], "Save2 not pulled from sibling Saves");
 
     // Second sync should be a no-op
-    FNVSaveSyncReport *r2 = FNVSaveSyncDirectories(local1, extDir);
+    FNVSaveSyncReport *r2 = [sync syncSynchronously];
     CHECK(!r2.error && r2.pushedCount == 0 && r2.pulledCount == 0, "repeat sync was not a no-op");
 
-    // Newer external Save1 overwrites older local Save1
-    NSURL *extS1 = [extDir URLByAppendingPathComponent:@"Save1.ess"];
-    [[@"NEWER_EXT" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:extS1 atomically:YES];
+    // Newer sibling Save1 overwrites older local Save1
+    NSURL *sibS1 = [sibling URLByAppendingPathComponent:@"Save1.ess"];
+    [[@"NEWER_EXT" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:sibS1 atomically:YES];
     NSDate *t200 = [NSDate dateWithTimeIntervalSince1970:1700000200.0];
-    [fm setAttributes:@{NSFileModificationDate: t200} ofItemAtPath:extS1.path error:NULL];
-    FNVSaveSyncReport *r3 = FNVSaveSyncDirectories(local1, extDir);
-    CHECK(!r3.error && r3.pulledCount == 1 && r3.pushedCount == 0, "newer external save not pulled");
+    [fm setAttributes:@{NSFileModificationDate: t200} ofItemAtPath:sibS1.path error:NULL];
+    FNVSaveSyncReport *r3 = [sync syncSynchronously];
+    CHECK(!r3.error && r3.pulledCount == 1 && r3.pushedCount == 0, "newer sibling save not pulled");
     NSString *gotS1 = [NSString stringWithContentsOfURL:s1 encoding:NSUTF8StringEncoding error:NULL];
     CHECK([gotS1 isEqualToString:@"NEWER_EXT"], "pulled Save1 content mismatch");
-
-    // Simulate deleting and reinstalling into fresh root2 -> sync pulls both saves back
-    NSURL *root2 = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"sync_root2"] isDirectory:YES];
-    [sync configureWithGameRoot:root2];
-    FNVSaveSyncReport *r4 = FNVSaveSyncDirectories(sync.localSavesDirectory, extDir);
-    CHECK(!r4.error && r4.pulledCount == 2 && r4.pushedCount == 0 && r4.totalLocalSaves == 2,
-          "reinstall restore mismatch: push=%lu pull=%lu total=%lu",
-          (unsigned long)r4.pushedCount, (unsigned long)r4.pulledCount, (unsigned long)r4.totalLocalSaves);
-
-    // Manual import skips .txt and imports .ess
-    NSURL *impEss = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"Imp.ess"]];
-    NSURL *impTxt = [NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"Skip.txt"]];
-    [[@"IMP" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:impEss atomically:YES];
-    [[@"TXT" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:impTxt atomically:YES];
-    NSError *impErr = nil;
-    NSUInteger imported = [sync importSaveURLs:@[impEss, impTxt] error:&impErr];
-    CHECK(imported == 1 && !impErr, "importSaveURLs count=%lu err=%s",
-          (unsigned long)imported, impErr.localizedDescription.UTF8String);
-    CHECK([fm fileExistsAtPath:[sync.localSavesDirectory URLByAppendingPathComponent:@"Imp.ess"].path], "Imp.ess missing");
-    CHECK(![fm fileExistsAtPath:[sync.localSavesDirectory URLByAppendingPathComponent:@"Skip.txt"].path], "Skip.txt imported");
 }
 
 int main(int argc, char **argv) {

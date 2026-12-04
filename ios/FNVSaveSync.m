@@ -1,10 +1,6 @@
 #import "FNVSaveSync.h"
 #import <UIKit/UIKit.h>
 
-static NSString *const kFNVSaveBookmarkKey = @"fnv.saveSync.bookmark";
-static NSString *const kFNVSaveFolderNameKey = @"fnv.saveSync.folderName";
-static NSString *const kFNVSaveLastDateKey = @"fnv.saveSync.lastDate";
-static NSString *const kFNVSaveLastSummaryKey = @"fnv.saveSync.lastSummary";
 static NSString *const kFNVSaveErrorDomain = @"dev.fnvshim.savesync";
 
 @implementation FNVSaveSyncReport
@@ -13,7 +9,7 @@ static NSString *const kFNVSaveErrorDomain = @"dev.fnvshim.savesync";
 static BOOL IsSaveFilename(NSString *name) {
     if (!name.length || [name hasPrefix:@"."]) return NO;
     NSString *lower = name.lowercaseString;
-    if ([lower hasSuffix:@".tmp"] || [lower hasSuffix:@".icloud"]) return NO;
+    if ([lower hasSuffix:@".tmp"]) return NO;
     return [lower hasSuffix:@".ess"] || [lower hasSuffix:@".ess.bak"];
 }
 
@@ -31,34 +27,16 @@ static NSError *SaveSyncErr(NSInteger code, NSString *msg) {
 static NSDictionary<NSString *, NSDate *> *CollectSaveMtimes(NSURL *dir, NSFileManager *fm, NSError **error) {
     NSMutableDictionary<NSString *, NSDate *> *map = [NSMutableDictionary dictionary];
     NSArray<NSURL *> *items = [fm contentsOfDirectoryAtURL:dir
-                                includingPropertiesForKeys:@[NSURLContentModificationDateKey,
-                                                             NSURLIsRegularFileKey,
-                                                             NSURLIsUbiquitousItemKey,
-                                                             NSURLUbiquitousItemDownloadingStatusKey]
+                                includingPropertiesForKeys:@[NSURLContentModificationDateKey, NSURLIsRegularFileKey]
                                                    options:NSDirectoryEnumerationSkipsSubdirectoryDescendants
                                                      error:error];
     if (!items) return nil;
     for (NSURL *url in items) {
         NSString *name = url.lastPathComponent;
-        if ([name.lowercaseString hasSuffix:@".icloud"] &&
-            ([name.lowercaseString containsString:@".ess"])) {
-            [fm startDownloadingUbiquitousItemAtURL:url error:NULL];
-            continue;
-        }
         if (!IsSaveFilename(name)) continue;
         NSNumber *isReg = nil;
         [url getResourceValue:&isReg forKey:NSURLIsRegularFileKey error:NULL];
         if (isReg && !isReg.boolValue) continue;
-        NSNumber *isUbiq = nil;
-        [url getResourceValue:&isUbiq forKey:NSURLIsUbiquitousItemKey error:NULL];
-        if (isUbiq.boolValue) {
-            NSString *dlStatus = nil;
-            [url getResourceValue:&dlStatus forKey:NSURLUbiquitousItemDownloadingStatusKey error:NULL];
-            if (dlStatus && [dlStatus isEqualToString:NSURLUbiquitousItemDownloadingStatusNotDownloaded]) {
-                [fm startDownloadingUbiquitousItemAtURL:url error:NULL];
-                continue;
-            }
-        }
         NSDate *mtime = nil;
         [url getResourceValue:&mtime forKey:NSURLContentModificationDateKey error:NULL];
         if (!mtime) {
@@ -120,7 +98,7 @@ FNVSaveSyncReport *FNVSaveSyncDirectories(NSURL *localSavesDir, NSURL *externalD
         return report;
     }
     if (![fm createDirectoryAtURL:externalDir withIntermediateDirectories:YES attributes:nil error:&err]) {
-        report.error = err ?: SaveSyncErr(3, @"Could not create external saves directory");
+        report.error = err ?: SaveSyncErr(3, @"Could not create sibling saves directory");
         return report;
     }
 
@@ -131,7 +109,7 @@ FNVSaveSyncReport *FNVSaveSyncDirectories(NSURL *localSavesDir, NSURL *externalD
     }
     NSDictionary<NSString *, NSDate *> *extMap = CollectSaveMtimes(externalDir, fm, &err);
     if (!extMap) {
-        report.error = err ?: SaveSyncErr(5, @"Could not read external saves directory");
+        report.error = err ?: SaveSyncErr(5, @"Could not read sibling saves directory");
         return report;
     }
 
@@ -191,6 +169,7 @@ FNVSaveSyncReport *FNVSaveSyncDirectories(NSURL *localSavesDir, NSURL *externalD
 
 @interface FNVSaveSync ()
 @property (nonatomic, strong, nullable) NSURL *localSavesDirectory;
+@property (nonatomic, strong, nullable) NSURL *siblingSavesDirectory;
 @property (nonatomic, strong) dispatch_queue_t syncQueue;
 @property (nonatomic, strong, nullable) dispatch_source_t watchTimer;
 @property (nonatomic, copy, nullable) NSString *lastWatchSignature;
@@ -219,162 +198,57 @@ FNVSaveSyncReport *FNVSaveSyncDirectories(NSURL *localSavesDir, NSURL *externalD
     if (!gameRoot) return;
     NSURL *saves = [[gameRoot URLByAppendingPathComponent:@"UserDocuments" isDirectory:YES]
                     URLByAppendingPathComponent:@"My Games/Skyrim/Saves" isDirectory:YES];
-    [NSFileManager.defaultManager createDirectoryAtURL:saves withIntermediateDirectories:YES attributes:nil error:NULL];
-    self.localSavesDirectory = saves;
-}
-
-- (BOOL)hasLinkedExternalFolder {
-    return [[NSUserDefaults standardUserDefaults] dataForKey:kFNVSaveBookmarkKey].length > 0;
-}
-
-- (NSString * _Nullable)linkedFolderName {
-    return [[NSUserDefaults standardUserDefaults] stringForKey:kFNVSaveFolderNameKey];
-}
-
-- (NSDate * _Nullable)lastSyncDate {
-    return [[NSUserDefaults standardUserDefaults] objectForKey:kFNVSaveLastDateKey];
-}
-
-- (NSString *)lastSyncSummary {
-    NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:kFNVSaveLastSummaryKey];
-    return s.length ? s : @"Not synced yet";
-}
-
-- (NSArray<NSURL *> *)localSaveFiles {
-    NSURL *dir = self.localSavesDirectory;
-    if (!dir) return @[];
+    NSURL *sibling = [[gameRoot URLByDeletingLastPathComponent]
+                      URLByAppendingPathComponent:@"Saves" isDirectory:YES];
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSArray<NSURL *> *items = [fm contentsOfDirectoryAtURL:dir
-                                includingPropertiesForKeys:@[NSURLContentModificationDateKey]
-                                                   options:NSDirectoryEnumerationSkipsSubdirectoryDescendants
-                                                     error:NULL];
-    NSMutableArray<NSURL *> *saves = [NSMutableArray array];
-    for (NSURL *u in items) {
-        if (IsEssFilename(u.lastPathComponent)) [saves addObject:u];
-    }
-    [saves sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
-        NSDate *da = nil, *db = nil;
-        [a getResourceValue:&da forKey:NSURLContentModificationDateKey error:NULL];
-        [b getResourceValue:&db forKey:NSURLContentModificationDateKey error:NULL];
-        if (da && db) return [db compare:da];
-        return [b.lastPathComponent localizedCaseInsensitiveCompare:a.lastPathComponent];
-    }];
-    return saves;
+    [fm createDirectoryAtURL:saves withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtURL:sibling withIntermediateDirectories:YES attributes:nil error:NULL];
+    self.localSavesDirectory = saves;
+    self.siblingSavesDirectory = sibling;
 }
 
-- (BOOL)linkExternalFolderURL:(NSURL *)folderURL error:(NSError **)error {
-    if (!folderURL) {
-        if (error) *error = SaveSyncErr(10, @"No folder selected");
-        return NO;
+- (FNVSaveSyncReport *)runSyncOnQueue {
+    @autoreleasepool {
+        NSURL *localDir = self.localSavesDirectory;
+        NSURL *siblingDir = self.siblingSavesDirectory;
+        if (!localDir || !siblingDir) {
+            FNVSaveSyncReport *r = [FNVSaveSyncReport new];
+            r.error = SaveSyncErr(1, @"Save directories not configured");
+            return r;
+        }
+        FNVSaveSyncReport *report = FNVSaveSyncDirectories(localDir, siblingDir);
+        if (report.pulledCount > 0 || report.pushedCount > 0 || report.error != nil) {
+            fprintf(stderr, "[saves] sync: pulled=%lu pushed=%lu total=%lu err=%s\n",
+                    (unsigned long)report.pulledCount,
+                    (unsigned long)report.pushedCount,
+                    (unsigned long)report.totalLocalSaves,
+                    report.error ? report.error.localizedDescription.UTF8String : "none");
+        }
+        return report;
     }
-    BOOL accessed = [folderURL startAccessingSecurityScopedResource];
-    NSError *bmErr = nil;
-    NSData *bookmark = [folderURL bookmarkDataWithOptions:0
-                           includingResourceValuesForKeys:nil
-                                            relativeToURL:nil
-                                                    error:&bmErr];
-    if (accessed) [folderURL stopAccessingSecurityScopedResource];
-    if (!bookmark) {
-        if (error) *error = bmErr ?: SaveSyncErr(11, @"Could not save access to the selected folder");
-        return NO;
-    }
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    [ud setObject:bookmark forKey:kFNVSaveBookmarkKey];
-    [ud setObject:(folderURL.lastPathComponent ?: @"External Folder") forKey:kFNVSaveFolderNameKey];
-    [ud removeObjectForKey:kFNVSaveLastSummaryKey];
-    [ud synchronize];
-    return YES;
 }
 
-- (void)unlinkExternalFolder {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    [ud removeObjectForKey:kFNVSaveBookmarkKey];
-    [ud removeObjectForKey:kFNVSaveFolderNameKey];
-    [ud removeObjectForKey:kFNVSaveLastDateKey];
-    [ud removeObjectForKey:kFNVSaveLastSummaryKey];
-    [ud synchronize];
+- (FNVSaveSyncReport *)syncSynchronously {
+    __block FNVSaveSyncReport *report = nil;
+    dispatch_sync(self.syncQueue, ^{
+        report = [self runSyncOnQueue];
+    });
+    return report;
 }
 
 - (void)syncNowWithCompletion:(void (^ _Nullable)(FNVSaveSyncReport *))completion {
-    NSURL *localDir = self.localSavesDirectory;
-    NSData *bookmark = [[NSUserDefaults standardUserDefaults] dataForKey:kFNVSaveBookmarkKey];
     dispatch_async(self.syncQueue, ^{
-        @autoreleasepool {
-            FNVSaveSyncReport *report = nil;
-            if (!localDir || !bookmark.length) {
-                report = [FNVSaveSyncReport new];
-                report.totalLocalSaves = self.localSaveFiles.count;
-            } else {
-                BOOL stale = NO;
-                NSError *resErr = nil;
-                NSURL *extURL = [NSURL URLByResolvingBookmarkData:bookmark
-                                                         options:0
-                                                   relativeToURL:nil
-                                             bookmarkDataIsStale:&stale
-                                                           error:&resErr];
-                if (!extURL) {
-                    report = [FNVSaveSyncReport new];
-                    report.totalLocalSaves = self.localSaveFiles.count;
-                    report.error = resErr ?: SaveSyncErr(12, @"External save folder is unavailable");
-                } else {
-                    BOOL accessed = [extURL startAccessingSecurityScopedResource];
-                    if (stale) {
-                        NSData *refreshed = [extURL bookmarkDataWithOptions:0
-                                             includingResourceValuesForKeys:nil
-                                                              relativeToURL:nil
-                                                                      error:NULL];
-                        if (refreshed) {
-                            [[NSUserDefaults standardUserDefaults] setObject:refreshed forKey:kFNVSaveBookmarkKey];
-                        }
-                    }
-
-                    NSFileCoordinator *coord = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-                    __block FNVSaveSyncReport *innerReport = nil;
-                    NSError *coordErr = nil;
-                    [coord coordinateWritingItemAtURL:extURL
-                                              options:NSFileCoordinatorWritingForMerging
-                                                error:&coordErr
-                                           byAccessor:^(NSURL *newURL) {
-                        innerReport = FNVSaveSyncDirectories(localDir, newURL);
-                    }];
-                    if (accessed) [extURL stopAccessingSecurityScopedResource];
-
-                    if (!innerReport) {
-                        report = [FNVSaveSyncReport new];
-                        report.totalLocalSaves = self.localSaveFiles.count;
-                        report.error = coordErr ?: SaveSyncErr(13, @"Could not access external folder");
-                    } else {
-                        report = innerReport;
-                    }
-                }
-
-                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-                [ud setObject:[NSDate date] forKey:kFNVSaveLastDateKey];
-                NSString *summary = report.error
-                    ? [NSString stringWithFormat:@"Sync issue: %@", report.error.localizedDescription]
-                    : [NSString stringWithFormat:@"Synced · %lu restored, %lu backed up (%lu total)",
-                       (unsigned long)report.pulledCount,
-                       (unsigned long)report.pushedCount,
-                       (unsigned long)report.totalLocalSaves];
-                [ud setObject:summary forKey:kFNVSaveLastSummaryKey];
-                fprintf(stderr, "[saves] sync: pulled=%lu pushed=%lu total=%lu err=%s\n",
-                        (unsigned long)report.pulledCount,
-                        (unsigned long)report.pushedCount,
-                        (unsigned long)report.totalLocalSaves,
-                        report.error ? report.error.localizedDescription.UTF8String : "none");
-            }
-
-            if (completion) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(report);
-                });
-            }
+        FNVSaveSyncReport *report = [self runSyncOnQueue];
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(report);
+            });
         }
     });
 }
 
 - (void)syncWithBackgroundTask {
-    if (!self.hasLinkedExternalFolder || !self.localSavesDirectory) return;
+    if (!self.localSavesDirectory || !self.siblingSavesDirectory) return;
     __block UIBackgroundTaskIdentifier bgID = UIBackgroundTaskInvalid;
     UIApplication *app = UIApplication.sharedApplication;
     bgID = [app beginBackgroundTaskWithName:@"FNVSaveSync" expirationHandler:^{
@@ -395,9 +269,20 @@ FNVSaveSyncReport *FNVSaveSyncDirectories(NSURL *localSavesDir, NSURL *externalD
 - (NSString *)computeLocalSignature {
     NSURL *dir = self.localSavesDirectory;
     if (!dir) return @"";
-    NSArray<NSURL *> *files = [self localSaveFiles];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSURL *> *items = [fm contentsOfDirectoryAtURL:dir
+                                includingPropertiesForKeys:@[NSURLContentModificationDateKey, NSURLFileSizeKey]
+                                                   options:NSDirectoryEnumerationSkipsSubdirectoryDescendants
+                                                     error:NULL];
+    NSMutableArray<NSURL *> *saves = [NSMutableArray array];
+    for (NSURL *u in items) {
+        if (IsEssFilename(u.lastPathComponent)) [saves addObject:u];
+    }
+    [saves sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        return [a.lastPathComponent compare:b.lastPathComponent];
+    }];
     NSMutableString *sig = [NSMutableString string];
-    for (NSURL *u in files) {
+    for (NSURL *u in saves) {
         NSDate *mtime = nil;
         NSNumber *fsize = nil;
         [u getResourceValue:&mtime forKey:NSURLContentModificationDateKey error:NULL];
@@ -420,11 +305,11 @@ FNVSaveSyncReport *FNVSaveSyncDirectories(NSURL *localSavesDir, NSURL *externalD
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(timer, ^{
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s || !s.hasLinkedExternalFolder) return;
+        if (!s) return;
         NSString *cur = [s computeLocalSignature];
         if (![cur isEqualToString:s.lastWatchSignature ?: @""]) {
             s.lastWatchSignature = cur;
-            [s syncNowWithCompletion:nil];
+            [s runSyncOnQueue];
         }
     });
     self.watchTimer = timer;
@@ -436,43 +321,6 @@ FNVSaveSyncReport *FNVSaveSyncDirectories(NSURL *localSavesDir, NSURL *externalD
         dispatch_source_cancel(self.watchTimer);
         self.watchTimer = nil;
     }
-}
-
-- (NSUInteger)importSaveURLs:(NSArray<NSURL *> *)urls error:(NSError **)error {
-    NSURL *localDir = self.localSavesDirectory;
-    if (!localDir) {
-        if (error) *error = SaveSyncErr(20, @"Local saves directory is not configured");
-        return 0;
-    }
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSError *dirErr = nil;
-    if (![fm createDirectoryAtURL:localDir withIntermediateDirectories:YES attributes:nil error:&dirErr]) {
-        if (error) *error = dirErr;
-        return 0;
-    }
-
-    NSUInteger imported = 0;
-    for (NSURL *src in urls) {
-        BOOL accessed = [src startAccessingSecurityScopedResource];
-        NSString *name = src.lastPathComponent;
-        if (IsSaveFilename(name)) {
-            NSDate *mtime = nil;
-            [src getResourceValue:&mtime forKey:NSURLContentModificationDateKey error:NULL];
-            NSURL *dst = [localDir URLByAppendingPathComponent:name];
-            NSError *copyErr = nil;
-            if (AtomicCopyPreservingMtime(src, dst, mtime, fm, &copyErr)) {
-                imported++;
-            } else if (error && !*error) {
-                *error = copyErr;
-            }
-        }
-        if (accessed) [src stopAccessingSecurityScopedResource];
-    }
-
-    if (imported > 0 && self.hasLinkedExternalFolder) {
-        [self syncNowWithCompletion:nil];
-    }
-    return imported;
 }
 
 @end

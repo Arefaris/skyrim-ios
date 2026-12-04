@@ -19,24 +19,15 @@ FNVSaveSyncReport *FNVSaveSyncDirectories(NSURL *localSavesDir, NSURL *externalD
 + (instancetype)shared;
 
 @property (nonatomic, readonly, nullable) NSURL *localSavesDirectory;
-@property (nonatomic, readonly) BOOL hasLinkedExternalFolder;
-@property (nonatomic, readonly, nullable) NSString *linkedFolderName;
-@property (nonatomic, readonly, nullable) NSDate *lastSyncDate;
-@property (nonatomic, readonly) NSString *lastSyncSummary;
+@property (nonatomic, readonly, nullable) NSURL *siblingSavesDirectory;
 
 - (void)configureWithGameRoot:(NSURL *)gameRoot;
-- (NSArray<NSURL *> *)localSaveFiles;
-
-- (BOOL)linkExternalFolderURL:(NSURL *)folderURL error:(NSError **)error;
-- (void)unlinkExternalFolder;
-
+- (FNVSaveSyncReport *)syncSynchronously;
 - (void)syncNowWithCompletion:(void (^ _Nullable)(FNVSaveSyncReport *report))completion;
 - (void)syncWithBackgroundTask;
 
 - (void)startWatchingLocalSaves;
 - (void)stopWatchingLocalSaves;
-
-- (NSUInteger)importSaveURLs:(NSArray<NSURL *> *)urls error:(NSError **)error;
 
 @end
 
