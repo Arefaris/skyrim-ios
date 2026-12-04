@@ -18,7 +18,8 @@ def verify(path, target):
         if bad:
             raise ValueError(f'ZIP integrity failure: {bad}')
         entries = archive.infolist()
-        if len({entry.filename for entry in entries}) != len(entries):
+        names = {entry.filename for entry in entries}
+        if len(names) != len(entries):
             raise ValueError('Duplicate ZIP member')
         for entry in entries:
             parts = Path(entry.filename).parts
@@ -56,9 +57,12 @@ def verify(path, target):
     assert not any('/AppKit.framework/' in item for item in frameworks), 'AppKit linked'
     if target == 'game':
         assert len(info['FNVExecutableSHA256']) == 64
+        assert prefix + 'Assets.car' in names, 'Assets.car missing from IPA'
+        assert 'CFBundleIcons' in info and 'CFBundlePrimaryIcon' in info['CFBundleIcons'], 'CFBundleIcons missing from Info.plist'
     return dict(target=target, ipa=str(path.resolve()), sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                 bytes=path.stat().st_size, bundle_id=info['CFBundleIdentifier'], architecture='arm64',
                 platform='iPhoneOS', executable_mode=oct(mode & 0o777), zip_members=len(entries),
+                has_app_icon=(prefix + 'Assets.car') in names,
                 dylibs=frameworks, unsigned=True, executable_sha256=info.get('FNVExecutableSHA256'),
                 build_source_commit=info.get('FNVBuildSourceCommit'), build_version=info.get('CFBundleVersion'))
 

@@ -228,6 +228,29 @@ def main():
             res_dir=(app/'Contents'/'Resources') if args.catalyst else app
             res_dir.mkdir(parents=True,exist_ok=True)
             shutil.copy2(bg,res_dir/'LauncherBackground.jpg')
+        icon_info={}
+        icon_png=I/'Assets'/'AppIcon.png'
+        if not probe and icon_png.is_file():
+            if args.catalyst:
+                res_dir=app/'Contents'/'Resources'
+                res_dir.mkdir(parents=True,exist_ok=True)
+                iconset=tmp/'AppIcon.iconset'
+                iconset.mkdir(parents=True,exist_ok=True)
+                srgb='/System/Library/ColorSync/Profiles/sRGB Profile.icc'
+                for px,fname in [(16,'icon_16x16.png'),(32,'icon_16x16@2x.png'),(32,'icon_32x32.png'),(64,'icon_32x32@2x.png'),(128,'icon_128x128.png'),(256,'icon_128x128@2x.png'),(256,'icon_256x256.png'),(512,'icon_256x256@2x.png'),(512,'icon_512x512.png'),(1024,'icon_512x512@2x.png')]:
+                    run(['sips','--matchTo',srgb,'-s','format','png','--resampleHeightWidth',str(px),str(px),str(icon_png),'--out',str(iconset/fname)])
+                run(['iconutil','-c','icns',str(iconset),'-o',str(res_dir/'AppIcon.icns')])
+                icon_info['CFBundleIconFile']='AppIcon'
+            else:
+                xcassets=tmp/'Assets.xcassets'
+                appiconset=xcassets/'AppIcon.appiconset'
+                appiconset.mkdir(parents=True,exist_ok=True)
+                (xcassets/'Contents.json').write_text(json.dumps({'info':{'author':'xcode','version':1}},indent=2))
+                (appiconset/'Contents.json').write_text(json.dumps({'images':[{'filename':'AppIcon.png','idiom':'universal','platform':'ios','size':'1024x1024'}],'info':{'author':'xcode','version':1}},indent=2))
+                shutil.copy2(icon_png,appiconset/'AppIcon.png')
+                partial=tmp/'assetcatalog_generated_info.plist'
+                run(['xcrun','actool','--compile',str(app),'--platform','iphoneos','--minimum-deployment-target','18.0','--target-device','iphone','--target-device','ipad','--app-icon','AppIcon','--output-partial-info-plist',str(partial),str(xcassets)])
+                icon_info=plistlib.loads(partial.read_bytes())
         if codec:shutil.copytree(codec/'licenses',app/'Licenses')
         info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable=name,CFBundleName=name,CFBundleDisplayName=name,
                   CFBundleIdentifier='dev.fnvshim.'+args.target,CFBundlePackageType='APPL',CFBundleVersion=os.environ.get('GITHUB_RUN_NUMBER','1'),
@@ -244,6 +267,7 @@ def main():
                           {'UISceneConfigurationName': 'Default Configuration',
                            'UISceneDelegateClassName': 'App'}]}})
         if not probe: info['FNVExecutableSHA256']=digest(args.exe)
+        info.update(icon_info)
         info['FNVHybridCameraSites']=[hex(site) for site in sorted(hybrid)]
         try:
             info['FNVBuildSourceCommit']=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True,stderr=subprocess.DEVNULL).strip()
