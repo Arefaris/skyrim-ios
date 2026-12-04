@@ -536,6 +536,77 @@ static void TestLauncherInspectionAndUI(NSString *fixtureDir) {
     missingVC.view.frame = CGRectMake(0, 0, 1024, 768);
     [missingVC.view layoutIfNeeded];
     CHECK(missingVC.gameState == FNVLauncherGameStateMissingGame, "missingVC state mismatch");
+
+    // iPhone landscape (852x393) regression checks: segment must not squash, keyboard must not crush card
+    UIView *steamCard = [missingVC valueForKey:@"steamCard"];
+    UISegmentedControl *authSegment = [missingVC valueForKey:@"authModeSegment"];
+    UITextField *usernameField = [missingVC valueForKey:@"usernameField"];
+    UITextField *passwordField = [missingVC valueForKey:@"passwordField"];
+    UIButton *passwordSignInButton = [missingVC valueForKey:@"passwordSignInButton"];
+    UITextField *guardCodeField = [missingVC valueForKey:@"guardCodeField"];
+    UIButton *refreshQRButton = [missingVC valueForKey:@"refreshQRButton"];
+
+    missingVC.view.frame = CGRectMake(0, 0, 852, 393);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [missingVC performSelector:NSSelectorFromString(@"showCredentialsLoginFormWithStatus:") withObject:nil];
+#pragma clang diagnostic pop
+    [missingVC.view layoutIfNeeded];
+
+    CHECK(authSegment.frame.size.height >= 30.0,
+          "iPhone landscape Password tab authModeSegment height=%.1f (<30)", authSegment.frame.size.height);
+    CHECK(usernameField.frame.size.height >= 34.0 && usernameField.inputAccessoryView != nil,
+          "usernameField height=%.1f accessory=%p", usernameField.frame.size.height, usernameField.inputAccessoryView);
+    CHECK(passwordField.frame.size.height >= 34.0 && passwordField.inputAccessoryView != nil,
+          "passwordField height=%.1f accessory=%p", passwordField.frame.size.height, passwordField.inputAccessoryView);
+    CHECK(guardCodeField.inputAccessoryView != nil, "guardCodeField missing keyboard accessory");
+    CHECK(passwordSignInButton.frame.size.height >= 40.0,
+          "passwordSignInButton height=%.1f (<40)", passwordSignInButton.frame.size.height);
+    CHECK(steamCard.frame.size.height >= 200.0,
+          "steamCard height=%.1f (<200)", steamCard.frame.size.height);
+
+    // Simulated iPhone landscape keyboard occupying bottom 200 pt (y=193..393)
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillChangeFrameNotification
+                                                      object:nil
+                                                    userInfo:@{
+        UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:CGRectMake(0, 193, 852, 200)],
+        UIKeyboardAnimationDurationUserInfoKey: @0.0
+    }];
+    [missingVC.view layoutIfNeeded];
+    CGRect cardInView = [missingVC.view convertRect:steamCard.frame fromView:steamCard.superview];
+    CHECK(cardInView.size.height >= 150.0,
+          "keyboard crushed steamCard height to %.1f (<150)", cardInView.size.height);
+    CHECK(CGRectGetMaxY(cardInView) <= 193.0,
+          "steamCard rect=(%.1f,%.1f %.1fx%.1f) overlaps keyboard at 193 (kbH=%.1f, bottomConst=%.1f)",
+          cardInView.origin.x, cardInView.origin.y, cardInView.size.width, cardInView.size.height,
+          [[missingVC valueForKey:@"currentKeyboardHeight"] doubleValue],
+          [(NSLayoutConstraint *)[missingVC valueForKey:@"steamCardBottomConstraint"] constant]);
+    CHECK(authSegment.frame.size.height >= 30.0,
+          "keyboard crushed authModeSegment height to %.1f (<30)", authSegment.frame.size.height);
+
+    // Keyboard dismiss restores full card height
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillHideNotification
+                                                      object:nil
+                                                    userInfo:@{
+        UIKeyboardAnimationDurationUserInfoKey: @0.0
+    }];
+    [missingVC.view layoutIfNeeded];
+    CHECK(steamCard.frame.size.height >= 200.0,
+          "after keyboard hide steamCard height=%.1f (<200)", steamCard.frame.size.height);
+
+    // Switch back to QR tab at iPhone landscape size
+    FNVSteamQRSession *qrSess = [FNVSteamQRSession new];
+    qrSess.challengeURL = @"https://s.team/q/1/99999999";
+    qrSess.pollInterval = 5.0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [missingVC performSelector:NSSelectorFromString(@"displayQRSession:") withObject:qrSess];
+#pragma clang diagnostic pop
+    [missingVC.view layoutIfNeeded];
+    CHECK(authSegment.frame.size.height >= 30.0 && refreshQRButton.frame.size.height >= 36.0,
+          "QR tab layout compressed: seg=%.1f refresh=%.1f",
+          authSegment.frame.size.height, refreshQRButton.frame.size.height);
+
     missingVC = nil;
 
     // Populate wrapped TESV.exe + Data/Skyrim.esm -> NeedsUnpack

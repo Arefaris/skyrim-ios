@@ -254,7 +254,7 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     FNVSteamPanelError,
 };
 
-@interface FNVLauncherViewController () <UITextFieldDelegate>
+@interface FNVLauncherViewController () <UITextFieldDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, copy) NSURL *gameRoot;
 @property (nonatomic, copy, nullable) NSString *expectedExeSHA256;
 @property (nonatomic, copy, nullable) void (^prepareCallback)(NSURL *gameRoot);
@@ -295,12 +295,15 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 
 // Right Steam setup / download card
 @property (nonatomic, strong) UIVisualEffectView *steamCard;
+@property (nonatomic, strong) UIScrollView *steamCardScrollView;
 @property (nonatomic, strong) NSLayoutConstraint *steamCardCenterYConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *steamCardBottomConstraint;
+@property (nonatomic, weak) UITextField *activeTextField;
+@property (nonatomic) CGFloat currentKeyboardHeight;
 @property (nonatomic, strong) UILabel *steamCardTitle;
 @property (nonatomic, strong) UISegmentedControl *authModeSegment;
 @property (nonatomic, strong, readwrite) UIImageView *qrImageView;
 @property (nonatomic, strong) UIView *qrFrameView;
-@property (nonatomic, strong) UIStackView *qrButtonRow;
 @property (nonatomic, strong) UITextField *usernameField;
 @property (nonatomic, strong) UITextField *passwordField;
 @property (nonatomic, strong) UIButton *passwordSignInButton;
@@ -313,7 +316,6 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 @property (nonatomic, strong) UIProgressView *downloadProgressView;
 @property (nonatomic, strong) UILabel *downloadDetailLabel;
 @property (nonatomic, strong) UIButton *refreshQRButton;
-@property (nonatomic, strong) UIButton *openSteamAppButton;
 @property (nonatomic, strong) UIButton *tryAnotherAccountButton;
 @property (nonatomic, strong) UIButton *retryDownloadButton;
 @property (nonatomic, strong) UIButton *cancelDownloadButton;
@@ -419,7 +421,12 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     return nil;
 }
 
+- (BOOL)isCompactPhone {
+    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
+}
+
 - (UIButton *)makeGoldPrimaryButtonWithTitle:(NSString *)title symbol:(NSString *)symbol action:(SEL)action {
+    BOOL compactPhone = [self isCompactPhone];
     UIButtonConfiguration *cfg = [UIButtonConfiguration filledButtonConfiguration];
     cfg.title = title;
     if (symbol.length) cfg.image = [UIImage systemImageNamed:symbol];
@@ -427,20 +434,22 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     cfg.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     cfg.baseBackgroundColor = [UIColor colorWithRed:0.83 green:0.62 blue:0.30 alpha:1.0];
     cfg.baseForegroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:1.0];
-    cfg.contentInsets = NSDirectionalEdgeInsetsMake(14, 18, 14, 18);
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(compactPhone ? 10 : 14, 18, compactPhone ? 10 : 14, 18);
     cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
         NSMutableDictionary *d = [attrs mutableCopy];
-        d[NSFontAttributeName] = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
+        d[NSFontAttributeName] = [UIFont systemFontOfSize:(compactPhone ? 16 : 18) weight:UIFontWeightBold];
         return d;
     };
     UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    [btn.heightAnchor constraintGreaterThanOrEqualToConstant:52].active = YES;
+    [btn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [btn.heightAnchor constraintGreaterThanOrEqualToConstant:(compactPhone ? 44 : 52)].active = YES;
     return btn;
 }
 
 - (UIButton *)makeGlassButtonWithTitle:(NSString *)title symbol:(NSString *)symbol action:(SEL)action {
+    BOOL compactPhone = [self isCompactPhone];
     UIButtonConfiguration *cfg = [UIButtonConfiguration filledButtonConfiguration];
     cfg.title = title;
     if (symbol.length) cfg.image = [UIImage systemImageNamed:symbol];
@@ -448,10 +457,10 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     cfg.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     cfg.baseBackgroundColor = [[UIColor colorWithRed:0.12 green:0.15 blue:0.20 alpha:1.0] colorWithAlphaComponent:0.78];
     cfg.baseForegroundColor = [UIColor colorWithWhite:0.96 alpha:1.0];
-    cfg.contentInsets = NSDirectionalEdgeInsetsMake(12, 16, 12, 16);
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(compactPhone ? 10 : 12, 16, compactPhone ? 10 : 12, 16);
     cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
         NSMutableDictionary *d = [attrs mutableCopy];
-        d[NSFontAttributeName] = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        d[NSFontAttributeName] = [UIFont systemFontOfSize:(compactPhone ? 15 : 16) weight:UIFontWeightSemibold];
         return d;
     };
     UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
@@ -460,11 +469,29 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    [btn.heightAnchor constraintGreaterThanOrEqualToConstant:46].active = YES;
+    [btn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [btn.heightAnchor constraintGreaterThanOrEqualToConstant:(compactPhone ? 42 : 46)].active = YES;
     return btn;
 }
 
+- (UIToolbar *)makeKeyboardAccessoryToolbar {
+    UIToolbar *toolbar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    toolbar.barStyle = UIBarStyleBlack;
+    toolbar.translucent = YES;
+    toolbar.tintColor = [UIColor colorWithRed:0.85 green:0.67 blue:0.38 alpha:1.0];
+    UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                                                          target:nil
+                                                                          action:nil];
+    UIBarButtonItem *hideItem = [[UIBarButtonItem alloc] initWithTitle:@"Hide Keyboard"
+                                                                 style:UIBarButtonItemStyleDone
+                                                                target:self
+                                                                action:@selector(dismissKeyboardTapped)];
+    toolbar.items = @[flex, hideItem];
+    return toolbar;
+}
+
 - (UITextField *)makeGlassTextFieldWithPlaceholder:(NSString *)placeholder secure:(BOOL)secure {
+    BOOL compactPhone = [self isCompactPhone];
     UITextField *tf = [UITextField new];
     tf.translatesAutoresizingMaskIntoConstraints = NO;
     tf.delegate = self;
@@ -491,7 +518,9 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     tf.leftViewMode = UITextFieldViewModeAlways;
     tf.rightView = padR;
     tf.rightViewMode = UITextFieldViewModeAlways;
-    [tf.heightAnchor constraintEqualToConstant:42].active = YES;
+    tf.inputAccessoryView = [self makeKeyboardAccessoryToolbar];
+    [tf setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [tf.heightAnchor constraintEqualToConstant:(compactPhone ? 38 : 42)].active = YES;
     return tf;
 }
 
@@ -509,6 +538,11 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     [self setupForegroundLayout];
     [self refreshGameState];
 
+    UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboardTapped)];
+    dismissTap.cancelsTouchesInView = NO;
+    dismissTap.delegate = self;
+    [self.view addGestureRecognizer:dismissTap];
+
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(handleWillEnterForeground)
                name:UIApplicationWillEnterForegroundNotification object:nil];
@@ -520,32 +554,113 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
                name:UIKeyboardWillHideNotification object:nil];
 }
 
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    if (self.steamCardBottomConstraint && self.currentKeyboardHeight <= 0.0) {
+        CGFloat pad = [self isCompactPhone] ? 10.0 : 16.0;
+        self.steamCardBottomConstraint.constant = -(self.view.safeAreaInsets.bottom + pad);
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    (void)gestureRecognizer;
+    for (UIView *v = touch.view; v != nil; v = v.superview) {
+        if ([v isKindOfClass:[UIControl class]]) return NO;
+    }
+    return YES;
+}
+
+- (void)dismissKeyboardTapped {
+    [self.view endEditing:YES];
+}
+
 - (void)handleWillResignActive {
     // Wipe in-progress password/2FA fields when app switches away (preserving QR / push confirmation polling).
     self.passwordField.text = @"";
 }
 
+- (void)scrollActiveFieldIntoViewAnimated:(BOOL)animated {
+    UITextField *field = self.activeTextField;
+    if (!field || field.hidden || !self.steamCardScrollView) return;
+    [self.steamCardScrollView layoutIfNeeded];
+    CGRect target = [field convertRect:field.bounds toView:self.steamCardScrollView];
+    if (field == self.usernameField && !self.passwordField.hidden) {
+        CGRect nextRect = [self.passwordField convertRect:self.passwordField.bounds toView:self.steamCardScrollView];
+        target = CGRectUnion(target, nextRect);
+    } else if (field == self.passwordField && !self.passwordSignInButton.hidden) {
+        CGRect btnRect = [self.passwordSignInButton convertRect:self.passwordSignInButton.bounds toView:self.steamCardScrollView];
+        target = CGRectUnion(target, btnRect);
+    } else if (field == self.guardCodeField && !self.verifyGuardButton.hidden) {
+        CGRect btnRect = [self.verifyGuardButton convertRect:self.verifyGuardButton.bounds toView:self.steamCardScrollView];
+        target = CGRectUnion(target, btnRect);
+    }
+    target = CGRectInset(target, 0, -10.0);
+    [self.steamCardScrollView scrollRectToVisible:target animated:animated];
+}
+
 - (void)handleKeyboardWillChangeFrame:(NSNotification *)note {
-    if (!self.steamCardCenterYConstraint || self.steamCard.hidden) return;
+    if (!self.steamCardBottomConstraint || !self.steamCardCenterYConstraint || self.steamCard.hidden) return;
     CGRect endFrame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-    CGRect local = [self.view convertRect:endFrame fromView:nil];
-    CGFloat overlap = CGRectGetMaxY(self.steamCard.frame) - CGRectGetMinY(local);
-    CGFloat shift = overlap > 0 ? -(overlap + 16.0) : 0.0;
-    if (shift < -140.0) shift = -140.0;
+    CGRect local;
+    if (self.view.window) {
+        CGRect inWindow = [self.view.window convertRect:endFrame fromWindow:nil];
+        local = [self.view convertRect:inWindow fromView:self.view.window];
+    } else {
+        local = endFrame;
+    }
+    CGFloat kbHeight = CGRectIntersectsRect(self.view.bounds, local)
+        ? MAX(0.0, CGRectGetHeight(self.view.bounds) - CGRectGetMinY(local))
+        : 0.0;
+    self.currentKeyboardHeight = kbHeight;
+    if (kbHeight > 0.0) {
+        self.steamCardBottomConstraint.constant = -(kbHeight + 8.0);
+        self.steamCardCenterYConstraint.constant = -(kbHeight * 0.5);
+    } else {
+        CGFloat pad = [self isCompactPhone] ? 10.0 : 16.0;
+        self.steamCardBottomConstraint.constant = -(self.view.safeAreaInsets.bottom + pad);
+        self.steamCardCenterYConstraint.constant = 0.0;
+    }
+    [self.view setNeedsLayout];
     NSTimeInterval dur = [note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
-    [UIView animateWithDuration:dur > 0 ? dur : 0.25 animations:^{
-        self.steamCardCenterYConstraint.constant = shift;
+    if (dur > 0.0) {
+        [UIView animateWithDuration:dur animations:^{
+            [self.view layoutIfNeeded];
+            [self scrollActiveFieldIntoViewAnimated:NO];
+        }];
+    } else {
         [self.view layoutIfNeeded];
-    }];
+        [self scrollActiveFieldIntoViewAnimated:NO];
+    }
 }
 
 - (void)handleKeyboardWillHide:(NSNotification *)note {
-    if (!self.steamCardCenterYConstraint) return;
+    if (!self.steamCardBottomConstraint || !self.steamCardCenterYConstraint) return;
+    self.currentKeyboardHeight = 0.0;
+    CGFloat pad = [self isCompactPhone] ? 10.0 : 16.0;
+    self.steamCardBottomConstraint.constant = -(self.view.safeAreaInsets.bottom + pad);
+    self.steamCardCenterYConstraint.constant = 0.0;
+    [self.view setNeedsLayout];
     NSTimeInterval dur = [note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
-    [UIView animateWithDuration:dur > 0 ? dur : 0.25 animations:^{
-        self.steamCardCenterYConstraint.constant = 0.0;
+    if (dur > 0.0) {
+        [UIView animateWithDuration:dur animations:^{
+            [self.view layoutIfNeeded];
+        }];
+    } else {
         [self.view layoutIfNeeded];
-    }];
+    }
+}
+
+- (void)textFieldDidBeginEditing:(UITextField *)textField {
+    self.activeTextField = textField;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self scrollActiveFieldIntoViewAnimated:YES];
+    });
+}
+
+- (void)textFieldDidEndEditing:(UITextField *)textField {
+    if (self.activeTextField == textField) {
+        self.activeTextField = nil;
+    }
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -617,19 +732,20 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 }
 
 - (void)setupForegroundLayout {
+    BOOL compactPhone = [self isCompactPhone];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
 
     // --- Left Column ---
     UIStackView *leftCol = [[UIStackView alloc] init];
     leftCol.axis = UILayoutConstraintAxisVertical;
-    leftCol.spacing = 14;
+    leftCol.spacing = compactPhone ? 10 : 14;
     leftCol.alignment = UIStackViewAlignmentFill;
     leftCol.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:leftCol];
 
     UILabel *kicker = [UILabel new];
     kicker.text = @"THE ELDER SCROLLS V";
-    kicker.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    kicker.font = [UIFont systemFontOfSize:(compactPhone ? 11.5 : 13) weight:UIFontWeightSemibold];
     kicker.textColor = [UIColor colorWithRed:0.85 green:0.67 blue:0.38 alpha:1.0];
     NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:kicker.text];
     [attr addAttribute:NSKernAttributeName value:@(3.2) range:NSMakeRange(0, kicker.text.length)];
@@ -637,8 +753,9 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 
     UILabel *titleLabel = [UILabel new];
     titleLabel.text = @"SKYRIM";
-    UIFont *serif = [UIFont fontWithName:@"Georgia-Bold" size:38];
-    titleLabel.font = serif ?: [UIFont systemFontOfSize:38 weight:UIFontWeightBold];
+    CGFloat titleFontSize = compactPhone ? 30 : 38;
+    UIFont *serif = [UIFont fontWithName:@"Georgia-Bold" size:titleFontSize];
+    titleLabel.font = serif ?: [UIFont systemFontOfSize:titleFontSize weight:UIFontWeightBold];
     titleLabel.textColor = UIColor.whiteColor;
     titleLabel.adjustsFontSizeToFitWidth = YES;
 
@@ -650,9 +767,9 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     [leftCol addArrangedSubview:kicker];
     [leftCol setCustomSpacing:2 afterView:kicker];
     [leftCol addArrangedSubview:titleLabel];
-    [leftCol setCustomSpacing:10 afterView:titleLabel];
+    [leftCol setCustomSpacing:(compactPhone ? 6 : 10) afterView:titleLabel];
     [leftCol addArrangedSubview:divider];
-    [leftCol setCustomSpacing:18 afterView:divider];
+    [leftCol setCustomSpacing:(compactPhone ? 10 : 18) afterView:divider];
 
     // Ready state menu stack
     self.playButton = [self makeGoldPrimaryButtonWithTitle:@"Play" symbol:@"play.fill" action:@selector(playTapped)];
@@ -668,15 +785,16 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         self.playButton, self.graphicsButton, self.modsButton, self.footerSummaryLabel
     ]];
     self.menuStack.axis = UILayoutConstraintAxisVertical;
-    self.menuStack.spacing = 10;
-    [self.menuStack setCustomSpacing:12 afterView:self.modsButton];
+    self.menuStack.spacing = compactPhone ? 8 : 10;
+    [self.menuStack setCustomSpacing:(compactPhone ? 8 : 12) afterView:self.modsButton];
     [leftCol addArrangedSubview:self.menuStack];
 
     // Missing / mismatch guide & actions
     self.guideLabel = [UILabel new];
-    self.guideLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
+    self.guideLabel.font = [UIFont systemFontOfSize:(compactPhone ? 12.0 : 13.5) weight:UIFontWeightRegular];
     self.guideLabel.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
     self.guideLabel.numberOfLines = 0;
+    [self.guideLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     [leftCol addArrangedSubview:self.guideLabel];
 
     self.recheckButton = [self makeGlassButtonWithTitle:@"Recheck Folder" symbol:@"arrow.clockwise" action:@selector(recheckTapped)];
@@ -761,21 +879,30 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.steamCard.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.steamCard];
 
+    self.steamCardScrollView = [UIScrollView new];
+    self.steamCardScrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.steamCardScrollView.alwaysBounceVertical = NO;
+    self.steamCardScrollView.showsVerticalScrollIndicator = YES;
+    self.steamCardScrollView.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    self.steamCardScrollView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    [self.steamCard.contentView addSubview:self.steamCardScrollView];
+
     UIStackView *cardStack = [UIStackView new];
     cardStack.axis = UILayoutConstraintAxisVertical;
     cardStack.alignment = UIStackViewAlignmentCenter;
-    cardStack.spacing = 10;
+    cardStack.spacing = compactPhone ? 8 : 10;
     cardStack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.steamCard.contentView addSubview:cardStack];
+    [self.steamCardScrollView addSubview:cardStack];
 
     self.steamCardTitle = [UILabel new];
-    self.steamCardTitle.font = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
+    self.steamCardTitle.font = [UIFont systemFontOfSize:(compactPhone ? 16 : 18) weight:UIFontWeightBold];
     self.steamCardTitle.textColor = UIColor.whiteColor;
     self.steamCardTitle.text = @"Sign In with Steam";
     self.steamCardTitle.textAlignment = NSTextAlignmentCenter;
+    [self.steamCardTitle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
 
     self.authModeSegment = [[UISegmentedControl alloc] initWithItems:@[@"QR Code", @"Password"]];
-    self.authModeSegment.selectedSegmentIndex = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) ? 1 : 0;
+    self.authModeSegment.selectedSegmentIndex = compactPhone ? 1 : 0;
     self.authModeSegment.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     self.authModeSegment.selectedSegmentTintColor = [UIColor colorWithRed:0.83 green:0.62 blue:0.30 alpha:1.0];
     [self.authModeSegment setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.88 alpha:1.0]}
@@ -784,6 +911,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
                                         forState:UIControlStateSelected];
     [self.authModeSegment addTarget:self action:@selector(authModeChanged:) forControlEvents:UIControlEventValueChanged];
     self.authModeSegment.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.authModeSegment setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
 
     self.qrFrameView = [UIView new];
     self.qrFrameView.backgroundColor = UIColor.whiteColor;
@@ -811,6 +939,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.securityNoteLabel.textColor = [UIColor colorWithWhite:0.68 alpha:1.0];
     self.securityNoteLabel.textAlignment = NSTextAlignmentCenter;
     self.securityNoteLabel.numberOfLines = 0;
+    [self.securityNoteLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
 
     self.guardCodeField = [self makeGlassTextFieldWithPlaceholder:@"Steam Guard code (5 chars)" secure:NO];
     self.guardCodeField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
@@ -824,10 +953,11 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.steamSpinner.color = [UIColor colorWithRed:0.85 green:0.67 blue:0.38 alpha:1.0];
 
     self.steamStatusLabel = [UILabel new];
-    self.steamStatusLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    self.steamStatusLabel.font = [UIFont systemFontOfSize:(compactPhone ? 13 : 14) weight:UIFontWeightMedium];
     self.steamStatusLabel.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
     self.steamStatusLabel.numberOfLines = 0;
     self.steamStatusLabel.textAlignment = NSTextAlignmentCenter;
+    [self.steamStatusLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
 
     self.downloadProgressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     self.downloadProgressView.progressTintColor = [UIColor colorWithRed:0.83 green:0.62 blue:0.30 alpha:1.0];
@@ -839,19 +969,13 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.downloadDetailLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
     self.downloadDetailLabel.numberOfLines = 2;
     self.downloadDetailLabel.textAlignment = NSTextAlignmentCenter;
+    [self.downloadDetailLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
 
     self.refreshQRButton = [self makeGlassButtonWithTitle:@"Refresh QR" symbol:@"qrcode" action:@selector(refreshQRTapped)];
-    self.openSteamAppButton = [self makeGoldPrimaryButtonWithTitle:@"Open in Steam App" symbol:@"arrow.up.forward.app" action:@selector(openSteamAppTapped)];
     self.tryAnotherAccountButton = [self makeGlassButtonWithTitle:@"Try Another Account" symbol:@"person.crop.circle.badge.xmark" action:@selector(refreshQRTapped)];
     self.retryDownloadButton = [self makeGoldPrimaryButtonWithTitle:@"Retry Download" symbol:@"arrow.clockwise" action:@selector(retryDownloadTapped)];
     self.cancelDownloadButton = [self makeGlassButtonWithTitle:@"Cancel" symbol:@"xmark" action:@selector(cancelDownloadTapped)];
     self.cancelCloudAuthButton = [self makeGlassButtonWithTitle:@"Cancel" symbol:@"xmark" action:@selector(cancelCloudAuthTapped)];
-
-    self.qrButtonRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.refreshQRButton, self.openSteamAppButton]];
-    self.qrButtonRow.axis = UILayoutConstraintAxisHorizontal;
-    self.qrButtonRow.spacing = 8;
-    self.qrButtonRow.distribution = UIStackViewDistributionFillEqually;
-    self.qrButtonRow.translatesAutoresizingMaskIntoConstraints = NO;
 
     [cardStack addArrangedSubview:self.steamCardTitle];
     [cardStack addArrangedSubview:self.authModeSegment];
@@ -866,41 +990,67 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     [cardStack addArrangedSubview:self.steamStatusLabel];
     [cardStack addArrangedSubview:self.downloadProgressView];
     [cardStack addArrangedSubview:self.downloadDetailLabel];
-    [cardStack addArrangedSubview:self.qrButtonRow];
+    [cardStack addArrangedSubview:self.refreshQRButton];
     [cardStack addArrangedSubview:self.backToLoginButton];
     [cardStack addArrangedSubview:self.tryAnotherAccountButton];
     [cardStack addArrangedSubview:self.retryDownloadButton];
     [cardStack addArrangedSubview:self.cancelDownloadButton];
     [cardStack addArrangedSubview:self.cancelCloudAuthButton];
 
+    CGFloat outerPad = compactPhone ? 10.0 : 16.0;
+    CGFloat cardPad = compactPhone ? 14.0 : 20.0;
+    CGFloat qrSize = compactPhone ? 132.0 : 176.0;
+
+    NSLayoutConstraint *leftWidthProp = [leftCol.widthAnchor constraintEqualToAnchor:safe.widthAnchor
+                                                                          multiplier:(compactPhone ? 0.42 : 0.36)];
+    leftWidthProp.priority = UILayoutPriorityDefaultHigh;
+
+    NSLayoutConstraint *cardContentHeight = [self.steamCardScrollView.heightAnchor
+        constraintEqualToAnchor:self.steamCardScrollView.contentLayoutGuide.heightAnchor];
+    cardContentHeight.priority = UILayoutPriorityDefaultHigh - 50; // 700: hugs content without crushing subviews
+
     self.steamCardCenterYConstraint = [self.steamCard.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor];
+    self.steamCardCenterYConstraint.priority = UILayoutPriorityDefaultLow; // 250
+
+    self.steamCardBottomConstraint = [self.steamCard.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.bottomAnchor
+                                                                                           constant:-outerPad];
+
     [NSLayoutConstraint activateConstraints:@[
         // Left column anchors (landscape-first)
-        [leftCol.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:32],
+        [leftCol.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:(compactPhone ? 16 : 32)],
         [leftCol.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-        [leftCol.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:16],
-        [leftCol.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-16],
+        [leftCol.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:outerPad],
+        [leftCol.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-outerPad],
         [leftCol.widthAnchor constraintLessThanOrEqualToConstant:350],
-        [leftCol.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.36],
+        leftWidthProp,
 
         // Right Steam card
-        [self.steamCard.leadingAnchor constraintGreaterThanOrEqualToAnchor:leftCol.trailingAnchor constant:28],
-        [self.steamCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-28],
+        [self.steamCard.leadingAnchor constraintGreaterThanOrEqualToAnchor:leftCol.trailingAnchor constant:(compactPhone ? 16 : 28)],
+        [self.steamCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-(compactPhone ? 16 : 28)],
         self.steamCardCenterYConstraint,
-        [self.steamCard.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:16],
-        [self.steamCard.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-16],
+        [self.steamCard.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:outerPad],
+        self.steamCardBottomConstraint,
         [self.steamCard.widthAnchor constraintLessThanOrEqualToConstant:400],
-        [self.steamCard.widthAnchor constraintGreaterThanOrEqualToConstant:300],
+        [self.steamCard.widthAnchor constraintGreaterThanOrEqualToConstant:(compactPhone ? 280 : 300)],
 
-        // Card inner layout
-        [cardStack.topAnchor constraintEqualToAnchor:self.steamCard.contentView.topAnchor constant:20],
-        [cardStack.bottomAnchor constraintEqualToAnchor:self.steamCard.contentView.bottomAnchor constant:-20],
-        [cardStack.leadingAnchor constraintEqualToAnchor:self.steamCard.contentView.leadingAnchor constant:20],
-        [cardStack.trailingAnchor constraintEqualToAnchor:self.steamCard.contentView.trailingAnchor constant:-20],
+        // Scroll container inside steamCard
+        [self.steamCardScrollView.topAnchor constraintEqualToAnchor:self.steamCard.contentView.topAnchor],
+        [self.steamCardScrollView.bottomAnchor constraintEqualToAnchor:self.steamCard.contentView.bottomAnchor],
+        [self.steamCardScrollView.leadingAnchor constraintEqualToAnchor:self.steamCard.contentView.leadingAnchor],
+        [self.steamCardScrollView.trailingAnchor constraintEqualToAnchor:self.steamCard.contentView.trailingAnchor],
+        cardContentHeight,
+
+        // Card inner layout inside scroll view
+        [cardStack.topAnchor constraintEqualToAnchor:self.steamCardScrollView.contentLayoutGuide.topAnchor constant:cardPad],
+        [cardStack.bottomAnchor constraintEqualToAnchor:self.steamCardScrollView.contentLayoutGuide.bottomAnchor constant:-cardPad],
+        [cardStack.leadingAnchor constraintEqualToAnchor:self.steamCardScrollView.contentLayoutGuide.leadingAnchor constant:cardPad],
+        [cardStack.trailingAnchor constraintEqualToAnchor:self.steamCardScrollView.contentLayoutGuide.trailingAnchor constant:-cardPad],
+        [cardStack.widthAnchor constraintEqualToAnchor:self.steamCardScrollView.frameLayoutGuide.widthAnchor constant:-(cardPad * 2.0)],
 
         [self.authModeSegment.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
-        [self.qrFrameView.widthAnchor constraintEqualToConstant:176],
-        [self.qrFrameView.heightAnchor constraintEqualToConstant:176],
+        [self.authModeSegment.heightAnchor constraintEqualToConstant:(compactPhone ? 34.0 : 36.0)],
+        [self.qrFrameView.widthAnchor constraintEqualToConstant:qrSize],
+        [self.qrFrameView.heightAnchor constraintEqualToConstant:qrSize],
         [self.qrImageView.topAnchor constraintEqualToAnchor:self.qrFrameView.topAnchor constant:6],
         [self.qrImageView.bottomAnchor constraintEqualToAnchor:self.qrFrameView.bottomAnchor constant:-6],
         [self.qrImageView.leadingAnchor constraintEqualToAnchor:self.qrFrameView.leadingAnchor constant:6],
@@ -913,7 +1063,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         [self.guardCodeField.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.verifyGuardButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.downloadProgressView.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
-        [self.qrButtonRow.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.refreshQRButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.backToLoginButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.tryAnotherAccountButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.retryDownloadButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
@@ -1010,9 +1160,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     FNVSteamPanelPhase p = self.steamPanelPhase;
     self.authModeSegment.hidden = !(p == FNVSteamPanelQR || p == FNVSteamPanelCredentials);
     self.qrFrameView.hidden = (p != FNVSteamPanelQR);
-    self.qrButtonRow.hidden = (p != FNVSteamPanelQR);
     self.refreshQRButton.hidden = (p != FNVSteamPanelQR);
-    self.openSteamAppButton.hidden = (p != FNVSteamPanelQR || !self.qrSession.challengeURL.length);
 
     self.usernameField.hidden = (p != FNVSteamPanelCredentials);
     self.passwordField.hidden = (p != FNVSteamPanelCredentials);
@@ -1035,6 +1183,10 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.tryAnotherAccountButton.hidden = !(p == FNVSteamPanelNotOwned || (p == FNVSteamPanelError && !self.steamCloudAuthOnly));
     self.retryDownloadButton.hidden = !(p == FNVSteamPanelError && self.lastAuth != nil && !self.steamCloudAuthOnly);
     self.cancelCloudAuthButton.hidden = !(self.steamCloudAuthOnly && p != FNVSteamPanelDownloading);
+
+    if (!self.activeTextField && self.steamCardScrollView) {
+        self.steamCardScrollView.contentOffset = CGPointZero;
+    }
 }
 
 #pragma mark - Ready Actions
@@ -1584,12 +1736,6 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 
 - (void)refreshQRTapped {
     [self startSelectedAuthFlow];
-}
-
-- (void)openSteamAppTapped {
-    if (!self.qrSession.challengeURL.length) return;
-    NSURL *url = [NSURL URLWithString:self.qrSession.challengeURL];
-    if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
 }
 
 - (void)verifyOwnershipWithAuth:(FNVSteamAuthResult *)auth {
