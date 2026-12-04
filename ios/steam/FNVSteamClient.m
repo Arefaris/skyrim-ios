@@ -2,6 +2,8 @@
 #import "FNVProtobuf.h"
 #import "FNVSteamVDF.h"
 #import "FNVSteamChunk.h"
+#import <Security/Security.h>
+#include <string.h>
 
 const uint32_t kFNVSkyrim2011AppID = 72850u;
 
@@ -33,6 +35,12 @@ typedef NS_ENUM(uint32_t, FNVEMsg) {
 @implementation FNVSteamAuthResult
 @end
 
+@implementation FNVSteamAllowedConfirmation
+@end
+
+@implementation FNVSteamCredentialSession
+@end
+
 @implementation FNVSteamOwnershipResult
 @end
 
@@ -42,11 +50,220 @@ static NSError *SteamErr(NSInteger code, NSString *msg) {
                            userInfo:@{NSLocalizedDescriptionKey: msg ?: @"Steam error"}];
 }
 
-static NSString *URLEncodeBase64FormValue(NSData *protoData) {
-    NSString *b64 = [protoData base64EncodedStringWithOptions:0];
+static void SecureZeroBytes(void *ptr, size_t len) {
+    if (!ptr || len == 0) return;
+    volatile uint8_t *vp = (volatile uint8_t *)ptr;
+    while (len--) *vp++ = 0;
+}
+
+static void WipeMutableData(NSMutableData * _Nullable data) {
+    if (!data) return;
+    if (data.length > 0) {
+        SecureZeroBytes(data.mutableBytes, data.length);
+    }
+    [data setLength:0];
+}
+
+static NSString *URLEncodeString(NSString *value) {
     NSMutableCharacterSet *allowed = [[NSCharacterSet characterSetWithCharactersInString:
         @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"] mutableCopy];
-    return [b64 stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
+    return [value stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
+}
+
+static NSString *URLEncodeBase64FormValue(NSData *protoData) {
+    return URLEncodeString([protoData base64EncodedStringWithOptions:0]);
+}
+
+static NSData * _Nullable DecodeHexBytes(NSString *hex) {
+    if (!hex.length || (hex.length & 1u) != 0) return nil;
+    NSUInteger n = hex.length / 2;
+    NSMutableData *out = [NSMutableData dataWithCapacity:n];
+    for (NSUInteger i = 0; i < hex.length; i += 2) {
+        unichar c0 = [hex characterAtIndex:i];
+        unichar c1 = [hex characterAtIndex:i + 1];
+        uint8_t hi = 0, lo = 0;
+        if (c0 >= '0' && c0 <= '9') hi = (uint8_t)(c0 - '0');
+        else if (c0 >= 'a' && c0 <= 'f') hi = (uint8_t)(c0 - 'a' + 10);
+        else if (c0 >= 'A' && c0 <= 'F') hi = (uint8_t)(c0 - 'A' + 10);
+        else return nil;
+        if (c1 >= '0' && c1 <= '9') lo = (uint8_t)(c1 - '0');
+        else if (c1 >= 'a' && c1 <= 'f') lo = (uint8_t)(c1 - 'a' + 10);
+        else if (c1 >= 'A' && c1 <= 'F') lo = (uint8_t)(c1 - 'A' + 10);
+        else return nil;
+        uint8_t b = (uint8_t)((hi << 4) | lo);
+        [out appendBytes:&b length:1];
+    }
+    return out;
+}
+
+static void AppendDERLength(NSMutableData *buf, size_t len) {
+    if (len < 128) {
+        uint8_t b = (uint8_t)len;
+        [buf appendBytes:&b length:1];
+        return;
+    }
+    uint8_t tmp[sizeof(size_t)];
+    size_t cnt = 0;
+    size_t v = len;
+    while (v > 0) {
+        tmp[cnt++] = (uint8_t)(v & 0xFFu);
+        v >>= 8;
+    }
+    uint8_t tag = (uint8_t)(0x80u | cnt);
+    [buf appendBytes:&tag length:1];
+    for (size_t i = cnt; i > 0; i--) {
+        [buf appendBytes:&tmp[i - 1] length:1];
+    }
+}
+
+static void AppendASN1Integer(NSMutableData *buf, const uint8_t *bytes, size_t len) {
+    while (len > 1 && bytes[0] == 0) {
+        bytes++;
+        len--;
+    }
+    BOOL needSignPad = (len == 0 || (bytes[0] & 0x80u) != 0);
+    size_t total = len + (needSignPad ? 1u : 0u);
+    uint8_t tag = 0x02;
+    [buf appendBytes:&tag length:1];
+    AppendDERLength(buf, total);
+    if (needSignPad) {
+        uint8_t zero = 0x00;
+        [buf appendBytes:&zero length:1];
+    }
+    if (len > 0) [buf appendBytes:bytes length:len];
+}
+
+NSData * _Nullable FNVSteamBuildRSAPublicKeyDER(NSString *modHex, NSString *expHex) {
+    NSData *modData = DecodeHexBytes(modHex);
+    NSData *expData = DecodeHexBytes(expHex);
+    if (!modData.length || !expData.length) return nil;
+
+    const uint8_t *mp = (const uint8_t *)modData.bytes;
+    size_t mlen = modData.length;
+    while (mlen > 0 && mp[0] == 0) { mp++; mlen--; }
+    // Reject weak RSA keys (< 2048-bit) to prevent key-downgrade substitution.
+    if (mlen < 256) return nil;
+
+    const uint8_t *ep = (const uint8_t *)expData.bytes;
+    size_t elen = expData.length;
+    while (elen > 0 && ep[0] == 0) { ep++; elen--; }
+    if (elen == 0) return nil;
+
+    NSMutableData *body = [NSMutableData dataWithCapacity:mlen + elen + 16];
+    AppendASN1Integer(body, mp, mlen);
+    AppendASN1Integer(body, ep, elen);
+
+    NSMutableData *seq = [NSMutableData dataWithCapacity:body.length + 8];
+    uint8_t seqTag = 0x30;
+    [seq appendBytes:&seqTag length:1];
+    AppendDERLength(seq, body.length);
+    [seq appendData:body];
+    return seq;
+}
+
+NSString * _Nullable FNVSteamEncryptPasswordRSA(const uint8_t *utf8Bytes,
+                                              size_t utf8Len,
+                                              NSString *modHex,
+                                              NSString *expHex,
+                                              NSError **error) {
+    if (!utf8Bytes || utf8Len == 0) {
+        if (error) *error = SteamErr(10, @"Password must not be empty");
+        return nil;
+    }
+    NSData *derKey = FNVSteamBuildRSAPublicKeyDER(modHex, expHex);
+    if (!derKey) {
+        if (error) *error = SteamErr(11, @"Invalid or weak Steam RSA public key");
+        return nil;
+    }
+    NSDictionary *attrs = @{
+        (__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeRSA,
+        (__bridge id)kSecAttrKeyClass: (__bridge id)kSecAttrKeyClassPublic,
+    };
+    CFErrorRef cfErr = NULL;
+    SecKeyRef key = SecKeyCreateWithData((__bridge CFDataRef)derKey, (__bridge CFDictionaryRef)attrs, &cfErr);
+    if (!key) {
+        if (error) *error = cfErr ? (__bridge_transfer NSError *)cfErr : SteamErr(12, @"Could not load Steam RSA key");
+        else if (cfErr) CFRelease(cfErr);
+        return nil;
+    }
+
+    NSData *plainRef = [NSData dataWithBytesNoCopy:(void *)utf8Bytes length:utf8Len freeWhenDone:NO];
+    CFDataRef cipherRef = SecKeyCreateEncryptedData(key,
+                                                    kSecKeyAlgorithmRSAEncryptionPKCS1,
+                                                    (__bridge CFDataRef)plainRef,
+                                                    &cfErr);
+    CFRelease(key);
+    if (!cipherRef) {
+        if (error) *error = cfErr ? (__bridge_transfer NSError *)cfErr : SteamErr(13, @"Password RSA encryption failed");
+        else if (cfErr) CFRelease(cfErr);
+        return nil;
+    }
+    NSData *cipherData = CFBridgingRelease(cipherRef);
+    return [cipherData base64EncodedStringWithOptions:0];
+}
+
+FNVSteamCredentialSession * _Nullable FNVSteamParseCredentialAuthResponse(NSData *protoData,
+                                                                          NSString * _Nullable * _Nullable outExtendedError) {
+    if (!protoData.length) return nil;
+    FNVSteamCredentialSession *session = [FNVSteamCredentialSession new];
+    session.pollInterval = 5.0;
+    NSMutableArray<FNVSteamAllowedConfirmation *> *confirmations = [NSMutableArray array];
+    NSString *extErr = nil;
+
+    FNVPBReader r;
+    fnv_pb_reader_init(&r, protoData.bytes, protoData.length);
+    FNVPBField f;
+    while (fnv_pb_next(&r, &f)) {
+        switch (f.field) {
+        case 1:
+            if (f.wire_type == FNV_PB_WIRE_VARINT) session.clientID = f.varint;
+            break;
+        case 2:
+            if (f.wire_type == FNV_PB_WIRE_BYTES) session.requestID = [NSData dataWithBytes:f.bytes length:f.bytes_len];
+            break;
+        case 3:
+            if (f.wire_type == FNV_PB_WIRE_FIXED32) {
+                float iv = 5.0f;
+                memcpy(&iv, &f.fixed32, 4);
+                if (iv < 2.0f) iv = 2.0f;
+                if (iv > 10.0f) iv = 10.0f;
+                session.pollInterval = (NSTimeInterval)iv;
+            }
+            break;
+        case 4:
+            if (f.wire_type == FNV_PB_WIRE_BYTES) {
+                FNVSteamAllowedConfirmation *c = [FNVSteamAllowedConfirmation new];
+                c.type = FNVSteamGuardNone;
+                FNVPBReader cr;
+                fnv_pb_reader_init(&cr, f.bytes, f.bytes_len);
+                FNVPBField cf;
+                while (fnv_pb_next(&cr, &cf)) {
+                    if (cf.field == 1 && cf.wire_type == FNV_PB_WIRE_VARINT) {
+                        c.type = (FNVSteamGuardType)cf.varint;
+                    } else if (cf.field == 2 && cf.wire_type == FNV_PB_WIRE_BYTES) {
+                        c.associatedMessage = [[NSString alloc] initWithBytes:cf.bytes length:cf.bytes_len encoding:NSUTF8StringEncoding];
+                    }
+                }
+                [confirmations addObject:c];
+            }
+            break;
+        case 5:
+            if (f.wire_type == FNV_PB_WIRE_VARINT) session.steamID = f.varint;
+            break;
+        case 8:
+            if (f.wire_type == FNV_PB_WIRE_BYTES) {
+                extErr = [[NSString alloc] initWithBytes:f.bytes length:f.bytes_len encoding:NSUTF8StringEncoding];
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (outExtendedError) *outExtendedError = extErr;
+    session.allowedConfirmations = confirmations;
+    if (r.error || session.clientID == 0 || !session.requestID.length) return nil;
+    return session;
 }
 
 uint64_t FNVSteamIDFromRefreshTokenJWT(NSString *jwt) {
@@ -190,6 +407,10 @@ typedef BOOL (^FNVPacketWaiterHandler)(uint32_t emsg, const FNVDecodedPBHeader *
     self = [super init];
     if (self) {
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.URLCache = nil;
+        cfg.HTTPCookieStorage = nil;
+        cfg.HTTPShouldSetCookies = NO;
+        cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
         cfg.timeoutIntervalForRequest = 20.0;
         cfg.timeoutIntervalForResource = 30.0;
         _httpSession = [NSURLSession sessionWithConfiguration:cfg];
@@ -237,6 +458,218 @@ typedef BOOL (^FNVPacketWaiterHandler)(uint32_t emsg, const FNVDecodedPBHeader *
             completion(eresult, data, nil);
         }];
     [task resume];
+}
+
+- (void)getSteamAPIPath:(NSString *)path
+             completion:(void (^)(NSInteger eresult, NSData * _Nullable body, NSError * _Nullable error))completion {
+    NSURL *url = [NSURL URLWithString:[@"https://api.steampowered.com" stringByAppendingString:path]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"GET";
+
+    NSURLSessionDataTask *task = [self.httpSession dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            if (error) {
+                completion(0, nil, error);
+                return;
+            }
+            NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+            NSInteger status = http.statusCode;
+            NSInteger eresult = 1;
+            NSString *hdrVal = http.allHeaderFields[@"X-eresult"] ?: http.allHeaderFields[@"x-eresult"];
+            if (hdrVal.length > 0) eresult = hdrVal.integerValue;
+            if (status < 200 || status >= 300) {
+                completion(eresult, data, SteamErr(status, [NSString stringWithFormat:@"Steam HTTP %ld (eresult %ld)",
+                                                            (long)status, (long)eresult]));
+                return;
+            }
+            completion(eresult, data, nil);
+        }];
+    [task resume];
+}
+
+- (void)beginCredentialAuthWithAccountName:(NSString *)accountName
+                              passwordUTF8:(NSMutableData *)passwordUTF8
+                                completion:(void (^)(FNVSteamCredentialSession * _Nullable, NSError * _Nullable))completion {
+    NSString *trimmedUser = [accountName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!trimmedUser.length || passwordUTF8.length == 0) {
+        WipeMutableData(passwordUTF8);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(nil, SteamErr(1, @"Enter both your Steam username and password."));
+        });
+        return;
+    }
+
+    NSString *rsaPath = [NSString stringWithFormat:
+        @"/IAuthenticationService/GetPasswordRSAPublicKey/v1/?account_name=%@&format=protobuf_raw",
+        URLEncodeString(trimmedUser)];
+    [self getSteamAPIPath:rsaPath completion:^(NSInteger rsaER, NSData *rsaBody, NSError *rsaErr) {
+        if (rsaErr || rsaER != 1 || !rsaBody.length) {
+            WipeMutableData(passwordUTF8);
+            NSError *outErr = rsaErr ?: SteamErr(rsaER, [NSString stringWithFormat:@"Could not fetch Steam RSA key (EResult %ld)", (long)rsaER]);
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, outErr); });
+            return;
+        }
+
+        NSString *modHex = nil, *expHex = nil;
+        uint64_t keyTimestamp = 0;
+        FNVPBReader r;
+        fnv_pb_reader_init(&r, rsaBody.bytes, rsaBody.length);
+        FNVPBField f;
+        while (fnv_pb_next(&r, &f)) {
+            if (f.field == 1 && f.wire_type == FNV_PB_WIRE_BYTES) {
+                modHex = [[NSString alloc] initWithBytes:f.bytes length:f.bytes_len encoding:NSUTF8StringEncoding];
+            } else if (f.field == 2 && f.wire_type == FNV_PB_WIRE_BYTES) {
+                expHex = [[NSString alloc] initWithBytes:f.bytes length:f.bytes_len encoding:NSUTF8StringEncoding];
+            } else if (f.field == 3 && f.wire_type == FNV_PB_WIRE_VARINT) {
+                keyTimestamp = f.varint;
+            }
+        }
+        if (r.error || !modHex.length || !expHex.length || keyTimestamp == 0) {
+            WipeMutableData(passwordUTF8);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(nil, SteamErr(2, @"Steam returned an incomplete RSA key response."));
+            });
+            return;
+        }
+
+        NSError *encErr = nil;
+        NSString *encPassword = FNVSteamEncryptPasswordRSA((const uint8_t *)passwordUTF8.bytes,
+                                                           passwordUTF8.length,
+                                                           modHex, expHex, &encErr);
+        // Zero plaintext password bytes in RAM immediately after encryption, before making any network call.
+        WipeMutableData(passwordUTF8);
+
+        if (!encPassword.length) {
+            NSError *outErr = encErr ?: SteamErr(3, @"Password encryption failed.");
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, outErr); });
+            return;
+        }
+
+        FNVPBEncoder enc;
+        fnv_pb_init(&enc);
+        fnv_pb_write_string(&enc, 1, "SKYgame iOS");
+        fnv_pb_write_string(&enc, 2, trimmedUser.UTF8String);
+        fnv_pb_write_string(&enc, 3, encPassword.UTF8String);
+        fnv_pb_write_varint(&enc, 4, keyTimestamp);
+        fnv_pb_write_bool(&enc, 5, true); // remember_login -> return refresh token
+        fnv_pb_write_varint(&enc, 6, 1);  // k_EAuthTokenPlatformType_SteamClient
+        fnv_pb_write_varint(&enc, 7, 1);  // persistent session
+        fnv_pb_write_string(&enc, 8, "Client");
+        NSData *dev = BuildDeviceDetailsProto();
+        fnv_pb_write_bytes(&enc, 9, dev.bytes, dev.length);
+        NSData *reqData = enc.error ? nil : [NSData dataWithBytes:enc.buf length:enc.len];
+        fnv_pb_free(&enc);
+
+        if (!reqData) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(nil, SteamErr(4, @"Failed to encode Steam login request."));
+            });
+            return;
+        }
+
+        [self postSteamAPIPath:@"/IAuthenticationService/BeginAuthSessionViaCredentials/v1/?format=protobuf_raw"
+                     protoData:reqData
+                    completion:^(NSInteger eresult, NSData *body, NSError *error) {
+            if (error) {
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, error); });
+                return;
+            }
+            if (eresult == 5) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(nil, SteamErr(5, @"Incorrect Steam username or password."));
+                });
+                return;
+            }
+            if (eresult == 84) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(nil, SteamErr(84, @"Too many login attempts. Wait a few minutes before retrying."));
+                });
+                return;
+            }
+            if (eresult != 1) {
+                NSString *ext = nil;
+                (void)FNVSteamParseCredentialAuthResponse(body, &ext);
+                NSString *msg = ext.length ? ext : [NSString stringWithFormat:@"Steam sign-in rejected (EResult %ld)", (long)eresult];
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, SteamErr(eresult, msg)); });
+                return;
+            }
+
+            NSString *extErr = nil;
+            FNVSteamCredentialSession *session = FNVSteamParseCredentialAuthResponse(body, &extErr);
+            if (!session) {
+                NSString *msg = extErr.length ? extErr : @"Steam returned an incomplete login session.";
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, SteamErr(6, msg)); });
+                return;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(session, nil); });
+        }];
+    }];
+}
+
+- (void)submitSteamGuardCode:(NSString *)code
+                    codeType:(FNVSteamGuardType)codeType
+                     session:(FNVSteamCredentialSession *)session
+                  completion:(void (^)(NSError * _Nullable))completion {
+    NSString *trimmedCode = [code stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!trimmedCode.length) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(SteamErr(1, @"Enter the Steam Guard verification code."));
+        });
+        return;
+    }
+
+    FNVPBEncoder enc;
+    fnv_pb_init(&enc);
+    fnv_pb_write_varint(&enc, 1, session.clientID);
+    fnv_pb_write_fixed64(&enc, 2, session.steamID);
+    fnv_pb_write_string(&enc, 3, trimmedCode.UTF8String);
+    fnv_pb_write_varint(&enc, 4, (uint64_t)codeType);
+    NSData *reqData = enc.error ? nil : [NSData dataWithBytes:enc.buf length:enc.len];
+    fnv_pb_free(&enc);
+
+    if (!reqData) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(SteamErr(2, @"Failed to encode Steam Guard code request."));
+        });
+        return;
+    }
+
+    [self postSteamAPIPath:@"/IAuthenticationService/UpdateAuthSessionWithSteamGuardCode/v1/?format=protobuf_raw"
+                 protoData:reqData
+                completion:^(NSInteger eresult, NSData *body, NSError *error) {
+        (void)body;
+        if (error) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(error); });
+            return;
+        }
+        if (eresult == 65 || eresult == 88) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(SteamErr(eresult, @"Incorrect Steam Guard code. Check the code and try again."));
+            });
+            return;
+        }
+        if (eresult != 1) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(SteamErr(eresult, [NSString stringWithFormat:@"Steam Guard check failed (EResult %ld)", (long)eresult]));
+            });
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+    }];
+}
+
+- (void)pollCredentialAuthSession:(FNVSteamCredentialSession *)session
+                       completion:(void (^)(FNVSteamAuthResult * _Nullable, BOOL, NSError * _Nullable))completion {
+    FNVSteamQRSession *qrWrap = [FNVSteamQRSession new];
+    qrWrap.clientID = session.clientID;
+    qrWrap.requestID = session.requestID;
+    qrWrap.pollInterval = session.pollInterval;
+    [self pollQRAuthSession:qrWrap
+                 completion:^(FNVSteamQRSession *updated, FNVSteamAuthResult *authResult, BOOL remoteInteraction, BOOL expired, NSError *error) {
+        (void)updated;
+        (void)remoteInteraction;
+        completion(authResult, expired, error);
+    }];
 }
 
 - (void)beginQRAuthSessionWithCompletion:(void (^)(FNVSteamQRSession * _Nullable, NSError * _Nullable))completion {

@@ -900,6 +900,109 @@ static void TestShaderPrewarm(NSString *fixtureDir) {
     [fm removeItemAtURL:root error:NULL];
 }
 
+#pragma mark - 9. Steam Credential RSA Crypto & Protobuf Parsing
+
+static NSString *HexFromBytes(const uint8_t *b, size_t n) {
+    NSMutableString *s = [NSMutableString stringWithCapacity:n * 2];
+    for (size_t i = 0; i < n; i++) [s appendFormat:@"%02x", b[i]];
+    return s;
+}
+
+static size_t ReadDERLen(const uint8_t *b, size_t limit, size_t *pos) {
+    if (*pos >= limit) return 0;
+    uint8_t first = b[(*pos)++];
+    if ((first & 0x80u) == 0) return first;
+    size_t nbytes = first & 0x7Fu;
+    if (nbytes == 0 || nbytes > sizeof(size_t) || *pos + nbytes > limit) return 0;
+    size_t val = 0;
+    for (size_t i = 0; i < nbytes; i++) val = (val << 8) | b[(*pos)++];
+    return val;
+}
+
+static void TestSteamCredentialAuthCryptoAndProto(void) {
+    NSDictionary *keyAttrs = @{
+        (__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeRSA,
+        (__bridge id)kSecAttrKeySizeInBits: @2048,
+    };
+    CFErrorRef err = NULL;
+    SecKeyRef privKey = SecKeyCreateRandomKey((__bridge CFDictionaryRef)keyAttrs, &err);
+    CHECK(privKey != NULL, "SecKeyCreateRandomKey failed");
+    if (!privKey) { if (err) CFRelease(err); return; }
+
+    SecKeyRef pubKey = SecKeyCopyPublicKey(privKey);
+    NSData *pkcs1Pub = CFBridgingRelease(SecKeyCopyExternalRepresentation(pubKey, NULL));
+    CFRelease(pubKey);
+    CHECK(pkcs1Pub.length > 260, "expected PKCS#1 RSA-2048 public key DER");
+
+    // Extract modulus & exponent hex strings from PKCS#1 SEQUENCE { INTEGER mod, INTEGER exp }
+    const uint8_t *b = (const uint8_t *)pkcs1Pub.bytes;
+    size_t limit = pkcs1Pub.length, pos = 0;
+    CHECK(b[pos++] == 0x30, "DER outer sequence missing");
+    (void)ReadDERLen(b, limit, &pos);
+    CHECK(pos < limit && b[pos++] == 0x02, "DER mod integer missing");
+    size_t mlen = ReadDERLen(b, limit, &pos);
+    NSString *modHex = HexFromBytes(b + pos, mlen);
+    pos += mlen;
+    CHECK(pos < limit && b[pos++] == 0x02, "DER exp integer missing");
+    size_t elen = ReadDERLen(b, limit, &pos);
+    NSString *expHex = HexFromBytes(b + pos, elen);
+
+    NSData *rebuiltDER = FNVSteamBuildRSAPublicKeyDER(modHex, expHex);
+    CHECK(rebuiltDER != nil, "FNVSteamBuildRSAPublicKeyDER returned nil");
+
+    const char *samplePW = "Dovahkiin_Test#2026!";
+    NSError *encErr = nil;
+    NSString *cipherB64 = FNVSteamEncryptPasswordRSA((const uint8_t *)samplePW, strlen(samplePW),
+                                                     modHex, expHex, &encErr);
+    CHECK(cipherB64.length > 0, "FNVSteamEncryptPasswordRSA failed: %s", encErr.localizedDescription.UTF8String);
+    if (cipherB64.length) {
+        NSData *cipher = [[NSData alloc] initWithBase64EncodedString:cipherB64 options:0];
+        NSData *plain = CFBridgingRelease(SecKeyCreateDecryptedData(privKey, kSecKeyAlgorithmRSAEncryptionPKCS1,
+                                                                    (__bridge CFDataRef)cipher, NULL));
+        CHECK(plain.length == strlen(samplePW) && memcmp(plain.bytes, samplePW, strlen(samplePW)) == 0,
+              "RSA PKCS#1 decrypted password mismatch");
+    }
+    CFRelease(privKey);
+
+    // Reject weak 512-bit (64-byte) modulus
+    NSMutableString *weakMod = [NSMutableString stringWithCapacity:128];
+    for (int i = 0; i < 64; i++) [weakMod appendString:@"ab"];
+    CHECK(FNVSteamBuildRSAPublicKeyDER(weakMod, @"010001") == nil, "weak 512-bit RSA key must be rejected");
+    NSError *weakErr = nil;
+    CHECK(FNVSteamEncryptPasswordRSA((const uint8_t *)samplePW, strlen(samplePW), weakMod, @"010001", &weakErr) == nil,
+          "encryption under weak RSA key must fail");
+
+    // Synthetic CAuthentication_BeginAuthSessionViaCredentials_Response protobuf
+    FNVPBEncoder c1, c2, rsp;
+    fnv_pb_init(&c1);
+    fnv_pb_write_varint(&c1, 1, FNVSteamGuardDeviceConfirmation);
+    fnv_pb_init(&c2);
+    fnv_pb_write_varint(&c2, 1, FNVSteamGuardEmailCode);
+    fnv_pb_write_string(&c2, 2, "t***@example.com");
+
+    uint8_t reqID[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint32_t ivBits = 0; float iv = 5.0f; memcpy(&ivBits, &iv, 4);
+    fnv_pb_init(&rsp);
+    fnv_pb_write_varint(&rsp, 1, 987654321ULL);
+    fnv_pb_write_bytes(&rsp, 2, reqID, sizeof(reqID));
+    fnv_pb_write_fixed32(&rsp, 3, ivBits);
+    fnv_pb_write_bytes(&rsp, 4, c1.buf, c1.len);
+    fnv_pb_write_bytes(&rsp, 4, c2.buf, c2.len);
+    fnv_pb_write_varint(&rsp, 5, 76561198000000001ULL);
+    NSData *rspData = [NSData dataWithBytes:rsp.buf length:rsp.len];
+    fnv_pb_free(&c1); fnv_pb_free(&c2); fnv_pb_free(&rsp);
+
+    FNVSteamCredentialSession *parsed = FNVSteamParseCredentialAuthResponse(rspData, NULL);
+    CHECK(parsed != nil && parsed.clientID == 987654321ULL &&
+          parsed.steamID == 76561198000000001ULL &&
+          parsed.requestID.length == 8 &&
+          parsed.allowedConfirmations.count == 2 &&
+          parsed.allowedConfirmations[0].type == FNVSteamGuardDeviceConfirmation &&
+          parsed.allowedConfirmations[1].type == FNVSteamGuardEmailCode &&
+          [parsed.allowedConfirmations[1].associatedMessage isEqualToString:@"t***@example.com"],
+          "credential auth response parsing mismatch");
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 2) {
@@ -915,6 +1018,7 @@ int main(int argc, char **argv) {
         TestLauncherInspectionAndUI(fixtureDir);
         TestSteamCloudSelectionAndProto();
         TestShaderPrewarm(fixtureDir);
+        TestSteamCredentialAuthCryptoAndProto();
     }
     if (failures) {
         printf("ios_launcher_test: %d failure(s)\n", failures);

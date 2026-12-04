@@ -78,13 +78,14 @@ Measured directly on the author's **iPad (`iPad15,7`, A16)** running **65% rende
 3. Return to the **SKYgame** launcher and tap **Recheck Folder**.
    - If your `TESV.exe` still has SteamStub DRM, the launcher unpacks it automatically on-device into the runnable binary.
 
-#### Option B — Sign In with Steam (QR Code in Launcher)
-1. Open **SKYgame** — the launcher automatically displays a **Sign In with Steam** QR card.
-2. Scan the QR code using the **Steam Mobile App** on your phone (or tap **Open in Steam App** if installed on the same device) and approve the login.
-   - Your Steam password is **never** typed into `SKYgame`.
-   - Login uses official Steam QR authentication over HTTPS/WSS (`api.steampowered.com` / Valve CM WebSockets), and the refresh token is stored solely in the **device-only iOS Keychain** (`AfterFirstUnlockThisDeviceOnly`, excluded from backups and other devices). It is only saved if your account owns Skyrim (2011, AppID `72850`).
-3. Once license ownership (`72850`) is verified, **SKYgame** downloads the official depots straight from Steam's CDN servers, verifies chunk SHA-1 hashes, and unpacks `TESV.exe`. Downloads support pause/resume via checkpoints if interrupted.
-4. *(Optional)* Signing in also enables **Steam Cloud Save Sync** in **Graphics Settings → Steam Cloud** (configure how many recent saves to sync: `3`, `5`, `10`, or `All`).
+#### Option B — Sign In with Steam (Password + Steam Guard or QR Code)
+1. Open **SKYgame** — the launcher displays a **Sign In with Steam** card with two modes:
+   - **Password + Steam Guard** *(works directly on a single iPhone)*: enter your Steam username and password, then approve the login notification in the **Steam Mobile App** on your phone (or enter the 5-character Steam Guard code / email code).
+     - Your password is encrypted in-memory with Steam's ≥2048-bit RSA public key (`PKCS#1`), wiped immediately from memory and UI fields (`UITextField` & UTF-8 buffer) before the request is sent, and is **never** stored anywhere.
+   - **QR Code** *(great for iPad)*: scan the QR code using the **Steam Mobile App** on your phone (or tap **Open in Steam App**).
+   - Both methods authenticate directly over HTTPS/WSS (`api.steampowered.com` / Valve CM WebSockets), and only the resulting session refresh token is stored in the **device-only iOS Keychain** (`AfterFirstUnlockThisDeviceOnly`, excluded from backups) — and only after verifying your account owns Skyrim (2011, AppID `72850`).
+2. Once license ownership (`72850`) is verified, **SKYgame** downloads the official depots straight from Steam's CDN servers, verifies chunk SHA-1 hashes, and unpacks `TESV.exe`. Downloads support pause/resume via checkpoints if interrupted.
+3. *(Optional)* Signing in also enables **Steam Cloud Save Sync** in **Graphics Settings → Steam Cloud** (configure how many recent saves to sync: `3`, `5`, `10`, or `All`).
 
 ### Step 3: One-Time First-Launch Optimization
 When game files are ready, the launcher runs one-time on-device optimization (you can tap **Skip for Now** at any time, though performance will be smoother if allowed to finish):

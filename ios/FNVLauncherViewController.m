@@ -246,13 +246,15 @@ UIImage *FNVQRCodeImageForString(NSString *content, CGFloat dimension) {
 
 typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
     FNVSteamPanelQR = 0,
+    FNVSteamPanelCredentials,
+    FNVSteamPanelGuard,
     FNVSteamPanelVerifying,
     FNVSteamPanelNotOwned,
     FNVSteamPanelDownloading,
     FNVSteamPanelError,
 };
 
-@interface FNVLauncherViewController ()
+@interface FNVLauncherViewController () <UITextFieldDelegate>
 @property (nonatomic, copy) NSURL *gameRoot;
 @property (nonatomic, copy, nullable) NSString *expectedExeSHA256;
 @property (nonatomic, copy, nullable) void (^prepareCallback)(NSURL *gameRoot);
@@ -293,9 +295,19 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 
 // Right Steam setup / download card
 @property (nonatomic, strong) UIVisualEffectView *steamCard;
+@property (nonatomic, strong) NSLayoutConstraint *steamCardCenterYConstraint;
 @property (nonatomic, strong) UILabel *steamCardTitle;
+@property (nonatomic, strong) UISegmentedControl *authModeSegment;
 @property (nonatomic, strong, readwrite) UIImageView *qrImageView;
 @property (nonatomic, strong) UIView *qrFrameView;
+@property (nonatomic, strong) UIStackView *qrButtonRow;
+@property (nonatomic, strong) UITextField *usernameField;
+@property (nonatomic, strong) UITextField *passwordField;
+@property (nonatomic, strong) UIButton *passwordSignInButton;
+@property (nonatomic, strong) UILabel *securityNoteLabel;
+@property (nonatomic, strong) UITextField *guardCodeField;
+@property (nonatomic, strong) UIButton *verifyGuardButton;
+@property (nonatomic, strong) UIButton *backToLoginButton;
 @property (nonatomic, strong) UILabel *steamStatusLabel;
 @property (nonatomic, strong) UIActivityIndicatorView *steamSpinner;
 @property (nonatomic, strong) UIProgressView *downloadProgressView;
@@ -311,6 +323,10 @@ typedef NS_ENUM(NSInteger, FNVSteamPanelPhase) {
 @property (nonatomic, strong, nullable) FNVSteamClient *steamClient;
 @property (nonatomic, strong, nullable) FNVSteamDownloader *downloader;
 @property (nonatomic, strong, nullable) FNVSteamQRSession *qrSession;
+@property (nonatomic, strong, nullable) FNVSteamCredentialSession *credSession;
+@property (nonatomic) FNVSteamGuardType activeCodeGuardType;
+@property (nonatomic) BOOL credCanPushApprove;
+@property (nonatomic) BOOL credCanEnterCode;
 @property (nonatomic, strong, nullable) FNVSteamAuthResult *lastAuth;
 @property (nonatomic, strong, nullable) FNVSteamOwnershipResult *lastOwnership;
 @property (nonatomic, strong, nullable) NSTimer *qrPollTimer;
@@ -368,6 +384,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 
 - (void)dealloc {
     _astcCancelFlag = 1;
+    _shaderCancelFlag = 1;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [self stopQRPolling];
     [_downloader cancel];
@@ -447,6 +464,43 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     return btn;
 }
 
+- (UITextField *)makeGlassTextFieldWithPlaceholder:(NSString *)placeholder secure:(BOOL)secure {
+    UITextField *tf = [UITextField new];
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    tf.delegate = self;
+    tf.secureTextEntry = secure;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.spellCheckingType = UITextSpellCheckingTypeNo;
+    tf.smartQuotesType = UITextSmartQuotesTypeNo;
+    tf.smartDashesType = UITextSmartDashesTypeNo;
+    tf.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+    tf.clearButtonMode = secure ? UITextFieldViewModeNever : UITextFieldViewModeWhileEditing;
+    tf.textColor = UIColor.whiteColor;
+    tf.tintColor = [UIColor colorWithRed:0.85 green:0.67 blue:0.38 alpha:1.0];
+    tf.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+    tf.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    tf.layer.cornerRadius = 10;
+    tf.layer.borderWidth = 1.0;
+    tf.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder
+                                                                attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.65 alpha:1.0]}];
+    UIView *padL = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
+    UIView *padR = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
+    tf.leftView = padL;
+    tf.leftViewMode = UITextFieldViewModeAlways;
+    tf.rightView = padR;
+    tf.rightViewMode = UITextFieldViewModeAlways;
+    [tf.heightAnchor constraintEqualToConstant:42].active = YES;
+    return tf;
+}
+
+- (void)clearSensitiveInputs {
+    self.passwordField.text = @"";
+    self.guardCodeField.text = @"";
+    [self.view endEditing:YES];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.05 green:0.07 blue:0.11 alpha:1.0];
@@ -455,10 +509,54 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     [self setupForegroundLayout];
     [self refreshGameState];
 
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(handleWillEnterForeground)
-                                               name:UIApplicationWillEnterForegroundNotification
-                                             object:nil];
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(handleWillEnterForeground)
+               name:UIApplicationWillEnterForegroundNotification object:nil];
+    [nc addObserver:self selector:@selector(handleWillResignActive)
+               name:UIApplicationWillResignActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(handleKeyboardWillChangeFrame:)
+               name:UIKeyboardWillChangeFrameNotification object:nil];
+    [nc addObserver:self selector:@selector(handleKeyboardWillHide:)
+               name:UIKeyboardWillHideNotification object:nil];
+}
+
+- (void)handleWillResignActive {
+    // Wipe in-progress password/2FA fields when app switches away (preserving QR / push confirmation polling).
+    self.passwordField.text = @"";
+}
+
+- (void)handleKeyboardWillChangeFrame:(NSNotification *)note {
+    if (!self.steamCardCenterYConstraint || self.steamCard.hidden) return;
+    CGRect endFrame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect local = [self.view convertRect:endFrame fromView:nil];
+    CGFloat overlap = CGRectGetMaxY(self.steamCard.frame) - CGRectGetMinY(local);
+    CGFloat shift = overlap > 0 ? -(overlap + 16.0) : 0.0;
+    if (shift < -140.0) shift = -140.0;
+    NSTimeInterval dur = [note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    [UIView animateWithDuration:dur > 0 ? dur : 0.25 animations:^{
+        self.steamCardCenterYConstraint.constant = shift;
+        [self.view layoutIfNeeded];
+    }];
+}
+
+- (void)handleKeyboardWillHide:(NSNotification *)note {
+    if (!self.steamCardCenterYConstraint) return;
+    NSTimeInterval dur = [note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    [UIView animateWithDuration:dur > 0 ? dur : 0.25 animations:^{
+        self.steamCardCenterYConstraint.constant = 0.0;
+        [self.view layoutIfNeeded];
+    }];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    if (textField == self.usernameField) {
+        [self.passwordField becomeFirstResponder];
+    } else if (textField == self.passwordField) {
+        [self passwordSignInTapped];
+    } else if (textField == self.guardCodeField) {
+        [self verifyGuardTapped];
+    }
+    return YES;
 }
 
 - (void)handleWillEnterForeground {
@@ -468,6 +566,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     FNVLauncherGameState next = FNVLauncherInspectGameRoot(self.gameRoot, self.expectedExeSHA256, NULL);
     if (next != self.gameState) {
         self.steamSetupActive = NO;
+        [self clearSensitiveInputs];
         [self refreshGameState];
     }
 }
@@ -478,6 +577,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         _astcCancelFlag = 1;
         _shaderCancelFlag = 1;
         UIApplication.sharedApplication.idleTimerDisabled = NO;
+        [self clearSensitiveInputs];
         [self stopQRPolling];
         [self.downloader cancel];
         [self.steamClient disconnect];
@@ -674,6 +774,17 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.steamCardTitle.text = @"Sign In with Steam";
     self.steamCardTitle.textAlignment = NSTextAlignmentCenter;
 
+    self.authModeSegment = [[UISegmentedControl alloc] initWithItems:@[@"QR Code", @"Password"]];
+    self.authModeSegment.selectedSegmentIndex = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) ? 1 : 0;
+    self.authModeSegment.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    self.authModeSegment.selectedSegmentTintColor = [UIColor colorWithRed:0.83 green:0.62 blue:0.30 alpha:1.0];
+    [self.authModeSegment setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.88 alpha:1.0]}
+                                        forState:UIControlStateNormal];
+    [self.authModeSegment setTitleTextAttributes:@{NSForegroundColorAttributeName: UIColor.blackColor}
+                                        forState:UIControlStateSelected];
+    [self.authModeSegment addTarget:self action:@selector(authModeChanged:) forControlEvents:UIControlEventValueChanged];
+    self.authModeSegment.translatesAutoresizingMaskIntoConstraints = NO;
+
     self.qrFrameView = [UIView new];
     self.qrFrameView.backgroundColor = UIColor.whiteColor;
     self.qrFrameView.layer.cornerRadius = 12;
@@ -683,6 +794,31 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.qrImageView.contentMode = UIViewContentModeScaleAspectFit;
     self.qrImageView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.qrFrameView addSubview:self.qrImageView];
+
+    self.usernameField = [self makeGlassTextFieldWithPlaceholder:@"Steam username" secure:NO];
+    self.usernameField.textContentType = UITextContentTypeUsername;
+    self.usernameField.returnKeyType = UIReturnKeyNext;
+
+    self.passwordField = [self makeGlassTextFieldWithPlaceholder:@"Password" secure:YES];
+    self.passwordField.textContentType = UITextContentTypePassword;
+    self.passwordField.returnKeyType = UIReturnKeyGo;
+
+    self.passwordSignInButton = [self makeGoldPrimaryButtonWithTitle:@"Sign In" symbol:@"lock.shield" action:@selector(passwordSignInTapped)];
+
+    self.securityNoteLabel = [UILabel new];
+    self.securityNoteLabel.text = @"RSA-encrypted to Steam · Password is never saved";
+    self.securityNoteLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    self.securityNoteLabel.textColor = [UIColor colorWithWhite:0.68 alpha:1.0];
+    self.securityNoteLabel.textAlignment = NSTextAlignmentCenter;
+    self.securityNoteLabel.numberOfLines = 0;
+
+    self.guardCodeField = [self makeGlassTextFieldWithPlaceholder:@"Steam Guard code (5 chars)" secure:NO];
+    self.guardCodeField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+    self.guardCodeField.textContentType = UITextContentTypeOneTimeCode;
+    self.guardCodeField.returnKeyType = UIReturnKeyDone;
+
+    self.verifyGuardButton = [self makeGoldPrimaryButtonWithTitle:@"Verify Code" symbol:@"checkmark.shield" action:@selector(verifyGuardTapped)];
+    self.backToLoginButton = [self makeGlassButtonWithTitle:@"Back" symbol:@"chevron.left" action:@selector(backToLoginTapped)];
 
     self.steamSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
     self.steamSpinner.color = [UIColor colorWithRed:0.85 green:0.67 blue:0.38 alpha:1.0];
@@ -711,24 +847,33 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.cancelDownloadButton = [self makeGlassButtonWithTitle:@"Cancel" symbol:@"xmark" action:@selector(cancelDownloadTapped)];
     self.cancelCloudAuthButton = [self makeGlassButtonWithTitle:@"Cancel" symbol:@"xmark" action:@selector(cancelCloudAuthTapped)];
 
-    UIStackView *qrButtonRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.refreshQRButton, self.openSteamAppButton]];
-    qrButtonRow.axis = UILayoutConstraintAxisHorizontal;
-    qrButtonRow.spacing = 8;
-    qrButtonRow.distribution = UIStackViewDistributionFillEqually;
-    qrButtonRow.translatesAutoresizingMaskIntoConstraints = NO;
+    self.qrButtonRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.refreshQRButton, self.openSteamAppButton]];
+    self.qrButtonRow.axis = UILayoutConstraintAxisHorizontal;
+    self.qrButtonRow.spacing = 8;
+    self.qrButtonRow.distribution = UIStackViewDistributionFillEqually;
+    self.qrButtonRow.translatesAutoresizingMaskIntoConstraints = NO;
 
     [cardStack addArrangedSubview:self.steamCardTitle];
+    [cardStack addArrangedSubview:self.authModeSegment];
     [cardStack addArrangedSubview:self.qrFrameView];
+    [cardStack addArrangedSubview:self.usernameField];
+    [cardStack addArrangedSubview:self.passwordField];
+    [cardStack addArrangedSubview:self.passwordSignInButton];
+    [cardStack addArrangedSubview:self.securityNoteLabel];
+    [cardStack addArrangedSubview:self.guardCodeField];
+    [cardStack addArrangedSubview:self.verifyGuardButton];
     [cardStack addArrangedSubview:self.steamSpinner];
     [cardStack addArrangedSubview:self.steamStatusLabel];
     [cardStack addArrangedSubview:self.downloadProgressView];
     [cardStack addArrangedSubview:self.downloadDetailLabel];
-    [cardStack addArrangedSubview:qrButtonRow];
+    [cardStack addArrangedSubview:self.qrButtonRow];
+    [cardStack addArrangedSubview:self.backToLoginButton];
     [cardStack addArrangedSubview:self.tryAnotherAccountButton];
     [cardStack addArrangedSubview:self.retryDownloadButton];
     [cardStack addArrangedSubview:self.cancelDownloadButton];
     [cardStack addArrangedSubview:self.cancelCloudAuthButton];
 
+    self.steamCardCenterYConstraint = [self.steamCard.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor];
     [NSLayoutConstraint activateConstraints:@[
         // Left column anchors (landscape-first)
         [leftCol.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:32],
@@ -741,7 +886,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         // Right Steam card
         [self.steamCard.leadingAnchor constraintGreaterThanOrEqualToAnchor:leftCol.trailingAnchor constant:28],
         [self.steamCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-28],
-        [self.steamCard.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        self.steamCardCenterYConstraint,
         [self.steamCard.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:16],
         [self.steamCard.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-16],
         [self.steamCard.widthAnchor constraintLessThanOrEqualToConstant:400],
@@ -753,6 +898,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         [cardStack.leadingAnchor constraintEqualToAnchor:self.steamCard.contentView.leadingAnchor constant:20],
         [cardStack.trailingAnchor constraintEqualToAnchor:self.steamCard.contentView.trailingAnchor constant:-20],
 
+        [self.authModeSegment.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.qrFrameView.widthAnchor constraintEqualToConstant:176],
         [self.qrFrameView.heightAnchor constraintEqualToConstant:176],
         [self.qrImageView.topAnchor constraintEqualToAnchor:self.qrFrameView.topAnchor constant:6],
@@ -760,8 +906,15 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         [self.qrImageView.leadingAnchor constraintEqualToAnchor:self.qrFrameView.leadingAnchor constant:6],
         [self.qrImageView.trailingAnchor constraintEqualToAnchor:self.qrFrameView.trailingAnchor constant:-6],
 
+        [self.usernameField.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.passwordField.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.passwordSignInButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.securityNoteLabel.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.guardCodeField.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.verifyGuardButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.downloadProgressView.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
-        [qrButtonRow.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.qrButtonRow.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
+        [self.backToLoginButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.tryAnotherAccountButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.retryDownloadButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
         [self.cancelDownloadButton.widthAnchor constraintEqualToAnchor:cardStack.widthAnchor],
@@ -794,7 +947,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     [self applyVisibleUIForState];
 
     if (self.gameState == FNVLauncherGameStateMissingGame && !self.steamSetupActive && !self.downloader) {
-        [self startSteamQRFlow];
+        [self startSelectedAuthFlow];
     } else if (self.gameState == FNVLauncherGameStateNeedsUnpack && !self.unpackingInFlight) {
         [self performAutoUnpack];
     }
@@ -834,12 +987,12 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
             self.stateDetailMessage ?: @"TESV.exe version mismatch."];
     } else if (self.steamCloudAuthOnly && showSteamCard) {
         self.guideLabel.text =
-            @"Scan the QR code with the Steam Mobile App (or tap Open in Steam App) to enable automatic Steam Cloud save sync.";
+            @"Sign in with QR or your Steam username & password (Steam Guard confirmation) to enable automatic Steam Cloud save sync.";
     } else if (showSteamCard) {
         self.guideLabel.text =
             @"Install Skyrim (2011) in either way:\n\n"
-            @"• Steam QR: Scan the code with the Steam Mobile App (or tap Open in Steam App) to verify ownership and download.\n\n"
-            @"• Manual PC Copy (no Steam sign-in): Transfer your own purchased PC copy of Skyrim (2011) into Files → On My iPad / iPhone → Skyrim (Documents/Skyrim), then tap Recheck Folder.";
+            @"• Sign in with Steam: Use Password + Steam Guard (recommended on one iPhone) or scan the QR code to verify ownership and download.\n\n"
+            @"• Manual PC Copy (no Steam sign-in): Transfer your purchased PC copy of Skyrim (2011) into Files → On My iPad / iPhone → SKYgame → Skyrim, then tap Recheck Folder.";
     }
 
     if (unpacking && self.unpackingInFlight) {
@@ -855,11 +1008,25 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 
 - (void)applySteamCardPhaseUI {
     FNVSteamPanelPhase p = self.steamPanelPhase;
+    self.authModeSegment.hidden = !(p == FNVSteamPanelQR || p == FNVSteamPanelCredentials);
     self.qrFrameView.hidden = (p != FNVSteamPanelQR);
+    self.qrButtonRow.hidden = (p != FNVSteamPanelQR);
     self.refreshQRButton.hidden = (p != FNVSteamPanelQR);
     self.openSteamAppButton.hidden = (p != FNVSteamPanelQR || !self.qrSession.challengeURL.length);
-    self.steamSpinner.hidden = (p != FNVSteamPanelVerifying);
-    if (p == FNVSteamPanelVerifying) [self.steamSpinner startAnimating];
+
+    self.usernameField.hidden = (p != FNVSteamPanelCredentials);
+    self.passwordField.hidden = (p != FNVSteamPanelCredentials);
+    self.passwordSignInButton.hidden = (p != FNVSteamPanelCredentials);
+    self.securityNoteLabel.hidden = (p != FNVSteamPanelCredentials);
+
+    BOOL showGuardCode = (p == FNVSteamPanelGuard && self.credCanEnterCode);
+    self.guardCodeField.hidden = !showGuardCode;
+    self.verifyGuardButton.hidden = !showGuardCode;
+    self.backToLoginButton.hidden = (p != FNVSteamPanelGuard);
+
+    BOOL showSpinner = (p == FNVSteamPanelVerifying || (p == FNVSteamPanelGuard && self.credCanPushApprove));
+    self.steamSpinner.hidden = !showSpinner;
+    if (showSpinner) [self.steamSpinner startAnimating];
     else [self.steamSpinner stopAnimating];
 
     self.downloadProgressView.hidden = (p != FNVSteamPanelDownloading);
@@ -926,16 +1093,18 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 - (void)forceSteamSetupTapped {
     self.steamCloudAuthOnly = NO;
     self.steamSetupActive = YES;
-    [self startSteamQRFlow];
+    [self startSelectedAuthFlow];
 }
 
 - (void)startSteamCloudQRSignIn {
     self.steamCloudAuthOnly = YES;
-    [self startSteamQRFlow];
+    [self startSelectedAuthFlow];
 }
 
 - (void)cancelCloudAuthTapped {
     [self stopQRPolling];
+    [self clearSensitiveInputs];
+    self.credSession = nil;
     [self.steamClient disconnect];
     self.steamCloudAuthOnly = NO;
     self.steamSetupActive = NO;
@@ -1103,7 +1272,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     });
 }
 
-#pragma mark - Steam QR Auth & Download Flow
+#pragma mark - Steam Auth (QR + Password) & Download Flow
 
 - (void)stopQRPolling {
     [self.qrPollTimer invalidate];
@@ -1111,13 +1280,60 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     self.qrPollInFlight = NO;
 }
 
-- (void)startSteamQRFlow {
+- (void)startSelectedAuthFlow {
+    if (self.authModeSegment.selectedSegmentIndex == 1) {
+        [self showCredentialsLoginFormWithStatus:nil];
+    } else {
+        [self startSteamQRFlow];
+    }
+}
+
+- (void)authModeChanged:(UISegmentedControl *)sender {
+    [self clearSensitiveInputs];
+    [self stopQRPolling];
+    self.credSession = nil;
+    if (sender.selectedSegmentIndex == 1) {
+        [self showCredentialsLoginFormWithStatus:nil];
+    } else {
+        [self startSteamQRFlow];
+    }
+}
+
+- (void)showCredentialsLoginFormWithStatus:(NSString * _Nullable)status {
     self.steamSetupActive = YES;
     [self stopQRPolling];
     [self.downloader cancel];
     self.downloader = nil;
     self.lastOwnership = nil;
     self.qrSession = nil;
+    self.credSession = nil;
+    self.credCanPushApprove = NO;
+    self.credCanEnterCode = NO;
+    self.passwordField.text = @"";
+    self.guardCodeField.text = @"";
+
+    [self.steamClient disconnect];
+    self.steamClient = [FNVSteamClient new];
+
+    self.authModeSegment.selectedSegmentIndex = 1;
+    self.steamPanelPhase = FNVSteamPanelCredentials;
+    self.steamCardTitle.text = self.steamCloudAuthOnly ? @"Sign In for Steam Cloud" : @"Sign In with Steam";
+    self.steamStatusLabel.text = status.length
+        ? status
+        : @"Enter your Steam account and approve via Steam Guard on this device.";
+    [self applyVisibleUIForState];
+}
+
+- (void)startSteamQRFlow {
+    self.steamSetupActive = YES;
+    self.authModeSegment.selectedSegmentIndex = 0;
+    [self clearSensitiveInputs];
+    [self stopQRPolling];
+    [self.downloader cancel];
+    self.downloader = nil;
+    self.lastOwnership = nil;
+    self.qrSession = nil;
+    self.credSession = nil;
 
     [self.steamClient disconnect];
     self.steamClient = [FNVSteamClient new];
@@ -1140,6 +1356,170 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         }
         [s displayQRSession:session];
     }];
+}
+
+- (void)passwordSignInTapped {
+    NSString *user = [self.usernameField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    NSString *pw = self.passwordField.text ?: @"";
+    if (!user.length || !pw.length) {
+        self.steamStatusLabel.text = @"Please enter both your Steam username and password.";
+        return;
+    }
+
+    const char *pwUtf8 = pw.UTF8String;
+    size_t pwLen = pwUtf8 ? strlen(pwUtf8) : 0;
+    NSMutableData *pwData = [NSMutableData dataWithBytes:pwUtf8 length:pwLen];
+    // Clear UI field immediately so password never lingers in UITextField or keyboard state.
+    [self clearSensitiveInputs];
+
+    [self stopQRPolling];
+    self.credSession = nil;
+    self.steamClient = [FNVSteamClient new];
+    self.steamPanelPhase = FNVSteamPanelVerifying;
+    self.steamCardTitle.text = self.steamCloudAuthOnly ? @"Sign In for Steam Cloud" : @"Sign In with Steam";
+    self.steamStatusLabel.text = @"Encrypting password and contacting Steam...";
+    [self applyVisibleUIForState];
+
+    __weak typeof(self) weakSelf = self;
+    [self.steamClient beginCredentialAuthWithAccountName:user
+                                            passwordUTF8:pwData
+                                              completion:^(FNVSteamCredentialSession *session, NSError *error) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.steamSetupActive) return;
+        if (error || !session) {
+            [s showCredentialsLoginFormWithStatus:(error.localizedDescription ?: @"Steam sign-in failed.")];
+            return;
+        }
+        [s handleCredentialSession:session];
+    }];
+}
+
+- (void)handleCredentialSession:(FNVSteamCredentialSession *)session {
+    self.credSession = session;
+    BOOL hasPush = NO, hasEmailLink = NO, hasDeviceCode = NO, hasEmailCode = NO;
+    NSString *emailHint = nil;
+    for (FNVSteamAllowedConfirmation *c in session.allowedConfirmations) {
+        switch (c.type) {
+        case FNVSteamGuardDeviceConfirmation: hasPush = YES; break;
+        case FNVSteamGuardEmailConfirmation:  hasEmailLink = YES; break;
+        case FNVSteamGuardDeviceCode:       hasDeviceCode = YES; break;
+        case FNVSteamGuardEmailCode:
+            hasEmailCode = YES;
+            if (c.associatedMessage.length) emailHint = c.associatedMessage;
+            break;
+        default: break;
+        }
+    }
+
+    if (!hasPush && !hasEmailLink && !hasDeviceCode && !hasEmailCode) {
+        self.steamPanelPhase = FNVSteamPanelVerifying;
+        self.steamStatusLabel.text = @"Completing Steam sign-in...";
+        [self applyVisibleUIForState];
+        [self pollCredentialTick];
+        return;
+    }
+
+    self.credCanPushApprove = (hasPush || hasEmailLink);
+    self.credCanEnterCode = (hasDeviceCode || hasEmailCode);
+    self.activeCodeGuardType = hasDeviceCode ? FNVSteamGuardDeviceCode : FNVSteamGuardEmailCode;
+    self.guardCodeField.text = @"";
+    self.guardCodeField.placeholder = hasDeviceCode
+        ? @"Steam Guard Mobile code (5 chars)"
+        : @"Email Steam Guard code";
+
+    self.steamPanelPhase = FNVSteamPanelGuard;
+    self.steamCardTitle.text = @"Steam Guard Required";
+    if (hasPush && hasDeviceCode) {
+        self.steamStatusLabel.text = @"Approve the notification in the Steam Mobile App on this device, or enter the 5-character Steam Guard code below.";
+    } else if (hasPush) {
+        self.steamStatusLabel.text = @"Open the Steam Mobile App on your device and tap Approve sign-in.";
+    } else if (hasEmailCode) {
+        self.steamStatusLabel.text = emailHint.length
+            ? [NSString stringWithFormat:@"Enter the Steam Guard code sent to %@.", emailHint]
+            : @"Enter the Steam Guard code sent to your email.";
+    } else if (hasDeviceCode) {
+        self.steamStatusLabel.text = @"Enter your 5-character Steam Guard Mobile Authenticator code.";
+    } else {
+        self.steamStatusLabel.text = @"Confirm sign-in via the link sent to your email.";
+    }
+    [self applyVisibleUIForState];
+
+    [self stopQRPolling];
+    if (self.credCanPushApprove) {
+        __weak typeof(self) weakSelf = self;
+        self.qrPollTimer = [NSTimer scheduledTimerWithTimeInterval:session.pollInterval
+                                                           repeats:YES
+                                                             block:^(NSTimer *timer) {
+            (void)timer;
+            [weakSelf pollCredentialTick];
+        }];
+    }
+}
+
+- (void)verifyGuardTapped {
+    if (!self.credSession) return;
+    NSString *code = [self.guardCodeField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    if (!code.length) {
+        self.steamStatusLabel.text = @"Please enter the Steam Guard code.";
+        return;
+    }
+    self.guardCodeField.text = @"";
+    [self.view endEditing:YES];
+
+    [self stopQRPolling];
+    self.steamPanelPhase = FNVSteamPanelVerifying;
+    self.steamStatusLabel.text = @"Verifying Steam Guard code...";
+    [self applyVisibleUIForState];
+
+    __weak typeof(self) weakSelf = self;
+    [self.steamClient submitSteamGuardCode:code
+                                  codeType:self.activeCodeGuardType
+                                   session:self.credSession
+                                completion:^(NSError *error) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.credSession) return;
+        if (error) {
+            s.steamPanelPhase = FNVSteamPanelGuard;
+            s.steamStatusLabel.text = error.localizedDescription ?: @"Invalid Steam Guard code.";
+            [s applyVisibleUIForState];
+            return;
+        }
+        [s pollCredentialTick];
+    }];
+}
+
+- (void)pollCredentialTick {
+    if (!self.credSession || self.qrPollInFlight) return;
+    if (self.steamPanelPhase != FNVSteamPanelGuard && self.steamPanelPhase != FNVSteamPanelVerifying) return;
+    self.qrPollInFlight = YES;
+
+    __weak typeof(self) weakSelf = self;
+    [self.steamClient pollCredentialAuthSession:self.credSession
+                                     completion:^(FNVSteamAuthResult *auth, BOOL expired, NSError *error) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.qrPollInFlight = NO;
+        if (s.steamPanelPhase != FNVSteamPanelGuard && s.steamPanelPhase != FNVSteamPanelVerifying) return;
+
+        if (expired) {
+            [s stopQRPolling];
+            [s showCredentialsLoginFormWithStatus:@"Login session expired. Please sign in again."];
+            return;
+        }
+        if (error) {
+            s.steamStatusLabel.text = error.localizedDescription;
+            return;
+        }
+        if (auth) {
+            [s stopQRPolling];
+            s.credSession = nil;
+            [s verifyOwnershipWithAuth:auth];
+        }
+    }];
+}
+
+- (void)backToLoginTapped {
+    [self showCredentialsLoginFormWithStatus:nil];
 }
 
 - (void)displayQRSession:(FNVSteamQRSession *)session {
@@ -1203,7 +1583,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 }
 
 - (void)refreshQRTapped {
-    [self startSteamQRFlow];
+    [self startSelectedAuthFlow];
 }
 
 - (void)openSteamAppTapped {
