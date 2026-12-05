@@ -14,6 +14,7 @@ import zipfile
 from state_probes import normalize,instrument
 from native_codecs import validate as validate_codecs
 import hybrid_input
+import skse_hooks
 
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / 'upstream/recomp'
@@ -57,6 +58,9 @@ def main():
     hybrid=hybrid_input.normalize(args.hybrid_input,args.exe)
     matched_hybrid=set()
     matched_probes=set()
+    matched_skse=set()
+    if args.target=='game' and args.exe:
+        skse_hooks.verify_exe(args.exe)
     probe = args.target == 'probe'
     host_check = args.target == 'host-check'
     codec=validate_codecs(args.codec_prefix,'catalyst' if args.catalyst else 'ios') if args.codec_prefix else None
@@ -121,6 +125,8 @@ def main():
         # could not translate. Unicorn is a dynamic translator and needs JIT memory, which
         # iOS does not grant, so it is left out; rt_dispatch.c's weak rt_fallback traps instead.
         sources += [f for f in H.glob('*.c') if f.name not in ('d3d9_null.c', 'fallback.c')]
+        if (H / 'skse').is_dir():
+            sources += sorted((H / 'skse').glob('*.c'))
         sources += [H/'dshow.m',R/'rt_dispatch.c']
         if not host_check:
             sources += [args.generated/'table.c',args.generated/'stubs.c']
@@ -192,15 +198,19 @@ def main():
             idx,source=item
             out=tmp/f'{idx}.o'
             content=source.read_bytes();matched=set()
+            skse_found=set()
             if probes and args.generated and source.parent.resolve()==args.generated.resolve():
                 content,matched=instrument(content,probes)
                 matched_probes.update(matched)
             if hybrid and args.generated and source.parent.resolve()==args.generated.resolve():
                 content,found=hybrid_input.instrument(content,hybrid);matched.update(found);matched_hybrid.update(found)
+            if args.target=='game' and args.generated and source.parent.resolve()==args.generated.resolve():
+                content,skse_found=skse_hooks.instrument(content,enabled=True)
+                matched_skse.update(skse_found)
             compiled_source=source
-            if matched:
+            if matched or skse_found:
                 compiled_source=tmp/('probe-'+source.name);compiled_source.write_bytes(content)
-            flags=[args.opt,'-I',str(H),'-I',str(R),'-I',str(I),'-I',str(I/'steam'),'-I',str(I/'mods')]
+            flags=[args.opt,'-I',str(H),'-I',str(H/'skse'),'-I',str(R),'-I',str(I),'-I',str(I/'steam'),'-I',str(I/'mods')]
             if codec:flags+=['-DFNV_HAVE_VORBIS','-I',str(codec/'include')]
             if ffmpeg and source.name=='xaudio2.c':flags+=['-DSKYRIM_HAVE_FFMPEG','-I',str(ffmpeg/'include')]
             if source.suffix=='.m': flags.append('-fobjc-arc')
@@ -221,6 +231,8 @@ def main():
         objects=[path for path,_ in compiled]
         if probes and set(probes)!=matched_probes:raise ValueError('Requested diagnostic entries absent from generated source')
         if set(hybrid)!=matched_hybrid:raise ValueError('Requested hybrid camera sites absent from generated source')
+        if args.target=='game' and matched_skse!=skse_hooks.REQUIRED_HOOKS:
+            raise ValueError(f'Missing SKSE hook sites: expected {sorted(skse_hooks.REQUIRED_HOOKS)}, matched {sorted(matched_skse)}')
         print(f'iOS objects: {sum(reused for _,reused in compiled)} reused, {sum(not reused for _,reused in compiled)} compiled',flush=True)
         if host_check:
             print(f'PASS: compiled {len(objects)} public game-host sources; no game inputs or package')

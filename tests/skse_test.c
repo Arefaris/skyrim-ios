@@ -1,0 +1,561 @@
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "host.h"
+#include "skse_guest.h"
+#include "skse_events.h"
+#include "skse_papyrus.h"
+#include "skse_scaleform.h"
+
+uint8_t *MEM = NULL;
+static uint32_t g_heap_ptr = 0x02000000u;
+
+uint32_t gmalloc(uint32_t sz) {
+    if (!sz) sz = 4;
+    sz = (sz + 15u) & ~15u;
+    if (g_heap_ptr + sz >= 0x03F00000u) return 0;
+    uint32_t p = g_heap_ptr;
+    g_heap_ptr += sz;
+    memset(MEM + p, 0, sz);
+    return p;
+}
+
+void gfree(uint32_t ptr) {
+    (void)ptr;
+}
+
+/* Satisfy upstream/recomp/rt_dispatch.c symbols */
+const uint32_t rt_fn_addr[] = { 0 };
+const GuestFn rt_fn_ptr[]   = { NULL };
+const int rt_fn_count       = 0;
+
+void rt_trap(CPU *c, int code, uint32_t addr) {
+    (void)c;
+    fprintf(stderr, "FATAL rt_trap code=%d addr=%#x\n", code, addr);
+    abort();
+}
+
+/* Mock VM/GFx Guest Addresses */
+#define MOCK_VM_VA            0x01800000u
+#define MOCK_REG_VA           0x01801000u
+#define MOCK_REG_VTBL_VA      0x01802000u
+#define MOCK_REG_GETCLS_VA    0x00F10028u
+#define MOCK_REG_CREATEARR_VA 0x00F10054u
+#define MOCK_REG_REGFN_VA     0x00F1005Cu
+#define MOCK_REG_QUEUEEV_VA   0x00F1008Cu
+
+#define MOCK_MOVIE_VA         0x01810000u
+#define MOCK_MOVIE_VTBL_VA    0x01810200u
+#define MOCK_GFX_CREATESTR_VA 0x00F2002Cu
+#define MOCK_GFX_CREATEOBJ_VA 0x00F20034u
+#define MOCK_GFX_CREATEARR_VA 0x00F20038u
+#define MOCK_GFX_CREATEFN_VA  0x00F2003Cu
+#define MOCK_GFX_SETVAR_VA    0x00F20040u
+#define MOCK_GFX_GETVAR_VA    0x00F20044u
+#define MOCK_GFX_IFACE_VA     0x01810400u
+
+#define MOCK_PLAYER_FORM_VA   0x01820000u
+#define MOCK_RING_FORM_VA     0x01820100u
+
+/* Recorded Mock State */
+#define TEST_MAX_FNS 300
+typedef struct {
+    char cls[64];
+    char name[64];
+    uint32_t fn_obj;
+    uint32_t is_static;
+    uint32_t nargs;
+} MockRegFn;
+
+static MockRegFn g_mock_fns[TEST_MAX_FNS];
+static int       g_mock_fn_count = 0;
+
+typedef struct {
+    uint64_t handle;
+    char name[64];
+    int argc;
+    uint32_t types[16];
+    int32_t ints[16];
+    float floats[16];
+    char strs[16][128];
+} MockQueuedEvent;
+
+static MockQueuedEvent g_queued[32];
+static int             g_queued_count = 0;
+
+typedef struct {
+    char name[64];
+    uint32_t type;
+    double num;
+    char str[128];
+    uint32_t handler_fn_id;
+} MockGFxMember;
+
+typedef struct {
+    uint32_t data_id;
+    MockGFxMember members[64];
+    int member_count;
+} MockGFxObj;
+
+static MockGFxObj g_gfx_objs[32];
+static int        g_gfx_obj_count = 0;
+static uint32_t   g_global_skse_obj_data = 0;
+
+static MockGFxObj *find_gfx_obj(uint32_t data_id) {
+    for (int i = 0; i < g_gfx_obj_count; i++) {
+        if (g_gfx_objs[i].data_id == data_id) return &g_gfx_objs[i];
+    }
+    return NULL;
+}
+
+static const MockRegFn *find_reg_fn(const char *cls, const char *name) {
+    for (int i = 0; i < g_mock_fn_count; i++) {
+        if (strcasecmp(g_mock_fns[i].cls, cls) == 0 &&
+            strcasecmp(g_mock_fns[i].name, name) == 0) {
+            return &g_mock_fns[i];
+        }
+    }
+    return NULL;
+}
+
+extern void rt_call(CPU *c, uint32_t a);
+
+void rt_fallback(CPU *c, uint32_t a) {
+    if (a == SKSE_RET_THUNK) {
+        return;
+    } else if (a == TESV_FORMHEAP_ALLOC) {
+        uint32_t sz = ARG(c, 0);
+        uint32_t p = gmalloc(sz);
+        RET(c, p, 3);
+    } else if (a == TESV_FORMHEAP_FREE) {
+        RET(c, 0, 2);
+    } else if (a == TESV_BSFIXEDSTRING_CTOR) {
+        uint32_t fs_ptr = REG(c, R_ECX);
+        uint32_t cstr_va = ARG(c, 0);
+        const char *s = cstr_va ? GSTR(cstr_va) : "";
+        P32(fs_ptr, skse_guest_cstr(s));
+        RET(c, fs_ptr, 1);
+    } else if (a == TESV_BSFIXEDSTRING_RELEASE) {
+        RET(c, 0, 0);
+    } else if (a == TESV_NATIVE_FN_CTOR) {
+        uint32_t obj = REG(c, R_ECX);
+        uint32_t fn_va  = ARG(c, 0);
+        uint32_t cls_va = ARG(c, 1);
+        uint32_t is_st  = ARG(c, 2);
+        uint32_t nargs  = ARG(c, 3);
+        P32(obj + 0x04u, fn_va);
+        P32(obj + 0x08u, cls_va);
+        P32(obj + 0x10u, is_st);
+        P32(obj + 0x1Cu, nargs);
+        if (nargs > 0) {
+            P32(obj + 0x18u, gmalloc(nargs * 8u));
+        }
+        RET(c, obj, 4);
+    } else if (a == TESV_FRAME_PAGE_OFFSET) {
+        RET(c, 0, 1);
+    } else if (a == TESV_FRAME_GET_ARG) {
+        uint32_t frame = ARG(c, 0);
+        uint32_t idx   = ARG(c, 1);
+        /* Test frame stores pointer table of VMValue* at frame+0x10 */
+        uint32_t arr = G32(frame + 0x10u);
+        uint32_t val_va = arr ? G32(arr + idx * 4u) : 0u;
+        RET(c, val_va, 3);
+    } else if (a == TESV_VMVALUE_ASSIGN) {
+        uint32_t dst = REG(c, R_ECX);
+        uint32_t src = ARG(c, 0);
+        if (dst && src) {
+            P32(dst + 0u, G32(src + 0u));
+            P32(dst + 4u, G32(src + 4u));
+        }
+        RET(c, dst, 1);
+    } else if (a == TESV_VMVALUE_DESTROY) {
+        RET(c, 0, 0);
+    } else if (a == TESV_LOOKUP_FORM_BY_ID) {
+        uint32_t fid = ARG(c, 0);
+        uint32_t f = 0;
+        if (fid == 0x14u) f = MOCK_PLAYER_FORM_VA;
+        else if (fid == 0x00012345u) f = MOCK_RING_FORM_VA;
+        SETREG(c, R_EAX, f); /* __cdecl */
+    } else if (a == TESV_FORM_GOLD_VALUE) {
+        uint32_t form = ARG(c, 0);
+        SETREG(c, R_EAX, (form == MOCK_RING_FORM_VA) ? 250u : 0u);
+    } else if (a == TESV_VMGET_FORM_TYPEINFO) {
+        uint32_t out = ARG(c, 0);
+        if (out) P32(out, 0x00001000u);
+        SETREG(c, R_EAX, 1u);
+    } else if (a == TESV_VMUNPACK_FORM) {
+        uint32_t vm_val = ARG(c, 0);
+        uint32_t obj = vm_val ? G32(vm_val + 4u) : 0u;
+        /* Mock VM object at +0x18 holds TESForm* */
+        uint32_t form = obj ? G32(obj + 0x18u) : 0u;
+        SETREG(c, R_EAX, form);
+    } else if (a == TESV_VMPACK_FORM) {
+        uint32_t out_val = ARG(c, 0);
+        uint32_t form    = ARG(c, 1);
+        uint32_t obj     = gmalloc(0x20u);
+        P32(obj + 0x18u, form);
+        if (out_val) {
+            P32(out_val + 0u, 0x00001000u);
+            P32(out_val + 4u, obj);
+        }
+        SETREG(c, R_EAX, 1u);
+    } else if (a == MOCK_REG_GETCLS_VA) {
+        uint32_t out = ARG(c, 1);
+        if (out) P32(out, 0x00002000u);
+        RET(c, 1u, 2);
+    } else if (a == MOCK_REG_CREATEARR_VA) {
+        uint32_t len = ARG(c, 1);
+        uint32_t out = ARG(c, 2);
+        uint32_t arr = gmalloc(0x14u + len * 8u);
+        P32(arr + 0x00u, 1u);
+        P32(arr + 0x08u, len);
+        if (out) P32(out, arr);
+        RET(c, 1u, 3);
+    } else if (a == MOCK_REG_REGFN_VA) {
+        uint32_t fn_obj = ARG(c, 0);
+        if (g_mock_fn_count < TEST_MAX_FNS) {
+            MockRegFn *m = &g_mock_fns[g_mock_fn_count++];
+            uint32_t fn_va  = G32(fn_obj + 0x04u);
+            uint32_t cls_va = G32(fn_obj + 0x08u);
+            snprintf(m->cls, sizeof(m->cls), "%s", cls_va ? GSTR(cls_va) : "");
+            snprintf(m->name, sizeof(m->name), "%s", fn_va ? GSTR(fn_va) : "");
+            m->fn_obj = fn_obj;
+            m->is_static = G32(fn_obj + 0x10u);
+            m->nargs = G32(fn_obj + 0x1Cu) & 0xFFFFu;
+        }
+        RET(c, 0, 1);
+    } else if (a == MOCK_REG_QUEUEEV_VA) {
+        uint32_t h_lo   = ARG(c, 0);
+        uint32_t h_hi   = ARG(c, 1);
+        uint32_t fs_va  = ARG(c, 2);
+        uint32_t fnargs = ARG(c, 3);
+        uint32_t dst_arr = gmalloc(16u);
+        uint32_t copy_fn = G32(G32(fnargs) + 4u);
+        /* Invoke IFunctionArguments::Copy(dst_arr) via skse_call_thiscall */
+        skse_call_thiscall(c, copy_fn, fnargs, 1, &dst_arr);
+        if (g_queued_count < 32) {
+            MockQueuedEvent *q = &g_queued[g_queued_count++];
+            memset(q, 0, sizeof(*q));
+            q->handle = ((uint64_t)h_hi << 32) | h_lo;
+            uint32_t nm = fs_va ? G32(fs_va) : 0u;
+            snprintf(q->name, sizeof(q->name), "%s", nm ? GSTR(nm) : "");
+            q->argc = (int)G32(dst_arr + 0u);
+            uint32_t data = G32(dst_arr + 4u);
+            for (int i = 0; i < q->argc && i < 16; i++) {
+                uint32_t tp = G32(data + (uint32_t)(i * 8));
+                uint32_t vv = G32(data + (uint32_t)(i * 8 + 4));
+                q->types[i] = tp;
+                if (tp == SKSE_VM_INT || tp == SKSE_VM_BOOL) q->ints[i] = (int32_t)vv;
+                else if (tp == SKSE_VM_FLOAT) memcpy(&q->floats[i], &vv, 4);
+                else if (tp == SKSE_VM_STRING && vv) snprintf(q->strs[i], 128, "%s", GSTR(vv));
+            }
+        }
+        RET(c, 0, 4);
+    } else if (a == TESV_BSSCRA_RESIZE_VMVAL) {
+        uint32_t arr = REG(c, R_ECX);
+        uint32_t cnt = ARG(c, 0);
+        P32(arr + 0u, cnt);
+        P32(arr + 4u, cnt ? gmalloc(cnt * 8u) : 0u);
+        RET(c, 1u, 1);
+    } else if (a == MOCK_GFX_CREATESTR_VA) {
+        uint32_t val  = ARG(c, 0);
+        uint32_t cstr = ARG(c, 1);
+        P32(val + 0u, MOCK_GFX_IFACE_VA);
+        P32(val + 4u, SKSE_GFX_STRING);
+        P32(val + 8u, cstr);
+        RET(c, 0, 2);
+    } else if (a == MOCK_GFX_CREATEOBJ_VA) {
+        uint32_t out = ARG(c, 0);
+        uint32_t id = (uint32_t)(0x5000u + g_gfx_obj_count);
+        g_gfx_objs[g_gfx_obj_count++].data_id = id;
+        P32(out + 0u, MOCK_GFX_IFACE_VA);
+        P32(out + 4u, SKSE_GFX_OBJECT);
+        P32(out + 8u, id);
+        RET(c, 0, 4);
+    } else if (a == MOCK_GFX_CREATEARR_VA) {
+        uint32_t out = ARG(c, 0);
+        uint32_t id = (uint32_t)(0x6000u + g_gfx_obj_count);
+        g_gfx_objs[g_gfx_obj_count++].data_id = id;
+        P32(out + 0u, MOCK_GFX_IFACE_VA);
+        P32(out + 4u, SKSE_GFX_ARRAY);
+        P32(out + 8u, id);
+        RET(c, 0, 1);
+    } else if (a == MOCK_GFX_CREATEFN_VA) {
+        uint32_t out = ARG(c, 0);
+        uint32_t fn_id = ARG(c, 2);
+        P32(out + 0u, MOCK_GFX_IFACE_VA);
+        P32(out + 4u, SKSE_GFX_OBJECT);
+        P32(out + 8u, 0x7000u + fn_id);
+        RET(c, 0, 3);
+    } else if (a == MOCK_GFX_SETVAR_VA) {
+        uint32_t path_va = ARG(c, 0);
+        uint32_t val_va  = ARG(c, 1);
+        if (path_va && strcmp(GSTR(path_va), "_global.skse") == 0) {
+            g_global_skse_obj_data = G32(val_va + 8u);
+        }
+        RET(c, 1u, 3);
+    } else if (a == MOCK_GFX_GETVAR_VA) {
+        RET(c, 0u, 2);
+    } else if (a == TESV_GFX_SET_MEMBER) {
+        uint32_t data = ARG(c, 0);
+        uint32_t k_va = ARG(c, 1);
+        uint32_t v_va = ARG(c, 2);
+        MockGFxObj *o = find_gfx_obj(data);
+        if (o && k_va && o->member_count < 64) {
+            MockGFxMember *mb = &o->members[o->member_count++];
+            memset(mb, 0, sizeof(*mb));
+            snprintf(mb->name, sizeof(mb->name), "%s", GSTR(k_va));
+            mb->type = G32(v_va + 4u);
+            if (mb->type == SKSE_GFX_NUMBER) memcpy(&mb->num, MEM + v_va + 8u, 8);
+            else if (mb->type == SKSE_GFX_OBJECT) {
+                uint32_t d = G32(v_va + 8u);
+                if (d >= 0x7000u && d < 0x7100u) mb->handler_fn_id = d - 0x7000u;
+                else mb->num = (double)d;
+            }
+        }
+        RET(c, 1u, 4);
+    } else if (a == TESV_GFX_OBJECT_RELEASE) {
+        RET(c, 0u, 2);
+    } else {
+        fprintf(stderr, "Unexpected guest call %#x\n", a);
+        abort();
+    }
+}
+
+static void init_mock_guest(CPU *c) {
+    memset(c, 0, sizeof(*c));
+    SETREG(c, R_ESP, 0x01F00000u);
+
+    P32(TESV_SKYRIMVM_PTR, MOCK_VM_VA);
+    P32(MOCK_VM_VA + TESV_SKYRIMVM_REG_OFF, MOCK_REG_VA);
+    P32(MOCK_REG_VA + 0x00u, MOCK_REG_VTBL_VA);
+    P32(MOCK_REG_VTBL_VA + 0x28u, MOCK_REG_GETCLS_VA);
+    P32(MOCK_REG_VTBL_VA + 0x54u, MOCK_REG_CREATEARR_VA);
+    P32(MOCK_REG_VTBL_VA + 0x5Cu, MOCK_REG_REGFN_VA);
+    P32(MOCK_REG_VTBL_VA + 0x8Cu, MOCK_REG_QUEUEEV_VA);
+
+    /* Movie vtable */
+    P32(MOCK_MOVIE_VA + 0x00u, MOCK_MOVIE_VTBL_VA);
+    P32(MOCK_MOVIE_VTBL_VA + 0x2Cu, MOCK_GFX_CREATESTR_VA);
+    P32(MOCK_MOVIE_VTBL_VA + 0x34u, MOCK_GFX_CREATEOBJ_VA);
+    P32(MOCK_MOVIE_VTBL_VA + 0x38u, MOCK_GFX_CREATEARR_VA);
+    P32(MOCK_MOVIE_VTBL_VA + 0x3Cu, MOCK_GFX_CREATEFN_VA);
+    P32(MOCK_MOVIE_VTBL_VA + 0x40u, MOCK_GFX_SETVAR_VA);
+    P32(MOCK_MOVIE_VTBL_VA + 0x44u, MOCK_GFX_GETVAR_VA);
+
+    /* Player + test misc ring form */
+    P32(TESV_PLAYER_PTR, MOCK_PLAYER_FORM_VA);
+    P32(MOCK_PLAYER_FORM_VA + 0x0Cu, 0x14u);
+    MEM[MOCK_PLAYER_FORM_VA + 0x12u] = 0x3Eu;
+
+    P32(MOCK_RING_FORM_VA + 0x0Cu, 0x00012345u);
+    MEM[MOCK_RING_FORM_VA + 0x12u] = 0x1Du; /* ARMO -> has TESFullName at +0x18 */
+    P32(MOCK_RING_FORM_VA + 0x18u, skse_guest_cstr("Golden Ring of Testing"));
+}
+
+static uint32_t make_vm_val_int(int32_t v) {
+    uint32_t p = gmalloc(8u);
+    P32(p + 0u, SKSE_VM_INT);
+    P32(p + 4u, (uint32_t)v);
+    return p;
+}
+
+static uint32_t make_vm_val_str(const char *s) {
+    uint32_t p = gmalloc(8u);
+    P32(p + 0u, SKSE_VM_STRING);
+    P32(p + 4u, skse_guest_cstr(s));
+    return p;
+}
+
+static uint32_t make_vm_val_obj_handle(uint64_t handle, uint32_t form) {
+    uint32_t obj = gmalloc(0x20u);
+    P32(obj + 0x10u, (uint32_t)(handle & 0xffffffffu));
+    P32(obj + 0x14u, (uint32_t)(handle >> 32));
+    P32(obj + 0x18u, form);
+    uint32_t v = gmalloc(8u);
+    P32(v + 0u, 0x00001000u);
+    P32(v + 4u, obj);
+    return v;
+}
+
+static void call_papyrus(CPU *c, const char *cls, const char *name, uint32_t self_val,
+                         int argc, const uint32_t *arg_vals, uint32_t out_res) {
+    const MockRegFn *fn = find_reg_fn(cls, name);
+    assert(fn != NULL && "Missing Papyrus registration");
+    uint32_t frame = gmalloc(0x20u);
+    uint32_t arr = gmalloc((uint32_t)((argc > 0 ? argc : 1) * 4));
+    for (int i = 0; i < argc; i++) P32(arr + (uint32_t)(i * 4), arg_vals[i]);
+    P32(frame + 0x10u, arr);
+    memset(MEM + out_res, 0, 8u);
+
+    uint32_t thunk_va = G32(G32(fn->fn_obj) + 0x58u);
+    assert(thunk_va == SKSE_THUNK_PAPYRUS_RUN);
+    uint32_t args[5] = { self_val, MOCK_REG_VA, 0u, out_res, frame };
+    skse_call_thiscall(c, thunk_va, fn->fn_obj, 5, args);
+}
+
+int main(void) {
+    MEM = calloc(1, 0x04000000u);
+    assert(MEM != NULL);
+
+    CPU cpu;
+    init_mock_guest(&cpu);
+
+    /* Guard CPU state preservation across nested rt_call */
+    SETREG(&cpu, 12 /* R_EBX */, 0x12345678u);
+    SETREG(&cpu, 28 /* R_EDI */, 0xCAFEBABEu);
+    double sentinel_st0 = 3.25;
+    memcpy(cpu.r + 4352, &sentinel_st0, sizeof(sentinel_st0));
+    uint32_t sentinel_top = 2u;
+    memcpy(cpu.r + 8900, &sentinel_top, sizeof(sentinel_top));
+
+    /* 1. Papyrus registration (check no cap overflow and >= 165 functions) */
+    uint32_t reg_ptr_slot = gmalloc(4u);
+    P32(reg_ptr_slot, MOCK_REG_VA);
+    SETREG(&cpu, 24 /* R_ESI */, reg_ptr_slot);
+    skse_hook_register_papyrus(&cpu);
+    uint32_t fn_count = skse_papyrus_registered_count();
+    printf("Registered %u Papyrus native functions\n", fn_count);
+    assert(fn_count >= 165u);
+    assert(find_reg_fn("UICallback", "Send") != NULL);
+    assert(find_reg_fn("ModEvent", "Send") != NULL);
+    assert(find_reg_fn("UI", "Invoke") != NULL);
+
+    /* Verify CPU state untouched */
+    assert(REG(&cpu, 12 /* R_EBX */) == 0x12345678u);
+    assert(REG(&cpu, 28 /* R_EDI */) == 0xCAFEBABEu);
+    double check_st0 = 0.0;
+    memcpy(&check_st0, cpu.r + 4352, sizeof(check_st0));
+    assert(fabs(check_st0 - 3.25) < 1e-9);
+    uint32_t check_top = 0;
+    memcpy(&check_top, cpu.r + 8900, sizeof(check_top));
+    assert(check_top == 2u);
+
+    /* 2. Execute SKSE, StringUtil, Math, Form, ModEvent through rt_call -> rt_skse_call */
+    uint32_t res = gmalloc(8u);
+    call_papyrus(&cpu, "SKSE", "GetVersion", 0, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 1u);
+    call_papyrus(&cpu, "SKSE", "GetVersionMinor", 0, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 7u);
+    call_papyrus(&cpu, "SKSE", "GetVersionBeta", 0, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 3u);
+    call_papyrus(&cpu, "SKSE", "GetVersionRelease", 0, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 48u);
+
+    /* StringUtil */
+    uint32_t a_sub[3] = { make_vm_val_str("SkyUI_MCM"), make_vm_val_int(6), make_vm_val_int(3) };
+    call_papyrus(&cpu, "StringUtil", "Substring", 0, 3, a_sub, res);
+    assert(G32(res) == SKSE_VM_STRING && strcmp(GSTR(G32(res + 4)), "MCM") == 0);
+
+    uint32_t a_find[3] = { make_vm_val_str("Skyrim_SKSE"), make_vm_val_str("skse"), make_vm_val_int(0) };
+    call_papyrus(&cpu, "StringUtil", "Find", 0, 3, a_find, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 7u);
+
+    /* Math */
+    uint32_t a_sh[2] = { make_vm_val_int(5), make_vm_val_int(3) };
+    call_papyrus(&cpu, "Math", "LeftShift", 0, 2, a_sh, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 40u);
+
+    /* Form.GetName / GetGoldValue */
+    uint32_t ring_self = make_vm_val_obj_handle(0x1001ULL, MOCK_RING_FORM_VA);
+    call_papyrus(&cpu, "Form", "GetName", ring_self, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_STRING && strcmp(GSTR(G32(res + 4)), "Golden Ring of Testing") == 0);
+    call_papyrus(&cpu, "Form", "GetGoldValue", ring_self, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 250u);
+
+    /* 3. Form.RegisterForModEvent + ModEvent.Create/PushInt/PushString/Send */
+    uint32_t sub_args[2] = { make_vm_val_str("SKI_ConfigInit"), make_vm_val_str("OnConfigInit") };
+    call_papyrus(&cpu, "Form", "RegisterForModEvent", ring_self, 2, sub_args, res);
+    assert(skse_events_mod_sub_count("SKI_ConfigInit") == 1);
+
+    uint32_t ev_name_arg = make_vm_val_str("SKI_ConfigInit");
+    call_papyrus(&cpu, "ModEvent", "Create", 0, 1, &ev_name_arg, res);
+    int32_t ev_handle = (int32_t)G32(res + 4);
+    assert(ev_handle > 0);
+
+    uint32_t push1[2] = { make_vm_val_int(ev_handle), make_vm_val_int(42) };
+    call_papyrus(&cpu, "ModEvent", "PushInt", 0, 2, push1, res);
+    uint32_t push2[2] = { make_vm_val_int(ev_handle), make_vm_val_str("Journal Menu") };
+    call_papyrus(&cpu, "ModEvent", "PushString", 0, 2, push2, res);
+    uint32_t send_arg = make_vm_val_int(ev_handle);
+    call_papyrus(&cpu, "ModEvent", "Send", 0, 1, &send_arg, res);
+    assert(G32(res) == SKSE_VM_BOOL && G32(res + 4) == 1u);
+    assert(g_queued_count == 1);
+    assert(g_queued[0].handle == 0x1001ULL);
+    assert(strcmp(g_queued[0].name, "OnConfigInit") == 0);
+    assert(g_queued[0].argc == 2);
+    assert(g_queued[0].types[0] == SKSE_VM_INT && g_queued[0].ints[0] == 42);
+    assert(g_queued[0].types[1] == SKSE_VM_STRING && strcmp(g_queued[0].strs[1], "Journal Menu") == 0);
+
+    /* 4. Form.RegisterForMenu + skse_hook_ui_message */
+    uint32_t menu_arg = make_vm_val_str("InventoryMenu");
+    call_papyrus(&cpu, "Form", "RegisterForMenu", ring_self, 1, &menu_arg, res);
+    assert(skse_events_menu_sub_count("InventoryMenu") == 1);
+
+    uint32_t ui_fs = gmalloc(4u);
+    P32(ui_fs, skse_guest_cstr("InventoryMenu"));
+    uint32_t saved_esp = REG(&cpu, R_ESP);
+    uint32_t ui_frame = 0x01F00000u - 32u;
+    P32(ui_frame + 4u, ui_fs);
+    P32(ui_frame + 8u, 1u); /* kMessage_Open */
+    SETREG(&cpu, R_ESP, ui_frame);
+    skse_hook_ui_message(&cpu);
+    SETREG(&cpu, R_ESP, saved_esp);
+    assert(g_queued_count == 2);
+    assert(strcmp(g_queued[1].name, "OnMenuOpen") == 0);
+    assert(strcmp(g_queued[1].strs[0], "InventoryMenu") == 0);
+
+    /* 5. Scaleform _global.skse injection & StoreIndices/LoadIndices round-trip via thunk */
+    SETREG(&cpu, 24 /* R_ESI */, MOCK_MOVIE_VA);
+    skse_hook_scaleform_load_movie(&cpu);
+    assert(g_global_skse_obj_data != 0);
+    MockGFxObj *skse_obj = find_gfx_obj(g_global_skse_obj_data);
+    assert(skse_obj != NULL);
+    int saw_version = 0, saw_store = 0, saw_load = 0;
+    uint32_t store_id = 0, load_id = 0;
+    for (int i = 0; i < skse_obj->member_count; i++) {
+        if (strcmp(skse_obj->members[i].name, "version") == 0) {
+            saw_version = 1;
+            MockGFxObj *ver_obj = find_gfx_obj((uint32_t)skse_obj->members[i].num);
+            assert(ver_obj != NULL && ver_obj->member_count == 4);
+        } else if (strcmp(skse_obj->members[i].name, "StoreIndices") == 0) {
+            saw_store = 1;
+            store_id = skse_obj->members[i].handler_fn_id;
+        } else if (strcmp(skse_obj->members[i].name, "LoadIndices") == 0) {
+            saw_load = 1;
+            load_id = skse_obj->members[i].handler_fn_id;
+        }
+    }
+    assert(saw_version && saw_store && saw_load);
+
+    /* StoreIndices / LoadIndices direct & via SKSE_THUNK_GFX_CALL */
+    double vals[3] = { 10.0, 20.5, 30.0 };
+    skse_store_indices("SKYUI_COL", vals, 3);
+    double out_vals[4] = {0};
+    int loaded = skse_load_indices("SKYUI_COL", out_vals, 4);
+    assert(loaded == 3 && fabs(out_vals[1] - 20.5) < 1e-6);
+
+    /* Exercise SKSE_THUNK_GFX_CALL on LoadIndices (with missing key) */
+    uint32_t gfx_params = gmalloc(0x20u);
+    uint32_t gfx_args   = gmalloc(32u);
+    uint32_t arr_out    = gmalloc(16u);
+    P32(gfx_args + 4u, SKSE_GFX_STRING);
+    P32(gfx_args + 8u, skse_guest_cstr("NON_EXISTENT"));
+    P32(arr_out + 4u, SKSE_GFX_UNDEFINED);
+    P32(gfx_args + 16u + 4u, SKSE_GFX_ARRAY);
+    P32(gfx_params + 0x04u, MOCK_MOVIE_VA);
+    P32(gfx_params + 0x10u, gfx_args);
+    P32(gfx_params + 0x14u, 2u);
+    P32(gfx_params + 0x18u, load_id);
+    skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gfx_params);
+    (void)store_id;
+
+    printf("skse_test: ALL CHECKS PASSED\n");
+    free(MEM);
+    return 0;
+}

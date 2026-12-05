@@ -13,6 +13,8 @@ extern const int rt_fn_count;
 __attribute__((weak)) void rt_import_call(CPU *c, uint32_t a) { rt_trap(c, TRAP_NOFN, a); }
 // No native function for an address: the host interprets it (fallback.c); the test library traps.
 __attribute__((weak)) void rt_fallback(CPU *c, uint32_t a) { rt_trap(c, TRAP_NOFN, a); }
+// SKSE native thunks (0xFEE10000 .. 0xFEE7FFFF) belong to the host SKSE runtime.
+__attribute__((weak)) void rt_skse_call(CPU *c, uint32_t a) { rt_trap(c, TRAP_NOFN, a); }
 
 // O(1) dispatch: one 32-bit slot per byte of the code range holds (function index + 1).
 #define DISP_LO 0x00400000u
@@ -43,6 +45,7 @@ static inline int fn_index(uint32_t a) {
 
 void rt_call(CPU *c, uint32_t a) {
     if (a >= 0xFEE00000u && a < 0xFEE10000u) { rt_import_call(c, a); return; }
+    if (a >= 0xFEE10000u && a < 0xFEE80000u) { rt_skse_call(c, a); return; }
     int i = fn_index(a);
     if (i >= 0) { rt_fn_ptr[i](c); return; }
     rt_fallback(c, a);

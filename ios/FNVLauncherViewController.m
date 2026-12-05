@@ -1003,9 +1003,10 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     NSString *shaderStr = FNVShaderPrewarmIsReady(self.gameRoot) ? @" · Shader cache" : @"";
     FNVModManager *mm = [FNVModManager shared];
     [mm configureWithGameRoot:self.gameRoot];
+    NSString *skseStr = mm.hasSKSEScriptsInstalled ? @" · SKSE 1.7.3" : @"";
     NSUInteger modCount = mm.enabledModCount;
     NSString *modsStr = modCount > 0 ? [NSString stringWithFormat:@" · %lu mod%s", (unsigned long)modCount, modCount == 1 ? "" : "s"] : @"";
-    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@%@%@%@", presetName, scaleStr, cloudStr, astcStr, shaderStr, modsStr];
+    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@%@%@%@%@", presetName, scaleStr, cloudStr, astcStr, shaderStr, skseStr, modsStr];
 }
 
 - (void)applyVisibleUIForState {

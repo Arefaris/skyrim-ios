@@ -262,6 +262,10 @@ static NSString *FormatByteCount(uint64_t bytes) {
 @property (nonatomic, strong) UILabel *modsSummaryLabel;
 @property (nonatomic, strong) UIButton *modsReorderButton;
 @property (nonatomic, strong) UIButton *modsImportButton;
+@property (nonatomic, strong) UIView *skseStatusBanner;
+@property (nonatomic, strong) UIImageView *skseStatusIcon;
+@property (nonatomic, strong) UILabel *skseStatusLabel;
+@property (nonatomic, strong) UIButton *skseInstallButton;
 @property (nonatomic, strong) UITableView *modsTableView;
 @property (nonatomic, strong) UIView *modsEmptyView;
 
@@ -298,6 +302,7 @@ static NSString *FormatByteCount(uint64_t bytes) {
 @property (nonatomic) NSInteger pendingNexusFileID;
 @property (nonatomic, copy, nullable) NSString *pendingModVersion;
 @property (nonatomic, copy, nullable) NSString *lastInstalledModID;
+@property (nonatomic) BOOL pendingSKSEScriptsInstall;
 @end
 
 @implementation FNVModOrganizerViewController
@@ -419,6 +424,30 @@ static NSString *FormatByteCount(uint64_t bytes) {
     [modsHeader addSubview:self.modsReorderButton];
     [modsHeader addSubview:self.modsImportButton];
 
+    self.skseStatusBanner = [UIView new];
+    self.skseStatusBanner.translatesAutoresizingMaskIntoConstraints = NO;
+    self.skseStatusBanner.backgroundColor = [UIColor colorWithRed:0.14 green:0.17 blue:0.25 alpha:1.0];
+    [self.modsContainer addSubview:self.skseStatusBanner];
+
+    self.skseStatusIcon = [UIImageView new];
+    self.skseStatusIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    self.skseStatusIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [self.skseStatusBanner addSubview:self.skseStatusIcon];
+
+    self.skseStatusLabel = [UILabel new];
+    self.skseStatusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.skseStatusLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    self.skseStatusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.skseStatusBanner addSubview:self.skseStatusLabel];
+
+    self.skseInstallButton = [self makeToolbarPillWithTitle:@"Install Scripts" symbol:@"arrow.down.circle.fill" gold:YES action:@selector(installSKSEScriptsTapped)];
+    [self.skseStatusBanner addSubview:self.skseInstallButton];
+
+    UIView *skseSep = [UIView new];
+    skseSep.translatesAutoresizingMaskIntoConstraints = NO;
+    skseSep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    [self.skseStatusBanner addSubview:skseSep];
+
     self.modsTableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     self.modsTableView.translatesAutoresizingMaskIntoConstraints = NO;
     self.modsTableView.backgroundColor = MO2BgColor();
@@ -480,12 +509,30 @@ static NSString *FormatByteCount(uint64_t bytes) {
         [self.modsReorderButton.centerYAnchor constraintEqualToAnchor:modsHeader.centerYAnchor],
         [self.modsSummaryLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.modsReorderButton.leadingAnchor constant:-8],
 
-        [self.modsTableView.topAnchor constraintEqualToAnchor:modsHeader.bottomAnchor],
+        [self.skseStatusBanner.topAnchor constraintEqualToAnchor:modsHeader.bottomAnchor],
+        [self.skseStatusBanner.leadingAnchor constraintEqualToAnchor:self.modsContainer.leadingAnchor],
+        [self.skseStatusBanner.trailingAnchor constraintEqualToAnchor:self.modsContainer.trailingAnchor],
+        [self.skseStatusBanner.heightAnchor constraintEqualToConstant:42],
+        [self.skseStatusIcon.leadingAnchor constraintEqualToAnchor:self.skseStatusBanner.leadingAnchor constant:pad],
+        [self.skseStatusIcon.centerYAnchor constraintEqualToAnchor:self.skseStatusBanner.centerYAnchor],
+        [self.skseStatusIcon.widthAnchor constraintEqualToConstant:18],
+        [self.skseStatusIcon.heightAnchor constraintEqualToConstant:18],
+        [self.skseInstallButton.trailingAnchor constraintEqualToAnchor:self.skseStatusBanner.trailingAnchor constant:-pad],
+        [self.skseInstallButton.centerYAnchor constraintEqualToAnchor:self.skseStatusBanner.centerYAnchor],
+        [self.skseStatusLabel.leadingAnchor constraintEqualToAnchor:self.skseStatusIcon.trailingAnchor constant:8],
+        [self.skseStatusLabel.centerYAnchor constraintEqualToAnchor:self.skseStatusBanner.centerYAnchor],
+        [self.skseStatusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.skseInstallButton.leadingAnchor constant:-8],
+        [skseSep.leadingAnchor constraintEqualToAnchor:self.skseStatusBanner.leadingAnchor],
+        [skseSep.trailingAnchor constraintEqualToAnchor:self.skseStatusBanner.trailingAnchor],
+        [skseSep.bottomAnchor constraintEqualToAnchor:self.skseStatusBanner.bottomAnchor],
+        [skseSep.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale],
+
+        [self.modsTableView.topAnchor constraintEqualToAnchor:self.skseStatusBanner.bottomAnchor],
         [self.modsTableView.leadingAnchor constraintEqualToAnchor:self.modsContainer.leadingAnchor],
         [self.modsTableView.trailingAnchor constraintEqualToAnchor:self.modsContainer.trailingAnchor],
         [self.modsTableView.bottomAnchor constraintEqualToAnchor:self.modsContainer.bottomAnchor],
 
-        [self.modsEmptyView.topAnchor constraintEqualToAnchor:modsHeader.bottomAnchor],
+        [self.modsEmptyView.topAnchor constraintEqualToAnchor:self.skseStatusBanner.bottomAnchor],
         [self.modsEmptyView.leadingAnchor constraintEqualToAnchor:self.modsContainer.leadingAnchor],
         [self.modsEmptyView.trailingAnchor constraintEqualToAnchor:self.modsContainer.trailingAnchor],
         [self.modsEmptyView.bottomAnchor constraintEqualToAnchor:self.modsContainer.bottomAnchor],
@@ -761,6 +808,40 @@ static NSString *FormatByteCount(uint64_t bytes) {
                                      (unsigned long)plugEnabled,
                                      (unsigned long)plugTotal];
     [self.pluginsTableView reloadData];
+
+    BOOL skseReady = [self.modManager hasSKSEScriptsInstalled];
+    if (skseReady) {
+        self.skseStatusBanner.backgroundColor = [UIColor colorWithRed:0.10 green:0.19 blue:0.15 alpha:1.0];
+        self.skseStatusIcon.image = [UIImage systemImageNamed:@"checkmark.seal.fill"];
+        self.skseStatusIcon.tintColor = [UIColor colorWithRed:0.42 green:0.88 blue:0.56 alpha:1.0];
+        self.skseStatusLabel.text = @"SKSE 1.7.3 Active · Native Runtime + Official Scripts Ready";
+        self.skseStatusLabel.textColor = [UIColor colorWithRed:0.68 green:0.95 blue:0.76 alpha:1.0];
+        self.skseInstallButton.hidden = YES;
+    } else {
+        self.skseStatusBanner.backgroundColor = [UIColor colorWithRed:0.14 green:0.17 blue:0.25 alpha:1.0];
+        self.skseStatusIcon.image = [UIImage systemImageNamed:@"bolt.shield.fill"];
+        self.skseStatusIcon.tintColor = MO2GoldColor();
+        self.skseStatusLabel.text = @"SKSE 1.7.3 Runtime Built-In · Tap to Install Official Scripts";
+        self.skseStatusLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+        self.skseInstallButton.hidden = NO;
+    }
+}
+
+- (void)installSKSEScriptsTapped {
+    if (self.activeWKDownload || self.activeURLDownloadTask) {
+        [self presentSimpleAlertWithTitle:@"Download In Progress"
+                               message:@"Wait for the current download to finish or cancel it before installing SKSE scripts."];
+        return;
+    }
+    NSURL *skseURL = [NSURL URLWithString:@"https://skse.silverlock.org/beta/skse_1_07_03.7z"];
+    self.pendingSKSEScriptsInstall = YES;
+    self.pendingModName = @"SKSE 1.7.3 Scripts";
+    self.pendingModVersion = @"1.7.3";
+    [self showTransferWithTitle:@"Downloading SKSE 1.7.3 Scripts..."
+                         detail:@"Connecting to skse.silverlock.org (HTTPS)..."
+                       progress:0.0f
+                    actionTitle:@"Cancel"];
+    [self startURLDownloadFromMirror:skseURL nexusModID:0 nexusFileID:0];
 }
 
 - (void)updateNexusKeyButtonAppearance {
@@ -1258,6 +1339,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         [NSFileManager.defaultManager removeItemAtURL:self.activeDownloadDestURL error:NULL];
         self.activeDownloadDestURL = nil;
     }
+    self.pendingSKSEScriptsInstall = NO;
     [self hideTransferCard];
 }
 
@@ -1445,13 +1527,52 @@ completionHandler:(void (^)(NSURL * _Nullable))completionHandler {
             NSString *ver = s.pendingModVersion ?: @"1.0";
             NSInteger mID = s.pendingNexusModID;
             NSInteger fID = s.pendingNexusFileID;
+            BOOL isSKSE = s.pendingSKSEScriptsInstall;
+            s.pendingSKSEScriptsInstall = NO;
             s.pendingModName = nil;
             s.pendingModVersion = nil;
+            if (isSKSE) {
+                [s runInstallSKSEScriptsAtURL:copiedURL cleanupArchiveAfter:YES];
+                return;
+            }
             [s inspectAndInstallArchiveAtURL:copiedURL suggestedName:name nexusModID:mID nexusFileID:fID version:ver cleanupArchiveAfter:YES];
         });
     }];
     [self.activeURLDownloadTask resume];
     [self startDownloadProgressTimer];
+}
+
+- (void)runInstallSKSEScriptsAtURL:(NSURL *)archiveURL cleanupArchiveAfter:(BOOL)cleanup {
+    [self showTransferWithTitle:@"Installing SKSE 1.7.3 Scripts..."
+                         detail:@"Extracting Scripts/*.pex..."
+                       progress:0.0f
+                    actionTitle:@"Cancel"];
+    __weak typeof(self) weakSelf = self;
+    [self.modManager installSKSEScriptsFromArchiveAtURL:archiveURL
+                                              progress:^(NSUInteger doneFiles, NSUInteger totalFiles, uint64_t doneBytes, uint64_t totalBytes) {
+        (void)doneBytes; (void)totalBytes;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            float f = totalFiles > 0 ? (float)doneFiles / (float)totalFiles : 0.0f;
+            [weakSelf showTransferWithTitle:@"Installing SKSE 1.7.3 Scripts..."
+                                     detail:[NSString stringWithFormat:@"%lu / %lu .pex files", (unsigned long)doneFiles, (unsigned long)totalFiles]
+                                   progress:f
+                                actionTitle:@"Cancel"];
+        });
+    } completion:^(FNVModEntry * _Nullable mod, NSError * _Nullable error) {
+        if (cleanup) [NSFileManager.defaultManager removeItemAtURL:archiveURL error:NULL];
+        FNVModOrganizerViewController *s = weakSelf;
+        if (!s) return;
+        [s hideTransferCard];
+        if (error || !mod) {
+            [s presentSimpleAlertWithTitle:@"SKSE Install Failed"
+                                   message:error.localizedDescription ?: @"Could not extract SKSE scripts from archive."];
+            return;
+        }
+        s.lastInstalledModID = mod.modID;
+        [s refreshAllLists];
+        [s presentSimpleAlertWithTitle:@"SKSE 1.7.3 Scripts Ready"
+                               message:[NSString stringWithFormat:@"Installed %lu official script files (%@) into Mod Organizer VFS. Mods requiring SKSE (such as SkyUI) can now run.", (unsigned long)mod.fileCount, FormatByteCount(mod.totalBytes)]];
+    }];
 }
 
 #pragma mark - Archive Inspection, FOMOD & Installation Pipeline

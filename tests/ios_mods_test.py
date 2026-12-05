@@ -122,6 +122,14 @@ def main():
             zf.writestr('SSEMod.esp', build_tes4_plugin(form_version=44, masters=['Skyrim.esm']))
             zf.writestr('SKSE/Plugins/ExamplePlugin.dll', b'MZ')
 
+        # 6. Synthetic official SKSE 1.7.3 package (exe + dll + Data/Scripts/*.pex + .psc)
+        with zipfile.ZipFile(tdir / 'skse_1_07_03.zip', 'w') as zf:
+            zf.writestr('skse_1_07_03/skse_loader.exe', b'MZ')
+            zf.writestr('skse_1_07_03/skse_1_9_32.dll', b'MZ')
+            zf.writestr('skse_1_07_03/Data/Scripts/SKSE.pex', b'FAUXPEX1')
+            zf.writestr('skse_1_07_03/Data/Scripts/SkyUI.pex', b'FAUXPEX2')
+            zf.writestr('skse_1_07_03/Data/Scripts/Source/SKSE.psc', b'Scriptname SKSE')
+
         binary = tdir / 'ios-mods-test'
         sources = [
             root / 'tests/ios_mods_test.m',

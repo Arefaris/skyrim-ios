@@ -107,6 +107,17 @@ FOUNDATION_EXPORT FNVTES4PluginInfo * _Nullable FNVParseTES4PluginAtPath(NSStrin
 /// Configures host C VFS (mod_vfs.c) with all enabled mods & plugin mtime order before launching TESV.exe.
 - (void)applyToVFS;
 
+/// Returns YES if an enabled mod (or Data/Scripts/) currently provides Scripts/SKSE.pex.
+- (BOOL)hasSKSEScriptsInstalled;
+
+/// Extracts only Data/Scripts/*.pex from an official SKSE 1.7.3 archive into "SKSE 1.7.3 Scripts".
+- (void)installSKSEScriptsFromArchiveAtURL:(NSURL *)archiveURL
+                                  progress:(nullable void (^)(NSUInteger doneFiles,
+                                                              NSUInteger totalFiles,
+                                                              uint64_t doneBytes,
+                                                              uint64_t totalBytes))progress
+                                completion:(void (^)(FNVModEntry * _Nullable mod, NSError * _Nullable error))completion;
+
 @end
 
 NS_ASSUME_NONNULL_END

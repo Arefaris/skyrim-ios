@@ -333,6 +333,34 @@ static void TestModManagerConflictsLoadOrderAndVFS(NSString *fixtureDir) {
     CGFloat sr = 0, sg = 0, sb = 0, sa = 0;
     CHECK([selColor getRed:&sr green:&sg blue:&sb alpha:&sa] && sr > 0.7 && sg > 0.5,
           "Selected segment text must be bright gold for contrast on Liquid Glass (r=%.2f g=%.2f)", sr, sg);
+
+    // 5. Verify SKSE 1.7.3 scripts installer (extracts ONLY Scripts/*.pex, places at index 0)
+    CHECK(!mgr.hasSKSEScriptsInstalled, "hasSKSEScriptsInstalled should start NO before installing SKSE scripts");
+    __block FNVModEntry *skseMod = nil;
+    __block NSError *skseErr = nil;
+    __block BOOL doneSKSE = NO;
+    [mgr installSKSEScriptsFromArchiveAtURL:[NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"skse_1_07_03.zip"]]
+                                   progress:nil
+                                 completion:^(FNVModEntry *mod, NSError *err) {
+        skseMod = mod;
+        skseErr = err;
+        doneSKSE = YES;
+    }];
+    WaitRunLoopUntil(^BOOL{ return doneSKSE; }, 10.0);
+    CHECK(skseMod != nil && skseErr == nil, "SKSE scripts install failed: %s", skseErr.localizedDescription.UTF8String);
+    if (skseMod) {
+        CHECK([skseMod.name isEqualToString:@"SKSE 1.7.3 Scripts"], "unexpected SKSE mod name: %s", skseMod.name.UTF8String);
+        CHECK(skseMod.fileCount == 2, "expected ONLY 2 .pex files extracted (got %lu)", (unsigned long)skseMod.fileCount);
+        CHECK(mgr.mods.count > 0 && mgr.mods[0] == skseMod, "SKSE scripts mod should sit at base priority index 0");
+        NSURL *skseFolder = [mgr modFolderURLForEntry:skseMod];
+        CHECK([NSFileManager.defaultManager fileExistsAtPath:[skseFolder.path stringByAppendingPathComponent:@"Scripts/SKSE.pex"]],
+              "Scripts/SKSE.pex missing after SKSE install");
+        CHECK(![NSFileManager.defaultManager fileExistsAtPath:[skseFolder.path stringByAppendingPathComponent:@"skse_loader.exe"]],
+              "skse_loader.exe should NOT be extracted into mod folder");
+        CHECK(![NSFileManager.defaultManager fileExistsAtPath:[skseFolder.path stringByAppendingPathComponent:@"Scripts/Source/SKSE.psc"]],
+              ".psc source should NOT be extracted into mod folder");
+    }
+    CHECK(mgr.hasSKSEScriptsInstalled, "hasSKSEScriptsInstalled should be YES after install");
 }
 
 int main(int argc, char **argv) {

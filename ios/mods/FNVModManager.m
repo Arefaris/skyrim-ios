@@ -672,7 +672,7 @@ static NSString *SanitizedFolderComponent(NSString *name) {
             [warnings addObject:@"Appears built for Skyrim Special Edition (SSE); SKYgame runs Skyrim LE (2011)."];
         }
         if (hasSKSEDll) {
-            [warnings addObject:@"Contains Windows x86 SKSE DLL plugin(s) which cannot execute natively on iOS."];
+            [warnings addObject:@"SKSE 1.7.3 runtime is built-in natively, but third-party Windows x86 SKSE DLL plugins cannot execute on iOS."];
         }
 
         FNVModEntry *mod = [FNVModEntry new];
@@ -913,6 +913,96 @@ static NSString *SanitizedFolderComponent(NSString *name) {
         mod_vfs_set_plugin_order(cPlugins, enabledPlugins.count);
         free(cPlugins);
     }
+}
+
+static BOOL DirectoryHasSKSEScriptPex(NSURL *dataRootURL) {
+    if (!dataRootURL) return NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSURL *> *top = [fm contentsOfDirectoryAtURL:dataRootURL
+                              includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+                                                 options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                   error:NULL];
+    for (NSURL *dir in top) {
+        if (![dir.lastPathComponent.lowercaseString isEqualToString:@"scripts"]) continue;
+        NSArray<NSURL *> *scripts = [fm contentsOfDirectoryAtURL:dir
+                                      includingPropertiesForKeys:nil
+                                                         options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                           error:NULL];
+        for (NSURL *f in scripts) {
+            if ([f.lastPathComponent.lowercaseString isEqualToString:@"skse.pex"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+- (BOOL)hasSKSEScriptsInstalled {
+    for (FNVModEntry *m in self.mutableMods) {
+        if (!m.enabled) continue;
+        if (DirectoryHasSKSEScriptPex([self modFolderURLForEntry:m])) {
+            return YES;
+        }
+    }
+    if (self.gameRoot) {
+        NSURL *dataDir = [self.gameRoot URLByAppendingPathComponent:@"Data" isDirectory:YES];
+        if (DirectoryHasSKSEScriptPex(dataDir)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)installSKSEScriptsFromArchiveAtURL:(NSURL *)archiveURL
+                                  progress:(void (^)(NSUInteger doneFiles,
+                                                     NSUInteger totalFiles,
+                                                     uint64_t doneBytes,
+                                                     uint64_t totalBytes))progress
+                                completion:(void (^)(FNVModEntry * _Nullable mod, NSError * _Nullable error))completion {
+    static NSString * const kSKSEScriptsModName = @"SKSE 1.7.3 Scripts";
+    [self installArchiveAtURL:archiveURL
+                suggestedName:kSKSEScriptsModName
+                   nexusModID:0
+                  nexusFileID:0
+                      version:@"1.7.3"
+                   pathMapper:^NSString * _Nullable(NSString *archivePath) {
+        NSString *norm = [archivePath stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
+        while ([norm hasPrefix:@"./"] || [norm hasPrefix:@"/"]) {
+            norm = [norm substringFromIndex:([norm hasPrefix:@"./"] ? 2 : 1)];
+        }
+        NSString *low = norm.lowercaseString;
+        if (![low hasSuffix:@".pex"] || [norm containsString:@".."]) return nil;
+        NSString *tail = nil;
+        NSRange dsRange = [low rangeOfString:@"data/scripts/"];
+        if (dsRange.location != NSNotFound) {
+            tail = [norm substringFromIndex:NSMaxRange(dsRange)];
+        } else if ([low hasPrefix:@"scripts/"]) {
+            tail = [norm substringFromIndex:8];
+        }
+        if (!tail.length) return nil;
+        // Keep a flat Scripts/<name>.pex layout matching SKSE 1.7.3's Data/Scripts/ directory.
+        return [@"Scripts/" stringByAppendingString:tail];
+    }
+                     progress:progress
+                   completion:^(FNVModEntry * _Nullable mod, NSError * _Nullable error) {
+        if (!mod || error) {
+            if (completion) completion(mod, error);
+            return;
+        }
+        // Replace any earlier "SKSE 1.7.3 Scripts" entry and keep it at base priority index 0.
+        for (NSInteger i = (NSInteger)self.mutableMods.count - 1; i >= 0; i--) {
+            FNVModEntry *existing = self.mutableMods[(NSUInteger)i];
+            if (![existing.modID isEqualToString:mod.modID] &&
+                [existing.name isEqualToString:kSKSEScriptsModName]) {
+                [self uninstallModAtIndex:(NSUInteger)i error:NULL];
+            }
+        }
+        NSUInteger newIdx = [self.mutableMods indexOfObjectIdenticalTo:mod];
+        if (newIdx != NSNotFound && newIdx != 0) {
+            [self moveModFromIndex:newIdx toIndex:0];
+        }
+        if (completion) completion(mod, nil);
+    }];
 }
 
 @end
