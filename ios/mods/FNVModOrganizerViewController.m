@@ -6,6 +6,8 @@
 #import "FNVNexusAPI.h"
 #import <WebKit/WebKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <math.h>
+#include <sys/stat.h>
 
 static UIColor *MO2BgColor(void)      { return [UIColor colorWithRed:0.043 green:0.059 blue:0.090 alpha:1.0]; }
 static UIColor *MO2CardColor(void)    { return [UIColor colorWithRed:0.082 green:0.106 blue:0.157 alpha:1.0]; }
@@ -297,6 +299,8 @@ static NSString *FormatByteCount(uint64_t bytes) {
 @property (nonatomic, strong, nullable) NSURLSessionDownloadTask *activeURLDownloadTask;
 @property (nonatomic, strong, nullable) NSTimer *downloadProgressTimer;
 @property (nonatomic, copy, nullable) NSURL *activeDownloadDestURL;
+@property (nonatomic) int64_t activeDownloadExpectedBytes;
+@property (nonatomic, strong, nullable) NSProgress *observedDownloadProgress;
 @property (nonatomic, copy, nullable) NSString *pendingModName;
 @property (nonatomic) NSInteger pendingNexusModID;
 @property (nonatomic) NSInteger pendingNexusFileID;
@@ -319,6 +323,11 @@ static NSString *FormatByteCount(uint64_t bytes) {
 
 - (void)dealloc {
     [_downloadProgressTimer invalidate];
+    if (_observedDownloadProgress) {
+        [_observedDownloadProgress removeObserver:self forKeyPath:@"fractionCompleted"];
+        [_observedDownloadProgress removeObserver:self forKeyPath:@"completedUnitCount"];
+        _observedDownloadProgress = nil;
+    }
     if (_webView) {
         _webView.navigationDelegate = nil;
         _webView.UIDelegate = nil;
@@ -1177,6 +1186,15 @@ targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)sourceIndexPath
         double p = self.webView.estimatedProgress;
         self.webLoadProgress.progress = (float)p;
         self.webLoadProgress.hidden = (p >= 1.0 || p <= 0.0);
+    } else if (object == self.observedDownloadProgress &&
+               ([keyPath isEqualToString:@"fractionCompleted"] || [keyPath isEqualToString:@"completedUnitCount"])) {
+        if (NSThread.isMainThread) {
+            [self refreshDownloadProgressUI];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self refreshDownloadProgressUI];
+            });
+        }
     }
 }
 
@@ -1318,6 +1336,14 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     self.transferCard.hidden = YES;
 }
 
+- (void)stopObservingDownloadProgress {
+    if (self.observedDownloadProgress) {
+        [self.observedDownloadProgress removeObserver:self forKeyPath:@"fractionCompleted"];
+        [self.observedDownloadProgress removeObserver:self forKeyPath:@"completedUnitCount"];
+        self.observedDownloadProgress = nil;
+    }
+}
+
 - (void)transferActionTapped {
     NSString *title = self.transferActionButton.configuration.title;
     if ([title isEqualToString:@"View in Mods"]) {
@@ -1325,6 +1351,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         [self switchToTab:0];
         return;
     }
+    [self stopObservingDownloadProgress];
     if (self.activeWKDownload) {
         [self.activeWKDownload cancel:^(NSData *resumeData) { (void)resumeData; }];
         self.activeWKDownload = nil;
@@ -1339,6 +1366,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         [NSFileManager.defaultManager removeItemAtURL:self.activeDownloadDestURL error:NULL];
         self.activeDownloadDestURL = nil;
     }
+    self.activeDownloadExpectedBytes = 0;
     self.pendingSKSEScriptsInstall = NO;
     [self hideTransferCard];
 }
@@ -1348,10 +1376,85 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         [download cancel:^(NSData *d) { (void)d; }];
         return;
     }
+    [self stopObservingDownloadProgress];
+    self.activeDownloadExpectedBytes = 0;
     self.activeWKDownload = download;
     download.delegate = self;
+    if (download.progress) {
+        self.observedDownloadProgress = download.progress;
+        [self.observedDownloadProgress addObserver:self forKeyPath:@"fractionCompleted" options:0 context:NULL];
+        [self.observedDownloadProgress addObserver:self forKeyPath:@"completedUnitCount" options:0 context:NULL];
+    }
     [self showTransferWithTitle:@"Starting Mod Download..." detail:@"Contacting Nexus CDN..." progress:0.0f actionTitle:@"Cancel"];
     [self startDownloadProgressTimer];
+}
+
+- (void)refreshDownloadProgressUI {
+    if (!self.activeWKDownload && !self.activeURLDownloadTask) return;
+    int64_t doneBytes = 0;
+    int64_t totalBytes = 0;
+    int64_t pct = 0;
+
+    if (self.activeURLDownloadTask) {
+        doneBytes = self.activeURLDownloadTask.countOfBytesReceived;
+        totalBytes = self.activeURLDownloadTask.countOfBytesExpectedToReceive;
+        if (totalBytes <= 0 && self.activeURLDownloadTask.response.expectedContentLength > 0) {
+            totalBytes = self.activeURLDownloadTask.response.expectedContentLength;
+        }
+    } else if (self.activeWKDownload) {
+        int64_t diskBytes = 0;
+        if (self.activeDownloadDestURL) {
+            struct stat st;
+            if (stat(self.activeDownloadDestURL.fileSystemRepresentation, &st) == 0 && st.st_size > 0) {
+                diskBytes = (int64_t)st.st_size;
+            }
+        }
+        NSProgress *prog = self.activeWKDownload.progress;
+        int64_t progDone = prog ? prog.completedUnitCount : 0;
+        int64_t progTot  = prog ? prog.totalUnitCount : 0;
+        double frac      = prog ? prog.fractionCompleted : 0.0;
+
+        totalBytes = (self.activeDownloadExpectedBytes > 0)
+            ? self.activeDownloadExpectedBytes
+            : ((progTot > 100) ? progTot : 0);
+
+        if (progTot > 100 && progDone > 0) {
+            doneBytes = MAX(diskBytes, progDone);
+        } else if (diskBytes > 0) {
+            doneBytes = diskBytes;
+        } else if (totalBytes > 0 && frac > 0.0 && frac <= 1.0) {
+            doneBytes = (int64_t)(frac * (double)totalBytes);
+        }
+        if (totalBytes == 0 && doneBytes == 0 && progTot == 100 && progDone > 0) {
+            pct = progDone;
+        }
+    }
+
+    NSString *name = self.pendingModName.length ? self.pendingModName : @"Mod Archive";
+    NSString *title = [NSString stringWithFormat:@"Downloading %@", name];
+    if (totalBytes > 0) {
+        float f = (float)MIN(1.0, MAX(0.0, (double)doneBytes / (double)totalBytes));
+        NSString *detail = [NSString stringWithFormat:@"%@ / %@ (%d%%)",
+                            FormatByteCount((uint64_t)MAX(0, doneBytes)),
+                            FormatByteCount((uint64_t)totalBytes),
+                            (int)llround(f * 100.0f)];
+        [self showTransferWithTitle:title detail:detail progress:f actionTitle:@"Cancel"];
+    } else if (doneBytes > 0) {
+        [self showTransferWithTitle:title
+                             detail:[NSString stringWithFormat:@"%@ downloaded...", FormatByteCount((uint64_t)doneBytes)]
+                           progress:0.0f
+                        actionTitle:@"Cancel"];
+    } else if (pct > 0) {
+        [self showTransferWithTitle:title
+                             detail:[NSString stringWithFormat:@"%lld%%", pct]
+                           progress:(float)MIN(1.0, MAX(0.0, (double)pct / 100.0))
+                        actionTitle:@"Cancel"];
+    } else {
+        [self showTransferWithTitle:title
+                             detail:@"Downloading from Nexus CDN..."
+                           progress:0.0f
+                        actionTitle:@"Cancel"];
+    }
 }
 
 - (void)startDownloadProgressTimer {
@@ -1359,25 +1462,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     __weak typeof(self) weakSelf = self;
     self.downloadProgressTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         (void)timer;
-        FNVModOrganizerViewController *s = weakSelf;
-        if (!s) return;
-        NSProgress *prog = s.activeWKDownload ? s.activeWKDownload.progress : s.activeURLDownloadTask.progress;
-        if (!prog) return;
-        int64_t done = prog.completedUnitCount;
-        int64_t tot = prog.totalUnitCount;
-        NSString *name = s.pendingModName.length ? s.pendingModName : @"Mod Archive";
-        if (tot > 0) {
-            float f = (float)((double)done / (double)tot);
-            [s showTransferWithTitle:[NSString stringWithFormat:@"Downloading %@", name]
-                              detail:[NSString stringWithFormat:@"%@ / %@", FormatByteCount((uint64_t)MAX(0, done)), FormatByteCount((uint64_t)tot)]
-                            progress:f
-                         actionTitle:@"Cancel"];
-        } else if (done > 0) {
-            [s showTransferWithTitle:[NSString stringWithFormat:@"Downloading %@", name]
-                              detail:FormatByteCount((uint64_t)done)
-                            progress:0.0f
-                         actionTitle:@"Cancel"];
-        }
+        [weakSelf refreshDownloadProgressUI];
     }];
 }
 
@@ -1385,7 +1470,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
 decideDestinationUsingResponse:(NSURLResponse *)response
 suggestedFilename:(NSString *)suggestedFilename
 completionHandler:(void (^)(NSURL * _Nullable))completionHandler {
-    (void)download; (void)response;
+    (void)download;
     NSString *safeName = suggestedFilename.lastPathComponent;
     if (!safeName.length) safeName = @"mod_archive.zip";
     NSString *destPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -1393,17 +1478,23 @@ completionHandler:(void (^)(NSURL * _Nullable))completionHandler {
                            [NSUUID.UUID.UUIDString substringToIndex:8], safeName]];
     NSURL *destURL = [NSURL fileURLWithPath:destPath];
     self.activeDownloadDestURL = destURL;
+    self.activeDownloadExpectedBytes = (response.expectedContentLength > 0) ? response.expectedContentLength : 0;
+    fprintf(stderr, "[mods] download started: %s (expected=%lld)\n",
+            safeName.UTF8String, self.activeDownloadExpectedBytes);
     if (!self.pendingModName.length) {
         self.pendingModName = safeName.stringByDeletingPathExtension;
     }
+    [self refreshDownloadProgressUI];
     completionHandler(destURL);
 }
 
 - (void)downloadDidFinish:(WKDownload *)download {
     (void)download;
+    [self stopObservingDownloadProgress];
     [self.downloadProgressTimer invalidate];
     self.downloadProgressTimer = nil;
     self.activeWKDownload = nil;
+    self.activeDownloadExpectedBytes = 0;
     NSURL *fileURL = self.activeDownloadDestURL;
     self.activeDownloadDestURL = nil;
     if (!fileURL) {
@@ -1423,9 +1514,11 @@ completionHandler:(void (^)(NSURL * _Nullable))completionHandler {
 
 - (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData {
     (void)download; (void)resumeData;
+    [self stopObservingDownloadProgress];
     [self.downloadProgressTimer invalidate];
     self.downloadProgressTimer = nil;
     self.activeWKDownload = nil;
+    self.activeDownloadExpectedBytes = 0;
     if (self.activeDownloadDestURL) {
         [NSFileManager.defaultManager removeItemAtURL:self.activeDownloadDestURL error:NULL];
         self.activeDownloadDestURL = nil;
@@ -1515,6 +1608,7 @@ completionHandler:(void (^)(NSURL * _Nullable))completionHandler {
         dispatch_async(dispatch_get_main_queue(), ^{
             FNVModOrganizerViewController *s = weakSelf;
             if (!s) return;
+            [s stopObservingDownloadProgress];
             [s.downloadProgressTimer invalidate];
             s.downloadProgressTimer = nil;
             s.activeURLDownloadTask = nil;
