@@ -10,12 +10,22 @@ static NSString *const kNexusKeychainAccount = @"nexus_personal_api_key";
 @implementation FNVNexusModInfo
 @end
 
+static BOOL IsValidGameDomain(NSString *domain) {
+    if (!domain.length || domain.length > 64) return NO;
+    for (NSUInteger i = 0; i < domain.length; i++) {
+        unichar c = [domain characterAtIndex:i];
+        BOOL ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return NO;
+    }
+    return YES;
+}
+
 @implementation FNVNexusAPI
 
 + (nullable FNVNexusNXMLink *)parseNXMURL:(NSURL *)url {
     if (!url || [url.scheme caseInsensitiveCompare:@"nxm"] != NSOrderedSame) return nil;
-    NSString *game = url.host;
-    if (!game.length) return nil;
+    NSString *game = url.host.lowercaseString;
+    if (!IsValidGameDomain(game)) return nil;
 
     // nxm://<game>/mods/<modID>/files/<fileID>?key=...&expires=...&user_id=...
     NSArray<NSString *> *parts = url.pathComponents;
@@ -106,13 +116,18 @@ static NSError *NexusErr(NSInteger code, NSString *msg) {
 + (void)fetchModInfoForGame:(NSString *)gameDomain
                       modID:(NSInteger)modID
                  completion:(void (^)(FNVNexusModInfo * _Nullable info, NSError * _Nullable error))completion {
+    NSString *cleanGame = gameDomain.lowercaseString ?: @"skyrim";
+    if (!IsValidGameDomain(cleanGame)) {
+        if (completion) completion(nil, NexusErr(400, @"Invalid game domain."));
+        return;
+    }
     NSString *apiKey = [self savedAPIKey];
     if (!apiKey.length) {
         if (completion) completion(nil, NexusErr(401, @"No Nexus API key configured."));
         return;
     }
     NSString *urlStr = [NSString stringWithFormat:@"https://api.nexusmods.com/v1/games/%@/mods/%ld.json",
-                        gameDomain ?: @"skyrim", (long)modID];
+                        cleanGame, (long)modID];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) {
         if (completion) completion(nil, NexusErr(400, @"Invalid mod URL."));
@@ -147,6 +162,10 @@ static NSError *NexusErr(NSInteger code, NSString *msg) {
 
 + (void)fetchDownloadLinksForNXM:(FNVNexusNXMLink *)link
                       completion:(void (^)(NSArray<NSURL *> * _Nullable mirrors, NSError * _Nullable error))completion {
+    if (!IsValidGameDomain(link.gameDomain.lowercaseString)) {
+        if (completion) completion(nil, NexusErr(400, @"Invalid game domain."));
+        return;
+    }
     NSString *apiKey = [self savedAPIKey];
     if (!apiKey.length) {
         if (completion) completion(nil, NexusErr(401, @"Add your personal Nexus API key in Browser → Key for 1-click NXM downloads, or use Manual Download."));
@@ -156,7 +175,7 @@ static NSError *NexusErr(NSInteger code, NSString *msg) {
     comp.scheme = @"https";
     comp.host = @"api.nexusmods.com";
     comp.path = [NSString stringWithFormat:@"/v1/games/%@/mods/%ld/files/%ld/download_link.json",
-                 link.gameDomain, (long)link.modID, (long)link.fileID];
+                 link.gameDomain.lowercaseString, (long)link.modID, (long)link.fileID];
     NSMutableArray<NSURLQueryItem *> *q = [NSMutableArray array];
     if (link.key.length) [q addObject:[NSURLQueryItem queryItemWithName:@"key" value:link.key]];
     if (link.expires.length) [q addObject:[NSURLQueryItem queryItemWithName:@"expires" value:link.expires]];
@@ -183,7 +202,9 @@ static NSError *NexusErr(NSInteger code, NSString *msg) {
                 NSString *uri = item[@"URI"];
                 if ([uri isKindOfClass:NSString.class]) {
                     NSURL *u = [NSURL URLWithString:uri];
-                    if (u) [mirrors addObject:u];
+                    if (u && [u.scheme.lowercaseString isEqualToString:@"https"]) {
+                        [mirrors addObject:u];
+                    }
                 }
             }
             if (!mirrors.count) {

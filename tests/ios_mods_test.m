@@ -76,6 +76,10 @@ static void TestNexusNXMParsing(void) {
 
     CHECK([FNVNexusAPI parseNXMURL:[NSURL URLWithString:@"https://nexusmods.com/skyrim/mods/19"]] == nil,
           "HTTPS URL falsely parsed as nxm://");
+    CHECK([FNVNexusAPI parseNXMURL:[NSURL URLWithString:@"nxm://skyrim..evil/mods/1/files/2"]] == nil,
+          "Malformed gameDomain with '..' must be rejected");
+    CHECK([FNVNexusAPI parseNXMURL:[NSURL URLWithString:@"nxm://sky-rim/mods/1/files/2"]] == nil,
+          "Malformed gameDomain with '-' must be rejected");
 }
 
 static void TestArchiveAndSecurity(NSString *fixtureDir) {
@@ -325,6 +329,10 @@ static void TestModManagerConflictsLoadOrderAndVFS(NSString *fixtureDir) {
         }
     }
     CHECK(moVC.modeSegment.numberOfSegments == 3, "expected 3 organizer tabs");
+    UIColor *selColor = [moVC.modeSegment titleTextAttributesForState:UIControlStateSelected][NSForegroundColorAttributeName];
+    CGFloat sr = 0, sg = 0, sb = 0, sa = 0;
+    CHECK([selColor getRed:&sr green:&sg blue:&sb alpha:&sa] && sr > 0.7 && sg > 0.5,
+          "Selected segment text must be bright gold for contrast on Liquid Glass (r=%.2f g=%.2f)", sr, sg);
 }
 
 int main(int argc, char **argv) {

@@ -318,6 +318,7 @@ static NSString *FormatByteCount(uint64_t bytes) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.view.backgroundColor = MO2BgColor();
 
     UINavigationBarAppearance *navApp = [[UINavigationBarAppearance alloc] init];
@@ -332,11 +333,11 @@ static NSString *FormatByteCount(uint64_t bytes) {
     self.modeSegment = [[UISegmentedControl alloc] initWithItems:@[@"Mods", @"Plugins", @"Nexus Mods"]];
     self.modeSegment.selectedSegmentIndex = 0;
     self.modeSegment.backgroundColor = MO2SurfaceColor();
-    self.modeSegment.selectedSegmentTintColor = MO2GoldColor();
-    [self.modeSegment setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.90 alpha:1.0],
-                                               NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]}
+    self.modeSegment.selectedSegmentTintColor = [UIColor colorWithRed:0.20 green:0.25 blue:0.36 alpha:1.0];
+    [self.modeSegment setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.74 alpha:1.0],
+                                               NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightMedium]}
                                     forState:UIControlStateNormal];
-    [self.modeSegment setTitleTextAttributes:@{NSForegroundColorAttributeName: UIColor.blackColor,
+    [self.modeSegment setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.95 green:0.78 blue:0.44 alpha:1.0],
                                                NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightBold]}
                                     forState:UIControlStateSelected];
     [self.modeSegment addTarget:self action:@selector(tabChanged:) forControlEvents:UIControlEventValueChanged];
@@ -426,11 +427,12 @@ static NSString *FormatByteCount(uint64_t bytes) {
     self.modsEmptyView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.modsContainer addSubview:self.modsEmptyView];
 
-    UIImageView *emptyIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"puzzlepiece.extension.fill"]];
+    UIImageSymbolConfiguration *emptySymCfg = [UIImageSymbolConfiguration configurationWithPointSize:40 weight:UIImageSymbolWeightMedium];
+    UIImageView *emptyIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"puzzlepiece.extension.fill" withConfiguration:emptySymCfg]];
     emptyIcon.tintColor = MO2GoldColor();
     emptyIcon.contentMode = UIViewContentModeScaleAspectFit;
     emptyIcon.translatesAutoresizingMaskIntoConstraints = NO;
-    [emptyIcon.heightAnchor constraintEqualToConstant:44].active = YES;
+    [emptyIcon.heightAnchor constraintEqualToConstant:48].active = YES;
 
     UILabel *emptyTitle = [UILabel new];
     emptyTitle.text = @"Mod Organizer Ready";
@@ -439,14 +441,14 @@ static NSString *FormatByteCount(uint64_t bytes) {
     emptyTitle.textAlignment = NSTextAlignmentCenter;
 
     UILabel *emptySub = [UILabel new];
-    emptySub.text = @"Each mod installs into its own isolated folder via virtual file system — your Skyrim Data folder stays clean. Higher-priority mods override lower ones.";
+    emptySub.text = @"Each mod installs into its own isolated folder via virtual file system (.zip / .7z / .rar) — your Skyrim Data folder stays clean. Higher-priority mods override lower ones.";
     emptySub.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
     emptySub.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
     emptySub.numberOfLines = 0;
     emptySub.textAlignment = NSTextAlignmentCenter;
 
     UIButton *browseBtn = [self makeToolbarPillWithTitle:@"Browse Nexus Mods" symbol:@"safari.fill" gold:YES action:@selector(openNexusTabTapped)];
-    UIButton *importBtn = [self makeToolbarPillWithTitle:@"Import Archive (.zip / .7z / .rar)" symbol:@"folder.badge.plus" gold:NO action:@selector(importArchiveTapped)];
+    UIButton *importBtn = [self makeToolbarPillWithTitle:@"Import Archive" symbol:@"folder.badge.plus" gold:NO action:@selector(importArchiveTapped)];
 
     UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[browseBtn, importBtn]];
     btnRow.axis = compact ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
@@ -588,6 +590,8 @@ static NSString *FormatByteCount(uint64_t bytes) {
     self.webView.backgroundColor = MO2BgColor();
     [self.webView addObserver:self forKeyPath:@"estimatedProgress" options:NSKeyValueObservingOptionNew context:NULL];
     [self.nexusContainer addSubview:self.webView];
+    [self.nexusContainer bringSubviewToFront:self.seBannerView];
+    [self.nexusContainer bringSubviewToFront:self.webLoadProgress];
 
     [NSLayoutConstraint activateConstraints:@[
         [webToolbar.topAnchor constraintEqualToAnchor:self.nexusContainer.topAnchor],
@@ -1014,26 +1018,39 @@ targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 - (void)nexusAPIKeyTapped {
     BOOL has = [FNVNexusAPI hasAPIKey];
     NSString *msg = has
-        ? @"Your personal Nexus API key is stored securely in the device-only iOS Keychain (used only for 1-click Mod Manager Downloads).\n\nNote: Manual Downloads work without any API key."
-        : @"Optional: paste your personal Nexus Mods API key (from Nexus Account -> API Keys) to enable 1-click Mod Manager Downloads.\n\nManual Downloads inside this browser always work for Free & Premium accounts without an API key.";
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Nexus Mods API Key"
+        ? @"You sign in directly on nexusmods.com inside Safari's sandboxed WebView — SKYgame never sees or stores your Nexus password.\n\nYour optional Personal API Key (for 1-click NXM downloads) is stored only in the device-only iOS Keychain."
+        : @"You sign in directly on nexusmods.com inside Apple's WKWebView — SKYgame never sees or stores your Nexus password.\n\nOptional: paste a Nexus Personal API key for 1-click NXM links (Manual Downloads always work without a key).";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Nexus Account & API Key"
                                                                    message:msg
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = has ? @"Enter new API key to replace" : @"Paste Nexus Personal API key";
+        tf.placeholder = has ? @"Enter new API key to replace" : @"Paste optional Personal API key";
         tf.secureTextEntry = YES;
         tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
         tf.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Sign Out & Clear Browser Data" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        (void)a;
+        [FNVNexusAPI clearAPIKey];
+        [self updateNexusKeyButtonAppearance];
+        NSSet<NSString *> *types = WKWebsiteDataStore.allWebsiteDataTypes;
+        [WKWebsiteDataStore.defaultDataStore removeDataOfTypes:types
+                                                 modifiedSince:NSDate.distantPast
+                                             completionHandler:^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self loadNexusURLString:@"https://www.nexusmods.com/skyrim"];
+            });
+        }];
+    }]];
     if (has) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"Clear Saved Key" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"Clear Saved API Key" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             (void)a;
             [FNVNexusAPI clearAPIKey];
             [self updateNexusKeyButtonAppearance];
         }]];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save API Key" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         (void)a;
         NSString *key = alert.textFields.firstObject.text ?: @"";
         if (key.length) {
@@ -1116,8 +1133,14 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
         return;
     }
     if (IsArchiveFilenameOrMIME(nil, nil, url)) {
-        [self capturePageModContextFromWebView];
-        decisionHandler(WKNavigationActionPolicyDownload);
+        if ([url.scheme.lowercaseString isEqualToString:@"https"]) {
+            [self capturePageModContextFromWebView];
+            decisionHandler(WKNavigationActionPolicyDownload);
+        } else {
+            decisionHandler(WKNavigationActionPolicyCancel);
+            [self presentSimpleAlertWithTitle:@"Insecure Download Blocked"
+                                   message:@"Only encrypted HTTPS mod downloads are permitted."];
+        }
         return;
     }
     decisionHandler(WKNavigationActionPolicyAllow);
@@ -1356,6 +1379,12 @@ completionHandler:(void (^)(NSURL * _Nullable))completionHandler {
 
 - (void)startURLDownloadFromMirror:(NSURL *)mirrorURL nexusModID:(NSInteger)modID nexusFileID:(NSInteger)fileID {
     if (self.activeWKDownload || self.activeURLDownloadTask) return;
+    if (![mirrorURL.scheme.lowercaseString isEqualToString:@"https"]) {
+        [self hideTransferCard];
+        [self presentSimpleAlertWithTitle:@"Insecure Mirror Blocked"
+                               message:@"Only encrypted HTTPS mirror URLs are permitted."];
+        return;
+    }
     self.pendingNexusModID = modID;
     self.pendingNexusFileID = fileID;
     __weak typeof(self) weakSelf = self;
