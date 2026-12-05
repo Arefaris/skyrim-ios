@@ -7,6 +7,7 @@ REQUIRED_HOOKS = frozenset({
     'register_papyrus',
     'scaleform_load_movie',
     'scaleform_translator',
+    'papyrus_error',
     'ui_message',
 })
 
@@ -50,6 +51,9 @@ def verify_exe(exe_path):
     ui_pos = _va_offset(sections, 0x00431B00)
     if ui_pos is None:
         raise ValueError('SKSE hook ui_message: entry 0x00431b00 outside executable sections')
+    err_pos = _va_offset(sections, 0x00C398A0)
+    if err_pos is None:
+        raise ValueError('SKSE hook papyrus_error: entry 0x00c398a0 outside executable sections')
 
 
 def instrument(content, enabled=True):
@@ -123,6 +127,19 @@ def instrument(content, enabled=True):
             raise ValueError('SKSE hook ui_message: pattern mismatch at 0x431b00')
         matched.add('ui_message')
         decls.append(b'void skse_hook_ui_message(CPU *);')
+
+    # Hook 4: Papyrus VM ErrorLogger::PostError entry (0x00c398a0)
+    err_re = re.compile(rb'(RT_ENTER\(0xc398a0u\);)(LOAD_ENTRY;)')
+    if b'RT_ENTER(0xc398a0u);' in content:
+        content, n = err_re.subn(
+            rb'\1skse_hook_papyrus_error(c);\2',
+            content,
+            count=1,
+        )
+        if n != 1:
+            raise ValueError('SKSE hook papyrus_error: pattern mismatch at 0xc398a0')
+        matched.add('papyrus_error')
+        decls.append(b'void skse_hook_papyrus_error(CPU *);')
 
     if decls:
         header_block = b'#include "rt.h"\n' + b'\n'.join(decls)

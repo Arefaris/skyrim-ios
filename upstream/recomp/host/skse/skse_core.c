@@ -226,6 +226,13 @@ void skse_vm_value_destroy(CPU *c, uint32_t vm_val) {
     skse_call_thiscall(c, TESV_VMVALUE_DESTROY, vm_val, 0, NULL);
 }
 
+uint32_t skse_rtti_cast(CPU *c, uint32_t ptr, uint32_t from_rtti, uint32_t to_rtti) {
+    if (!c || !MEM || ptr <= 0x10000u || ptr >= 0xF0000000u || !from_rtti || !to_rtti) return 0;
+    uint32_t args[5] = { ptr, 0u, from_rtti, to_rtti, 0u };
+    uint32_t res = skse_call_cdecl(c, TESV_RTDYNAMICCAST, 5, args);
+    return (res > 0x10000u && res < 0xF0000000u) ? res : 0u;
+}
+
 const char *skse_form_get_name(uint32_t form_ptr) {
     if (!form_ptr || !MEM) return "";
     // TESFullName component sits after TESForm (0x14 bytes) on TESObjectWEAP/ARMO/MISC/ALCH/INGR/BOOK/KEYM/SLGM/AMMO/NPC_/ACTI/CONT/DOOR/LIGH/STAT

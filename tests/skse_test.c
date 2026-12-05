@@ -75,7 +75,7 @@ void rt_trap(CPU *c, int code, uint32_t addr) {
 #define MOCK_RING_FORM_VA     0x01820100u
 
 /* Recorded Mock State */
-#define TEST_MAX_FNS 300
+#define TEST_MAX_FNS 600
 typedef struct {
     char cls[64];
     char name[64];
@@ -396,6 +396,27 @@ void rt_fallback(CPU *c, uint32_t a) {
             }
         }
         SETREG(c, R_EAX, 1u);
+    } else if (a == TESV_RTDYNAMICCAST) {
+        uint32_t ptr = ARG(c, 0);
+        uint32_t to_rtti = ARG(c, 3);
+        uint32_t out = 0u;
+        if (ptr && (to_rtti == TESV_RTTI_TESWeightForm || to_rtti == TESV_RTTI_MagicItem ||
+                    to_rtti == TESV_RTTI_TESLeveledList || to_rtti == TESV_RTTI_TESAttackDamageForm ||
+                    to_rtti == TESV_RTTI_TESFullName || to_rtti == TESV_RTTI_TESModel)) {
+            out = ptr + 0x200u; /* Mock subobject stored alongside form */
+        }
+        SETREG(c, R_EAX, out);
+    } else if (a == TESV_FORM_TO_KEYWORDFORM) {
+        uint32_t form = ARG(c, 0);
+        SETREG(c, R_EAX, form ? (form + 0x240u) : 0u);
+    } else if (a == TESV_QUEST_GETALIAS) {
+        uint32_t q = REG(c, R_ECX);
+        uint32_t aid = ARG(c, 0);
+        uint32_t entries = q ? G32(q + 0x30u) : 0u;
+        uint32_t cnt = q ? G32(q + 0x38u) : 0u;
+        RET(c, (entries && aid < cnt) ? G32(entries + aid * 4u) : 0u, 1);
+    } else if (a == TESV_OBJREF_GETDISPLAYNAME) {
+        RET(c, skse_guest_cstr("Mock Display Name"), 0);
     } else {
         fprintf(stderr, "Unexpected guest call %#x\n", a);
         abort();
@@ -761,6 +782,125 @@ int main(void) {
     assert(G32(dst_list + 0x1Cu) == 2u);
     assert(G32(dst_arr_buf + 0u) == MOCK_PLAYER_FORM_VA);
     assert(G32(dst_arr_buf + 4u) == MOCK_RING_FORM_VA);
+
+    /* 9. Phase 3: registered count >= 300, GameSetting, Form weight/keywords, Keyword, Armor, Weapon, Spell, Quest, Cell, LeveledItem */
+    assert(skse_papyrus_registered_count() >= 300u);
+
+    /* Mock GameSettingCollection NiTMap */
+    uint32_t gsc = gmalloc(0x130u), bkts = gmalloc(4u * 4u), gnode = gmalloc(12u), gset = gmalloc(12u);
+    P32(TESV_GAMESETTINGCOLL_PTR, gsc);
+    P32(gsc + 0x110u, 4u);
+    P32(gsc + 0x114u, bkts);
+    P32(bkts + 4u, gnode);
+    float gmst_v = 0.12f;
+    uint32_t gmst_bits = 0; memcpy(&gmst_bits, &gmst_v, 4);
+    P32(gset + 4u, gmst_bits);
+    P32(gnode + 4u, skse_guest_cstr("fArmorScalingFactor"));
+    P32(gnode + 8u, gset);
+    uint32_t g_name = make_vm_val_str("fArmorScalingFactor");
+    call_papyrus(&cpu, "Game", "GetGameSettingFloat", 0, 1, &g_name, res);
+    float got_g = 0.0f; memcpy(&got_g, MEM + res + 4, 4);
+    assert(G32(res) == SKSE_VM_FLOAT && fabsf(got_g - 0.12f) < 1e-4f);
+    float new_gmst = 0.15f; uint32_t ng_bits = 0; memcpy(&ng_bits, &new_gmst, 4);
+    uint32_t gset_val = gmalloc(8u); P32(gset_val, SKSE_VM_FLOAT); P32(gset_val + 4, ng_bits);
+    uint32_t gset_args[2] = { g_name, gset_val };
+    call_papyrus(&cpu, "Game", "SetGameSettingFloat", 0, 2, gset_args, gmalloc(8u));
+    call_papyrus(&cpu, "Game", "GetGameSettingFloat", 0, 1, &g_name, res);
+    memcpy(&got_g, MEM + res + 4, 4);
+    assert(fabsf(got_g - 0.15f) < 1e-4f);
+
+    /* Mock TESDataHandler Keyword array (formType 0x04) & Form.GetKeywords / Weight */
+    uint32_t dh = gmalloc(0x700u), kw_arr = gmalloc(8u), kw1 = gmalloc(0x20u);
+    P32(TESV_DATAHANDLER_PTR, dh);
+    MEM[kw1 + 0x12u] = 0x04u;
+    P32(kw1 + 0x14u, skse_guest_cstr("ArmorHeavy"));
+    P32(kw_arr, kw1);
+    P32(dh + 0x08u + 0x04u * 12u + 0u, kw_arr);
+    P32(dh + 0x08u + 0x04u * 12u + 8u, 1u);
+    uint32_t kw_name = make_vm_val_str("ArmorHeavy");
+    call_papyrus(&cpu, "Keyword", "GetKeyword", 0, 1, &kw_name, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == kw1);
+    uint32_t kw_val = make_vm_val_obj_handle(0x3001ULL, kw1);
+    call_papyrus(&cpu, "Keyword", "GetString", kw_val, 0, NULL, res);
+    assert(strcmp(GSTR(G32(res + 4)), "ArmorHeavy") == 0);
+
+    uint32_t ring_kwf = MOCK_RING_FORM_VA + 0x240u;
+    P32(ring_kwf + 4u, kw_arr);
+    P32(ring_kwf + 8u, 1u);
+    call_papyrus(&cpu, "Form", "GetNumKeywords", ring_self, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 1u);
+    call_papyrus(&cpu, "Form", "GetKeywords", ring_self, 0, NULL, res);
+    assert(G32(G32(res + 4) + 0x08u) == 1u);
+
+    uint32_t new_w = gmalloc(8u);
+    float wval = 4.5f; uint32_t wbits = 0; memcpy(&wbits, &wval, 4);
+    P32(new_w, SKSE_VM_FLOAT); P32(new_w + 4, wbits);
+    call_papyrus(&cpu, "Form", "SetWeight", ring_self, 1, &new_w, gmalloc(8u));
+    call_papyrus(&cpu, "Form", "GetWeight", ring_self, 0, NULL, res);
+    float got_w = 0.0f; memcpy(&got_w, MEM + res + 4, 4);
+    assert(fabsf(got_w - 4.5f) < 1e-4f);
+
+    /* Armor, Weapon, Spell, Quest, Cell, LeveledItem */
+    uint32_t arm = gmalloc(0x300u);
+    P32(arm + 0x110u, 3500u);
+    uint32_t arm_v = make_vm_val_obj_handle(0x3002ULL, arm);
+    call_papyrus(&cpu, "Armor", "GetArmorRating", arm_v, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 35u);
+
+    uint32_t weap = gmalloc(0x300u);
+    uint32_t weap_ad = weap + 0x200u;
+    P32(weap_ad + 4u, 22u);
+    MEM[weap + 0xF1u] = 1u; /* Sword */
+    float spd = 1.25f; uint32_t sbits = 0; memcpy(&sbits, &spd, 4); P32(weap + 0xD4u, sbits);
+    uint32_t weap_v = make_vm_val_obj_handle(0x3003ULL, weap);
+    call_papyrus(&cpu, "Weapon", "GetBaseDamage", weap_v, 0, NULL, res);
+    assert(G32(res + 4) == 22u);
+    call_papyrus(&cpu, "Weapon", "GetWeaponType", weap_v, 0, NULL, res);
+    assert(G32(res + 4) == 1u);
+    call_papyrus(&cpu, "Weapon", "GetSpeed", weap_v, 0, NULL, res);
+    float got_s = 0.0f; memcpy(&got_s, MEM + res + 4, 4);
+    assert(fabsf(got_s - 1.25f) < 1e-4f);
+
+    uint32_t spl = gmalloc(0x300u), mi = spl + 0x200u, effs = gmalloc(8u), eff0 = gmalloc(0x20u), eff1 = gmalloc(0x20u);
+    float mag0 = 15.0f, mag1 = 40.0f;
+    memcpy(MEM + eff0, &mag0, 4); memcpy(MEM + eff1, &mag1, 4);
+    P32(effs + 0, eff0); P32(effs + 4, eff1);
+    P32(mi + 0x34u, effs); P32(mi + 0x3Cu, 2u);
+    uint32_t spl_v = make_vm_val_obj_handle(0x3004ULL, spl);
+    call_papyrus(&cpu, "Spell", "GetNumEffects", spl_v, 0, NULL, res);
+    assert(G32(res + 4) == 2u);
+    call_papyrus(&cpu, "Spell", "GetCostliestEffectIndex", spl_v, 0, NULL, res);
+    assert(G32(res + 4) == 1u);
+
+    uint32_t qst = gmalloc(0x100u), al_arr = gmalloc(4u), al0 = gmalloc(0x20u);
+    P32(al0 + 4u, skse_guest_cstr("PlayerAlias"));
+    P32(al_arr, al0); P32(qst + 0x30u, al_arr); P32(qst + 0x38u, 1u);
+    uint32_t qst_v = make_vm_val_obj_handle(0x3005ULL, qst);
+    call_papyrus(&cpu, "Quest", "GetNumAliases", qst_v, 0, NULL, res);
+    assert(G32(res + 4) == 1u);
+    uint32_t al_nm = make_vm_val_str("PlayerAlias");
+    call_papyrus(&cpu, "Quest", "GetAliasByName", qst_v, 1, &al_nm, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == al0);
+
+    uint32_t ll_f = gmalloc(0x300u), ll = ll_f + 0x200u, ll_e = gmalloc(12u);
+    P32(ll_e + 0u, MOCK_RING_FORM_VA);
+    P32(ll_e + 4u, (10u << 16) | 3u); /* lvl=10, count=3 */
+    P32(ll + 4u, ll_e); MEM[ll + 8u] = 25u; MEM[ll + 10u] = 1u;
+    uint32_t ll_v = make_vm_val_obj_handle(0x3006ULL, ll_f);
+    call_papyrus(&cpu, "LeveledItem", "GetNumForms", ll_v, 0, NULL, res);
+    assert(G32(res + 4) == 1u);
+    uint32_t z_idx = make_vm_val_int(0);
+    call_papyrus(&cpu, "LeveledItem", "GetNthForm", ll_v, 1, &z_idx, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == MOCK_RING_FORM_VA);
+    call_papyrus(&cpu, "LeveledItem", "GetNthLevel", ll_v, 1, &z_idx, res);
+    assert(G32(res + 4) == 10u);
+
+    /* papyrus_error hook */
+    uint32_t err_sp = 0x01F00000u - 16u;
+    P32(err_sp + 4u, skse_guest_cstr("Unbound native function \"Foo\" called"));
+    SETREG(&cpu, R_ESP, err_sp);
+    skse_hook_papyrus_error(&cpu);
+    SETREG(&cpu, R_ESP, saved_esp);
 
     printf("skse_test: ALL CHECKS PASSED\n");
     free(MEM);

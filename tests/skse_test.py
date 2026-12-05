@@ -14,7 +14,7 @@ import skse_hooks
 
 
 def test_hook_injector():
-    # 1. Valid synthetic TU fragments for all 4 required hooks
+    # 1. Valid synthetic TU fragments for all 5 required hooks
     sample = (
         b'#include "rt.h"\n'
         b'void fn_a(CPU *c) {\n'
@@ -30,6 +30,9 @@ def test_hook_injector():
         b'void fn_c(CPU *c) {\n'
         b'    RT_ENTER(0x431b00u);LOAD_ENTRY;\n'
         b'}\n'
+        b'void fn_d(CPU *c) {\n'
+        b'    RT_ENTER(0xc398a0u);LOAD_ENTRY;\n'
+        b'}\n'
     )
     noop_out, noop_matched = skse_hooks.instrument(sample, enabled=False)
     assert noop_out == sample and noop_matched == set(), 'enabled=False must be a no-op'
@@ -40,9 +43,11 @@ def test_hook_injector():
     assert b'SAVE_REGS;skse_hook_scaleform_load_movie(c);g_926020(c);' in out
     assert b'g_a64f50(c);skse_hook_scaleform_translator(c);LOAD_REGS;' in out
     assert b'RT_ENTER(0x431b00u);skse_hook_ui_message(c);LOAD_ENTRY;' in out
+    assert b'RT_ENTER(0xc398a0u);skse_hook_papyrus_error(c);LOAD_ENTRY;' in out
     assert b'void skse_hook_register_papyrus(CPU *);' in out
     assert b'void skse_hook_scaleform_load_movie(CPU *);' in out
     assert b'void skse_hook_scaleform_translator(CPU *);' in out
+    assert b'void skse_hook_papyrus_error(CPU *);' in out
     assert b'void skse_hook_ui_message(CPU *);' in out
 
     # 2. Malformed anchor must fail fast rather than silently skipping

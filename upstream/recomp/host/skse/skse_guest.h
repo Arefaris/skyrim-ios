@@ -79,6 +79,36 @@
 #define TESV_PARSE_TRANSLATION     0x00A64F50u  // __thiscall translator (buf) RET 0x4
 #define TESV_FORMLIST_GETAT        0x004FAD60u  // __thiscall BGSListForm (uint32_t idx) RET 0x4
 #define TESV_FORMLIST_ADDFORM      0x004FB380u  // __thiscall BGSListForm (TESForm *form) cdecl/thiscall
+#define TESV_RTDYNAMICCAST         0x00F51DAEu  // __cdecl (ptr, 0, from_rtti, to_rtti, 0)
+#define TESV_GAMESETTINGCOLL_PTR   0x012E7164u  // *(GameSettingCollection**) (NiTMap at +0x10C)
+#define TESV_FORM_TO_KEYWORDFORM   0x0044B2D0u  // __cdecl (TESForm*) -> BGSKeywordForm*
+#define TESV_OBJREF_GETDISPLAYNAME 0x004DE820u  // __thiscall (TESObjectREFR*) -> const char*
+#define TESV_QUEST_GETALIAS        0x0056B6F0u  // __thiscall (TESQuest*, uint32_t id) -> BGSBaseAlias*
+
+// Verified MSVC RTTI TypeDescriptor addresses (TESV.exe 1.9.32.0.8)
+#define TESV_RTTI_TESForm          0x0123B000u
+#define TESV_RTTI_TESWeightForm    0x0123B1A4u
+#define TESV_RTTI_TESValueForm     0x0123BB58u
+#define TESV_RTTI_TESFullName      0x0123B0D8u
+#define TESV_RTTI_BGSKeywordForm   0x0123B0F4u
+#define TESV_RTTI_TESContainer     0x0123F178u
+#define TESV_RTTI_TESSpellList     0x0123F0C4u
+#define TESV_RTTI_TESEnchantableForm 0x0123BABCu
+#define TESV_RTTI_TESBipedModelForm 0x0123DEECu
+#define TESV_RTTI_MagicItem        0x0123B088u
+#define TESV_RTTI_TESLeveledList   0x0123F13Cu
+#define TESV_RTTI_TESModel         0x0123B138u
+#define TESV_RTTI_TESAttackDamageForm 0x0123F194u
+#define TESV_RTTI_TESObjectARMO    0x0123EFE8u
+#define TESV_RTTI_TESObjectWEAP    0x0123EAFCu
+#define TESV_RTTI_TESRace          0x0123FBA0u
+#define TESV_RTTI_TESNPC           0x0123EA40u
+#define TESV_RTTI_Actor            0x0123EA2Cu
+#define TESV_RTTI_TESObjectREFR    0x0123D0BCu
+#define TESV_RTTI_TESQuest         0x0123D12Cu
+#define TESV_RTTI_TESObjectCELL    0x0123D880u
+#define TESV_RTTI_EffectSetting    0x0123B6F0u
+#define TESV_RTTI_BGSKeyword       0x0123D1B4u
 
 // Papyrus VMValue types
 enum {
@@ -132,6 +162,7 @@ uint32_t skse_vm_create_array(CPU *c, uint32_t elem_type, uint32_t len);
 void     skse_vm_value_assign(CPU *c, uint32_t dst_vm_val, uint32_t src_vm_val);
 void     skse_vm_value_destroy(CPU *c, uint32_t vm_val);
 const char *skse_form_get_name(uint32_t form_ptr);
+uint32_t skse_rtti_cast(CPU *c, uint32_t ptr, uint32_t from_rtti, uint32_t to_rtti);
 
 // Shared Menu/GFx lookup
 uint32_t skse_get_movie_view(CPU *c, const char *menu_name);
@@ -144,4 +175,5 @@ void rt_skse_call(CPU *c, uint32_t a);
 void skse_hook_register_papyrus(CPU *c);
 void skse_hook_scaleform_load_movie(CPU *c);
 void skse_hook_scaleform_translator(CPU *c);
+void skse_hook_papyrus_error(CPU *c);
 void skse_hook_ui_message(CPU *c);
