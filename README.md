@@ -17,8 +17,13 @@ A native `arm64` iOS and iPadOS port of **The Elder Scrolls V: Skyrim** (32-bit 
 ## Features
 
 - **Built-in iOS Launcher & Auto-Unpacker (`SKYgame`):**
-  - Supports **two installation methods**: copy your own PC Skyrim installation via Files / Finder / USB, or sign in via Steam QR code directly in the launcher to download your owned Steam depots.
+  - Supports **two installation methods**: copy your own PC Skyrim installation via Files / Finder / USB, or sign in via Steam (**Password + Steam Guard** or **QR Code**) directly in the launcher to download your owned Steam depots.
   - Built-in **SteamStub v2.1 unpacker** automatically unpacks `TESV.exe` on-device when needed and verifies executable integrity.
+- **Built-In Mod Organizer (MO2-Style VFS) & Nexus Mods Browser:**
+  - Non-destructive **Win32 Virtual File System (`mod_vfs.c`)** inside the host shim keeps each mod isolated under `Mods/mods/` so vanilla `Data/` stays untouched; higher-priority mods win file conflicts cleanly without overwriting originals.
+  - Built-in **Nexus Mods Browser** (`WKWebView`): browse Skyrim LE mods directly in the **Mods** menu and tap **Manual Download** (or `nxm://` with an optional Keychain-stored Nexus API key) to download `.zip`, `.7z`, and `.rar` archives automatically.
+  - Step-by-step **FOMOD Installer Wizard** (`fomod/ModuleConfig.xml`) with preview images, option descriptions, and conditional flags, plus smart `Data/` root detection.
+  - **Load Order & Conflict Inspector:** reorder mod priority and `.esm`/`.esp` plugins, topological **Auto-Sort** from TES4 `MAST` headers, missing-master warnings, Skyrim SE / SKSE DLL compatibility warnings, and per-mod file conflict inspection.
 - **Direct BC1–BC5 → Hardware ASTC 4×4 Texture Pipeline & On-Device Cache:**
   - Apple GPUs without native desktop BC texture compression (such as **iPad A16**) transcode `DXT1/3/5`, `ATI1` (`BC4`), and `ATI2` (`BC5` normal maps) directly into hardware **`MTLPixelFormatASTC_4x4_LDR`** instead of decompressing to uncompressed RGBA8 in RAM.
   - At first launch on non-BC GPUs, the launcher builds a deduplicated **on-device ASTC disk cache** (`UserDocuments/textures_astc.cache`) from your BSA / DDS archives in parallel (with a progress bar and **Skip for Now** option), cutting runtime texture stalls and keeping memory footprint low.
@@ -142,6 +147,7 @@ bash tests/run.sh                           # host probe: guest map, D3D COM, in
 python3 tests/ios_layout_test.py            # touch layout, profiles, settings, INI presets
 python3 tests/world_state_test.py           # world/load-screen/menu state transitions (+35 mutants)
 python3 tests/ios_launcher_test.py          # Steam proto/VDF/LZMA/AES, SteamStub, Cloud planner, Shader prewarm
+python3 tests/ios_mods_test.py              # MO2 VFS + Win32 file shims, libarchive, FOMOD, TES4 plugins, UI
 python3 tests/astc_transcode_test.py        # real Metal GPU BC1-BC5 -> ASTC 4x4 & BSA cache tests
 python3 tests/async_pipeline_test.py        # Metal synchronous pipeline compile & sharded binary archive
 python3 tests/movie_draw_test.py            # movie FVF draw & Metal perf counters

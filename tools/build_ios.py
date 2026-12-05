@@ -100,6 +100,12 @@ def main():
         sources += [I/f for f in (
             'FNVLauncherViewController.m',
             'FNVShaderPrewarm.m',
+            'mods/FNVModArchive.m',
+            'mods/FNVFomodParser.m',
+            'mods/FNVModManager.m',
+            'mods/FNVNexusAPI.m',
+            'mods/FNVFomodWizardViewController.m',
+            'mods/FNVModOrganizerViewController.m',
             'steam/FNVProtobuf.c',
             'steam/FNVSteamVDF.c',
             'steam/FNVLzmaDec.c',
@@ -194,7 +200,7 @@ def main():
             compiled_source=source
             if matched:
                 compiled_source=tmp/('probe-'+source.name);compiled_source.write_bytes(content)
-            flags=[args.opt,'-I',str(H),'-I',str(R),'-I',str(I),'-I',str(I/'steam')]
+            flags=[args.opt,'-I',str(H),'-I',str(R),'-I',str(I),'-I',str(I/'steam'),'-I',str(I/'mods')]
             if codec:flags+=['-DFNV_HAVE_VORBIS','-I',str(codec/'include')]
             if ffmpeg and source.name=='xaudio2.c':flags+=['-DSKYRIM_HAVE_FFMPEG','-I',str(ffmpeg/'include')]
             if source.suffix=='.m': flags.append('-fobjc-arc')
@@ -220,9 +226,11 @@ def main():
             print(f'PASS: compiled {len(objects)} public game-host sources; no game inputs or package')
             return
         frameworks=['Foundation','UIKit','Metal','MetalFX','QuartzCore','CoreGraphics','CoreImage','AVFoundation','CoreVideo','CoreMedia','ImageIO','UniformTypeIdentifiers','Security']
+        if not probe: frameworks.append('WebKit')
         libraries=[str(codec/'lib'/('lib'+n+'.a')) for n in ['vorbisfile','vorbis','ogg']] if codec else []
         if ffmpeg:libraries+=[str(ffmpeg/'lib'/('lib'+n+'.a')) for n in ['avcodec','swresample','avutil']]
-        run(base+objects+libraries+['-lz']+[v for f in frameworks for v in ('-framework',f)]+['-o',str(bindir/name)])
+        extra_libs=['-lz'] + ([] if probe else ['-larchive'])
+        run(base+objects+libraries+extra_libs+[v for f in frameworks for v in ('-framework',f)]+['-o',str(bindir/name)])
         bg=I/'Assets'/'LauncherBackground.jpg'
         if not probe and bg.is_file():
             res_dir=(app/'Contents'/'Resources') if args.catalyst else app
@@ -266,7 +274,9 @@ def main():
                       'UISceneConfigurations': {'UIWindowSceneSessionRoleApplication': [
                           {'UISceneConfigurationName': 'Default Configuration',
                            'UISceneDelegateClassName': 'App'}]}})
-        if not probe: info['FNVExecutableSHA256']=digest(args.exe)
+        if not probe:
+            info['FNVExecutableSHA256']=digest(args.exe)
+            info['CFBundleURLTypes']=[{'CFBundleURLName':'dev.fnvshim.skygame.nxm','CFBundleURLSchemes':['nxm']}]
         info.update(icon_info)
         info['FNVHybridCameraSites']=[hex(site) for site in sorted(hybrid)]
         try:

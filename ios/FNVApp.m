@@ -11,6 +11,8 @@
 #ifndef FNV_PROBE
 #import "FNVLauncherViewController.h"
 #import "FNVSteamCloud.h"
+#import "FNVModManager.h"
+#import "FNVModOrganizerViewController.h"
 #endif
 #import <CommonCrypto/CommonDigest.h>
 #include <pthread.h>
@@ -132,21 +134,10 @@ static void FNVPrepareGameDirectory(NSURL *root) {
     NSURL *userDir = [root URLByAppendingPathComponent:@"UserDocuments" isDirectory:YES];
     NSString *localSkyrimDir = [userDir.path stringByAppendingPathComponent:@"LocalAppData/Skyrim"];
     [fm createDirectoryAtPath:localSkyrimDir withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSString *pluginsTxt = [localSkyrimDir stringByAppendingPathComponent:@"plugins.txt"];
-    if (![fm fileExistsAtPath:pluginsTxt]) {
-        NSMutableArray<NSString *> *plugins = [NSMutableArray array];
-        NSArray<NSString *> *knownOrder = @[
-            @"Skyrim.esm", @"Update.esm", @"Dawnguard.esm", @"HearthFires.esm", @"Dragonborn.esm",
-            @"HighResTexturePack01.esp", @"HighResTexturePack02.esp", @"HighResTexturePack03.esp",
-        ];
-        NSString *dataDir = [root URLByAppendingPathComponent:@"Data"].path;
-        for (NSString *p in knownOrder)
-            if ([fm fileExistsAtPath:[dataDir stringByAppendingPathComponent:p]]) [plugins addObject:p];
-        if (plugins.count > 0)
-            [[[plugins componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"]
-                writeToFile:pluginsTxt atomically:YES encoding:NSISOLatin1StringEncoding error:NULL];
-        fprintf(stderr, "[plugins] wrote %lu entries\n", (unsigned long)plugins.count);
-    }
+
+    FNVModManager *modMgr = [FNVModManager shared];
+    [modMgr configureWithGameRoot:root];
+    [modMgr syncPluginsTxtAndIni];
 
     NSString *myGamesDir = [userDir.path stringByAppendingPathComponent:@"My Games/Skyrim"];
     [fm createDirectoryAtPath:myGamesDir withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -408,6 +399,7 @@ static uint16_t fnv_key_button(long code) {
     fnv_use_analog(1);
 
     FNVPrepareGameDirectory(root);
+    [[FNVModManager shared] applyToVFS];
 
     NSString *prefs = FNVPrefsPathForGameRoot(root);
     FNVSettingsConfigureDisplay(self.nativeSize, prefs, root.path);
@@ -499,6 +491,7 @@ static uint16_t fnv_key_button(long code) {
     BOOL readyAtLaunch = (FNVLauncherInspectGameRoot(root, expected, NULL) == FNVLauncherGameStateReady);
     if (readyAtLaunch) {
         FNVPrepareGameDirectory(root);
+    [[FNVModManager shared] applyToVFS];
         FNVSettingsPrepareLauncher(native, FNVPrefsPathForGameRoot(root), root.path);
     }
 
@@ -552,6 +545,34 @@ static uint16_t fnv_key_button(long code) {
 #endif
     setActive(YES);
 }
+#ifndef FNV_PROBE
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
+    (void)scene;
+    if (self.gameStarted || !self.gameRoot || !self.window.rootViewController) return;
+    for (UIOpenURLContext *ctx in URLContexts) {
+        NSURL *url = ctx.URL;
+        if ([url.scheme caseInsensitiveCompare:@"nxm"] != NSOrderedSame) continue;
+        UIViewController *top = self.window.rootViewController;
+        while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
+            top = top.presentedViewController;
+        }
+        if ([top isKindOfClass:UINavigationController.class]) {
+            UIViewController *rootVC = ((UINavigationController *)top).viewControllers.firstObject;
+            if ([rootVC isKindOfClass:FNVModOrganizerViewController.class]) {
+                [(FNVModOrganizerViewController *)rootVC handleIncomingNXMURL:url];
+                return;
+            }
+        }
+        FNVModOrganizerViewController *mods = [[FNVModOrganizerViewController alloc] initWithGameRoot:self.gameRoot];
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:mods];
+        nav.modalPresentationStyle = UIModalPresentationFullScreen;
+        [self.window.rootViewController presentViewController:nav animated:YES completion:^{
+            [mods handleIncomingNXMURL:url];
+        }];
+        return;
+    }
+}
+#endif
 @end
 
 int main(int argc, char **argv) {

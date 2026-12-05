@@ -11,6 +11,18 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include "shims.h"
+#include "mod_vfs.h"
+
+__attribute__((weak)) int mod_vfs_is_active(void) { return 0; }
+__attribute__((weak)) int mod_vfs_extract_data_rel(const char *path, char *rel_out, size_t rel_cap) {
+    (void)path; (void)rel_out; (void)rel_cap; return 0;
+}
+__attribute__((weak)) int mod_vfs_resolve(const char *rel_path, char *out_path, size_t out_cap, time_t *out_virtual_mtime) {
+    (void)rel_path; (void)out_path; (void)out_cap; (void)out_virtual_mtime; return 0;
+}
+__attribute__((weak)) const ModVFSDirEntry *mod_vfs_dir_entries(const char *rel_dir, size_t *out_count) {
+    (void)rel_dir; if (out_count) *out_count = 0; return NULL;
+}
 
 // Timed in shims_sync.c, so that a thread sitting in read() appears in the frame report beside
 // the threads sitting in a wait. Every read the game makes of its archives comes through here.
@@ -57,14 +69,14 @@ static void existing_path_case(const char *path,char *out,size_t n) {
     snprintf(out,n,"%s",result);
 }
 
-void host_path(const char *win, char *out, size_t n) {
-    if (!n) return;
-    if (!win) { out[0]=0; return; }
+static void win_to_tmp(const char *win, char *tmp, size_t tmp_cap) {
+    if (!tmp_cap) return;
+    if (!win) { tmp[0] = 0; return; }
     const char *root = getenv("SKYRIM_ROOT");
     if (!root || !root[0]) root = getenv("FNV_ROOT");
     const char *user_dir = getenv("SKYRIM_USER_DIR");
     if (!user_dir || !user_dir[0]) user_dir = getenv("FNV_USER_DIR");
-    char tmp[1024]; size_t k = 0;
+    size_t k = 0;
     const char *p = win;
     if (p[0] && p[1] == ':') {                         // "C:\Games\Skyrim\Data\x" -> root + rest
         p += 2;
@@ -77,21 +89,39 @@ void host_path(const char *win, char *out, size_t n) {
             (!p[13] || p[13] == '\\' || p[13] == '/')) {
             p += 13;
             if (*p == '\\' || *p == '/') p++;
-            k = (size_t)snprintf(tmp, sizeof tmp, *p ? "%s/" : "%s", user_dir);
+            k = (size_t)snprintf(tmp, tmp_cap, *p ? "%s/" : "%s", user_dir);
         } else {
-            k = (size_t)snprintf(tmp, sizeof tmp, "%s/", root ? root : ".");
+            k = (size_t)snprintf(tmp, tmp_cap, "%s/", root ? root : ".");
         }
-        if (k>=sizeof tmp) k=sizeof tmp-1;
+        if (k>=tmp_cap) k=tmp_cap-1;
     } else if (user_dir && user_dir[0] && !strncasecmp(p, "UserDocuments", 13) &&
                (!p[13] || p[13] == '\\' || p[13] == '/')) {
         p += 13;
         if (*p == '\\' || *p == '/') p++;
-        k = (size_t)snprintf(tmp, sizeof tmp, *p ? "%s/" : "%s", user_dir);
-        if (k>=sizeof tmp) k=sizeof tmp-1;
+        k = (size_t)snprintf(tmp, tmp_cap, *p ? "%s/" : "%s", user_dir);
+        if (k>=tmp_cap) k=tmp_cap-1;
     }
-    for (; *p && k < sizeof tmp - 1; p++) tmp[k++] = *p == '\\' ? '/' : *p;
+    for (; *p && k < tmp_cap - 1; p++) tmp[k++] = *p == '\\' ? '/' : *p;
     tmp[k] = 0;
+}
+
+static void host_path_with_mtime(const char *win, char *out, size_t n, time_t *out_mtime) {
+    if (out_mtime) *out_mtime = 0;
+    if (!n) return;
+    if (!win) { out[0]=0; return; }
+    char tmp[1024];
+    win_to_tmp(win, tmp, sizeof tmp);
+    if (mod_vfs_is_active()) {
+        char rel[1024];
+        if (mod_vfs_extract_data_rel(tmp, rel, sizeof rel)) {
+            if (mod_vfs_resolve(rel, out, n, out_mtime)) return;
+        }
+    }
     existing_path_case(tmp,out,n);
+}
+
+void host_path(const char *win, char *out, size_t n) {
+    host_path_with_mtime(win, out, n, NULL);
 }
 
 void w2a(uint32_t w, char *out, size_t n) {
@@ -104,7 +134,7 @@ uint32_t wlen(uint32_t w) { uint32_t i = 0; uint16_t ch; for (;; i++) { memcpy(&
 static int trace_files(void) { static int t = -1; if (t < 0) t = getenv("FNV_TRACE_FILES") != NULL; return t; }
 
 // ---- files -----------------------------------------------------------------------------------
-typedef struct { int fd; } FileObj;
+typedef struct { int fd; time_t virtual_mtime; } FileObj;
 
 void file_close_obj(void *obj) {
     FileObj *f = obj;
@@ -114,7 +144,8 @@ void file_close_obj(void *obj) {
 }
 
 static uint32_t open_file(const char *winpath, uint32_t access, uint32_t disp) {
-    char path[1024]; host_path(winpath, path, sizeof path);
+    char path[1024]; time_t vmtime = 0;
+    host_path_with_mtime(winpath, path, sizeof path, &vmtime);
     int fl = 0;
     if ((access & 0x40000000u) && (access & 0x80000000u)) fl = O_RDWR;
     else if (access & 0x40000000u) fl = O_WRONLY;
@@ -136,6 +167,7 @@ static uint32_t open_file(const char *winpath, uint32_t access, uint32_t disp) {
     FileObj *f = malloc(sizeof *f);
     if (!f) { close(fd); SETERR(8); return 0xFFFFFFFFu; }
     f->fd = fd;
+    f->virtual_mtime = vmtime;
     uint32_t h = handle_new(H_FILE, f);
     if (!h) { close(fd); free(f); SETERR(4); return 0xFFFFFFFFu; }
     return h;
@@ -189,7 +221,8 @@ SHIM(PeekNamedPipe) { SETERR(6); RET(c, 0, 6); }
 SHIM(GetFileTime) {
     FileObj *f = fobj(ARG(c, 0)); struct stat st;
     if (!f || fstat(f->fd, &st)) { SETERR(6); RET(c, 0, 4); return; }
-    uint64_t ct = unix_to_ft(st.st_mtime), at = unix_to_ft(st.st_atime), wt = unix_to_ft(st.st_mtime);
+    time_t mtime = f->virtual_mtime ? f->virtual_mtime : st.st_mtime;
+    uint64_t ct = unix_to_ft(mtime), at = unix_to_ft(st.st_atime), wt = unix_to_ft(mtime);
     if (ARG(c, 1)) memcpy(MEM + ARG(c, 1), &ct, 8);
     if (ARG(c, 2)) memcpy(MEM + ARG(c, 2), &at, 8);
     if (ARG(c, 3)) memcpy(MEM + ARG(c, 3), &wt, 8);
@@ -254,11 +287,13 @@ SHIM(GetFileAttributesA) {
     RET(c, S_ISDIR(st.st_mode) ? 0x10 : 0x80, 1);
 }
 SHIM(GetFileAttributesExA) {
-    char p[1024]; host_path(GSTR(ARG(c, 0)), p, sizeof p); uint32_t out = ARG(c, 2); struct stat st;
+    char p[1024]; time_t vmtime = 0;
+    host_path_with_mtime(GSTR(ARG(c, 0)), p, sizeof p, &vmtime);
+    uint32_t out = ARG(c, 2); struct stat st;
     if (!out || stat(p, &st)) { SETERR(2); RET(c, 0, 3); return; }
     memset(MEM + out, 0, 36);
     P32(out, S_ISDIR(st.st_mode) ? 0x10 : 0x80);
-    uint64_t ft = unix_to_ft(st.st_mtime);
+    uint64_t ft = unix_to_ft(vmtime ? vmtime : st.st_mtime);
     memcpy(MEM + out + 4, &ft, 8); memcpy(MEM + out + 12, &ft, 8); memcpy(MEM + out + 20, &ft, 8);
     P32(out + 28, (uint32_t)((uint64_t)st.st_size >> 32)); P32(out + 32, (uint32_t)st.st_size);
     RET(c, 1, 3);
@@ -297,30 +332,79 @@ SHIM(CompareFileTime) {
 }
 
 // ---- FindFirstFile / FindNextFile ------------------------------------------------------------
-typedef struct { DIR *d; char dir[1024]; char pat[256]; } FindObj;
+typedef struct {
+    DIR *d;
+    char dir[1024];
+    char pat[256];
+    const ModVFSDirEntry *vfs_entries;
+    size_t vfs_count;
+    size_t vfs_idx;
+} FindObj;
+
+static int find_fill_entry(const char *name, const char *full_path, time_t vmtime, uint32_t out) {
+    struct stat st;
+    if (stat(full_path, &st)) return 0;
+    memset(MEM + out, 0, 320);
+    P32(out, S_ISDIR(st.st_mode) ? 0x10 : 0x80);
+    uint64_t ft = unix_to_ft(vmtime ? vmtime : st.st_mtime);
+    memcpy(MEM + out + 4, &ft, 8); memcpy(MEM + out + 12, &ft, 8); memcpy(MEM + out + 20, &ft, 8);
+    P32(out + 28, (uint32_t)((uint64_t)st.st_size >> 32)); P32(out + 32, (uint32_t)st.st_size);
+    snprintf((char *)MEM + out + 44, 260, "%s", name);
+    return 1;
+}
+
 static int find_fill(FindObj *f, uint32_t out) {
+    if (f->vfs_entries) {
+        while (f->vfs_idx < f->vfs_count) {
+            const ModVFSDirEntry *ve = &f->vfs_entries[f->vfs_idx++];
+            if (fnmatch(f->pat, ve->name, FNM_CASEFOLD)) continue;
+            if (find_fill_entry(ve->name, ve->real_path, ve->virtual_mtime, out)) return 1;
+        }
+        return 0;
+    }
     struct dirent *e;
-    while ((e = readdir(f->d))) {
+    while (f->d && (e = readdir(f->d))) {
         if (e->d_name[0] == '.' && e->d_name[1] == '_') continue;     // exFAT AppleDouble junk
         if (fnmatch(f->pat, e->d_name, FNM_CASEFOLD)) continue;
         char full[1400]; snprintf(full, sizeof full, "%s/%s", f->dir, e->d_name);
-        struct stat st; if (stat(full, &st)) continue;
-        memset(MEM + out, 0, 320);
-        P32(out, S_ISDIR(st.st_mode) ? 0x10 : 0x80);
-        uint64_t ft = ((uint64_t)st.st_mtime + 11644473600ull) * 10000000ull;
-        memcpy(MEM + out + 4, &ft, 8); memcpy(MEM + out + 12, &ft, 8); memcpy(MEM + out + 20, &ft, 8);
-        P32(out + 28, (uint32_t)((uint64_t)st.st_size >> 32)); P32(out + 32, (uint32_t)st.st_size);
-        snprintf((char *)MEM + out + 44, 260, "%s", e->d_name);
-        return 1;
+        if (find_fill_entry(e->d_name, full, 0, out)) return 1;
     }
     return 0;
 }
+
 SHIM(FindFirstFileA) {
-    char p[1024]; host_path(GSTR(ARG(c, 0)), p, sizeof p);
+    const char *win = GSTR(ARG(c, 0));
+    char raw[1024];
+    win_to_tmp(win, raw, sizeof raw);
     FindObj *f = calloc(1, sizeof *f);
-    char *slash = strrchr(p, '/');
-    if (slash) { *slash = 0; snprintf(f->dir, sizeof f->dir, "%s", p[0] ? p : "/"); snprintf(f->pat, sizeof f->pat, "%s", slash + 1); }
-    else { snprintf(f->dir, sizeof f->dir, "."); snprintf(f->pat, sizeof f->pat, "%s", p); }
+    char *slash = strrchr(raw, '/');
+    char dir_raw[1024];
+    if (slash) {
+        *slash = 0;
+        snprintf(dir_raw, sizeof dir_raw, "%s", raw[0] ? raw : "/");
+        snprintf(f->pat, sizeof f->pat, "%s", slash + 1);
+    } else {
+        snprintf(dir_raw, sizeof dir_raw, ".");
+        snprintf(f->pat, sizeof f->pat, "%s", raw);
+    }
+
+    if (mod_vfs_is_active()) {
+        char rel_dir[1024];
+        if (mod_vfs_extract_data_rel(dir_raw, rel_dir, sizeof rel_dir)) {
+            size_t count = 0;
+            const ModVFSDirEntry *entries = mod_vfs_dir_entries(rel_dir, &count);
+            if (entries) {
+                f->vfs_entries = entries;
+                f->vfs_count = count;
+                f->vfs_idx = 0;
+                if (!find_fill(f, ARG(c, 1))) { free(f); SETERR(2); RET(c, 0xFFFFFFFFu, 2); return; }
+                RET(c, handle_new(H_FIND, f), 2);
+                return;
+            }
+        }
+    }
+
+    existing_path_case(dir_raw, f->dir, sizeof f->dir);
     f->d = opendir(f->dir);
     if (!f->d || !find_fill(f, ARG(c, 1))) { if (f->d) closedir(f->d); free(f); SETERR(2); RET(c, 0xFFFFFFFFu, 2); return; }
     RET(c, handle_new(H_FIND, f), 2);
@@ -331,7 +415,7 @@ SHIM(FindNextFileA) {
     if (!ok) SETERR(18);    // ERROR_NO_MORE_FILES
     RET(c, ok, 2);
 }
-SHIM(FindClose) { FindObj *f = handle_get(ARG(c, 0), H_FIND); if (f) { closedir(f->d); free(f); handle_close(ARG(c, 0)); } RET(c, 1, 1); }
+SHIM(FindClose) { FindObj *f = handle_get(ARG(c, 0), H_FIND); if (f) { if (f->d) closedir(f->d); free(f); handle_close(ARG(c, 0)); } RET(c, 1, 1); }
 
 // ---- INI profile functions (Skyrim.ini & friends) ----------------------------------------------
 static int ini_get(const char *file, const char *sec, const char *key, char *out, size_t n) {

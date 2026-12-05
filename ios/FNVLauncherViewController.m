@@ -8,6 +8,8 @@
 #import "FNVSteamAuthStore.h"
 #import "FNVSteamCloud.h"
 #import "FNVShaderPrewarm.h"
+#import "FNVModManager.h"
+#import "FNVModOrganizerViewController.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
@@ -126,120 +128,6 @@ UIImage *FNVQRCodeImageForString(NSString *content, CGFloat dimension) {
 @implementation FNVLauncherGradientView
 + (Class)layerClass { return CAGradientLayer.class; }
 - (CAGradientLayer *)gradientLayer { return (CAGradientLayer *)self.layer; }
-@end
-
-#pragma mark - Mods Placeholder Modal
-
-@interface FNVModsPlaceholderViewController : UITableViewController
-@property (nonatomic, copy) NSURL *gameRoot;
-@property (nonatomic, copy) NSArray<NSString *> *detectedPlugins;
-@end
-
-@implementation FNVModsPlaceholderViewController
-
-- (instancetype)initWithGameRoot:(NSURL *)gameRoot {
-    self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) {
-        _gameRoot = [gameRoot copy];
-    }
-    return self;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"Mods";
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                                      target:self
-                                                      action:@selector(closeTapped)];
-    [self scanDataPlugins];
-}
-
-- (void)closeTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)scanDataPlugins {
-    NSURL *dataDir = [self.gameRoot URLByAppendingPathComponent:@"Data" isDirectory:YES];
-    NSArray<NSString *> *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dataDir.path error:NULL];
-    NSMutableArray<NSString *> *plugins = [NSMutableArray array];
-    for (NSString *name in items) {
-        NSString *lower = name.lowercaseString;
-        if ([lower hasSuffix:@".esm"] || [lower hasSuffix:@".esp"]) {
-            [plugins addObject:name];
-        }
-    }
-    NSArray<NSString *> *officialOrder = @[
-        @"Skyrim.esm", @"Update.esm", @"Dawnguard.esm", @"HearthFires.esm", @"Dragonborn.esm",
-        @"HighResTexturePack01.esp", @"HighResTexturePack02.esp", @"HighResTexturePack03.esp"
-    ];
-    [plugins sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-        NSUInteger ia = [officialOrder indexOfObject:a];
-        NSUInteger ib = [officialOrder indexOfObject:b];
-        if (ia != NSNotFound && ib != NSNotFound) return ia < ib ? NSOrderedAscending : NSOrderedDescending;
-        if (ia != NSNotFound) return NSOrderedAscending;
-        if (ib != NSNotFound) return NSOrderedDescending;
-        BOOL ea = [a.lowercaseString hasSuffix:@".esm"];
-        BOOL eb = [b.lowercaseString hasSuffix:@".esm"];
-        if (ea != eb) return ea ? NSOrderedAscending : NSOrderedDescending;
-        return [a localizedCaseInsensitiveCompare:b];
-    }];
-    self.detectedPlugins = plugins;
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    (void)tableView;
-    return 2;
-}
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    (void)tableView;
-    if (section == 0) return 1;
-    return MAX(1, (NSInteger)self.detectedPlugins.count);
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    (void)tableView;
-    return section == 0 ? @"Status" : @"Detected Plugins (Read-Only)";
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"modCell"];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"modCell"];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    }
-    if (indexPath.section == 0) {
-        cell.imageView.image = [UIImage systemImageNamed:@"puzzlepiece.extension.fill"];
-        cell.imageView.tintColor = [UIColor colorWithRed:0.83 green:0.64 blue:0.35 alpha:1.0];
-        cell.textLabel.text = @"Mod Browser & Load Order Organizer";
-        cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-        cell.detailTextLabel.text = @"Coming in a future update. Only read-only plugin inspection is active right now.";
-        cell.detailTextLabel.numberOfLines = 0;
-        cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-        cell.accessoryType = UITableViewCellAccessoryNone;
-    } else if (self.detectedPlugins.count == 0) {
-        cell.imageView.image = nil;
-        cell.textLabel.text = @"No .esm or .esp plugins found in Data/";
-        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
-        cell.detailTextLabel.text = nil;
-        cell.accessoryType = UITableViewCellAccessoryNone;
-    } else {
-        NSString *name = self.detectedPlugins[(NSUInteger)indexPath.row];
-        BOOL isMaster = [name.lowercaseString hasSuffix:@".esm"];
-        cell.imageView.image = [UIImage systemImageNamed:isMaster ? @"archivebox.fill" : @"doc.text"];
-        cell.imageView.tintColor = isMaster
-            ? [UIColor colorWithRed:0.83 green:0.64 blue:0.35 alpha:1.0]
-            : UIColor.secondaryLabelColor;
-        cell.textLabel.text = name;
-        cell.textLabel.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightMedium];
-        cell.detailTextLabel.text = isMaster ? @"Master file (.esm)" : @"Plugin file (.esp)";
-        cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-        cell.accessoryType = UITableViewCellAccessoryCheckmark;
-    }
-    return cell;
-}
-
 @end
 
 #pragma mark - Launcher View Controller
@@ -1113,7 +1001,11 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     const char *rootPath = self.gameRoot.fileSystemRepresentation;
     NSString *astcStr = (rootPath && astc_cache_is_ready(rootPath)) ? @" · ASTC cache" : @"";
     NSString *shaderStr = FNVShaderPrewarmIsReady(self.gameRoot) ? @" · Shader cache" : @"";
-    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@%@%@", presetName, scaleStr, cloudStr, astcStr, shaderStr];
+    FNVModManager *mm = [FNVModManager shared];
+    [mm configureWithGameRoot:self.gameRoot];
+    NSUInteger modCount = mm.enabledModCount;
+    NSString *modsStr = modCount > 0 ? [NSString stringWithFormat:@" · %lu mod%s", (unsigned long)modCount, modCount == 1 ? "" : "s"] : @"";
+    self.footerSummaryLabel.text = [NSString stringWithFormat:@"Skyrim ready · Graphics: %@ (%@)%@%@%@%@", presetName, scaleStr, cloudStr, astcStr, shaderStr, modsStr];
 }
 
 - (void)applyVisibleUIForState {
@@ -1232,9 +1124,13 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
 }
 
 - (void)modsTapped {
-    FNVModsPlaceholderViewController *mods = [[FNVModsPlaceholderViewController alloc] initWithGameRoot:self.gameRoot];
+    FNVModOrganizerViewController *mods = [[FNVModOrganizerViewController alloc] initWithGameRoot:self.gameRoot];
+    __weak typeof(self) weakSelf = self;
+    mods.onDismiss = ^{
+        [weakSelf updateFooterSummary];
+    };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:mods];
-    nav.modalPresentationStyle = UIModalPresentationFormSheet;
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:nav animated:YES completion:nil];
 }
 
