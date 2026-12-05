@@ -69,6 +69,15 @@
 #define TESV_GFX_INVOKE            0x00922ED0u  // __thiscall ObjectInterface (data, res, name, args, n, isDisp) RET 0x18
 #define TESV_GFX_OBJECT_RELEASE    0x00922660u  // __thiscall ObjectInterface (val, data) RET 0x8
 
+#define TESV_SLANGUAGE_PTR         0x0123E424u  // Setting sLanguage:General { +4 char* }
+#define TESV_BSFIXEDSTRINGW_CTOR   0x00A51800u  // __cdecl (&out, const uint16_t *wstr, 0)
+#define TESV_BSFIXEDSTRINGW_REL    0x00A51360u  // __thiscall () RET 0
+#define TESV_TRANSLATION_INSERT    0x00A661F0u  // __thiscall translator+0x10 (&key, &val) RET 0x8
+#define TESV_BSRES_STREAM_CTOR     0x00AC6790u  // __thiscall (path, 0, 0) RET 0xc
+#define TESV_BSRES_STREAM_VTBL0    0x0110E16Cu
+#define TESV_BSRES_STREAM_VTBL20   0x0110E158u
+#define TESV_PARSE_TRANSLATION     0x00A64F50u  // __thiscall translator (buf) RET 0x4
+
 // Papyrus VMValue types
 enum {
     SKSE_VM_NONE       = 0,
@@ -132,4 +141,5 @@ void skse_core_reset(void);
 void rt_skse_call(CPU *c, uint32_t a);
 void skse_hook_register_papyrus(CPU *c);
 void skse_hook_scaleform_load_movie(CPU *c);
+void skse_hook_scaleform_translator(CPU *c);
 void skse_hook_ui_message(CPU *c);

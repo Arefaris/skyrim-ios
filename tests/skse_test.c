@@ -7,10 +7,22 @@
 #include <strings.h>
 
 #include "host.h"
+#include "mod_vfs.h"
 #include "skse_guest.h"
 #include "skse_events.h"
 #include "skse_papyrus.h"
 #include "skse_scaleform.h"
+
+int mod_vfs_is_active(void) { return 0; }
+int mod_vfs_resolve(const char *rel, char *out, size_t cap, time_t *mtime) {
+    (void)rel; (void)out; (void)cap; (void)mtime;
+    return 0;
+}
+const ModVFSDirEntry *mod_vfs_dir_entries(const char *rel, size_t *out_count) {
+    (void)rel;
+    if (out_count) *out_count = 0;
+    return NULL;
+}
 
 uint8_t *MEM = NULL;
 static uint32_t g_heap_ptr = 0x02000000u;
@@ -105,6 +117,14 @@ typedef struct {
 static MockGFxObj g_gfx_objs[32];
 static int        g_gfx_obj_count = 0;
 static uint32_t   g_global_skse_obj_data = 0;
+
+typedef struct {
+    char key[64];
+    char val[128];
+} MockTransEntry;
+
+static MockTransEntry g_trans[32];
+static int            g_trans_count = 0;
 
 static MockGFxObj *find_gfx_obj(uint32_t data_id) {
     for (int i = 0; i < g_gfx_obj_count; i++) {
@@ -330,6 +350,32 @@ void rt_fallback(CPU *c, uint32_t a) {
         }
         RET(c, 1u, 4);
     } else if (a == TESV_GFX_OBJECT_RELEASE) {
+        RET(c, 0u, 2);
+    } else if (a == TESV_BSFIXEDSTRINGW_CTOR) {
+        uint32_t out_va  = ARG(c, 0);
+        uint32_t wstr_va = ARG(c, 1);
+        size_t len = 0;
+        while (len < 256 && (MEM[wstr_va + len * 2] || MEM[wstr_va + len * 2 + 1])) len++;
+        uint32_t copy = gmalloc((uint32_t)((len + 1u) * 2u));
+        memcpy(MEM + copy, MEM + wstr_va, (len + 1u) * 2u);
+        P32(out_va, copy);
+        SETREG(c, R_EAX, out_va);
+    } else if (a == TESV_BSFIXEDSTRINGW_REL) {
+        /* no-op __thiscall RET 0 */
+    } else if (a == TESV_TRANSLATION_INSERT) {
+        uint32_t key_fs = ARG(c, 0);
+        uint32_t val_fs = ARG(c, 1);
+        uint32_t kw = key_fs ? G32(key_fs) : 0u;
+        uint32_t vw = val_fs ? G32(val_fs) : 0u;
+        if (kw && vw && g_trans_count < 32) {
+            MockTransEntry *t = &g_trans[g_trans_count++];
+            size_t i = 0;
+            while (i < 63 && (MEM[kw + i * 2] || MEM[kw + i * 2 + 1])) { t->key[i] = (char)MEM[kw + i * 2]; i++; }
+            t->key[i] = '\0';
+            i = 0;
+            while (i < 127 && (MEM[vw + i * 2] || MEM[vw + i * 2 + 1])) { t->val[i] = (char)MEM[vw + i * 2]; i++; }
+            t->val[i] = '\0';
+        }
         RET(c, 0u, 2);
     } else {
         fprintf(stderr, "Unexpected guest call %#x\n", a);
@@ -600,8 +646,8 @@ int main(void) {
     assert(g_global_skse_obj_data != 0);
     MockGFxObj *skse_obj = find_gfx_obj(g_global_skse_obj_data);
     assert(skse_obj != NULL);
-    int saw_version = 0, saw_store = 0, saw_load = 0;
-    uint32_t store_id = 0, load_id = 0;
+    int saw_version = 0, saw_store = 0, saw_load = 0, saw_mapped = 0;
+    uint32_t store_id = 0, load_id = 0, mapped_id = 0;
     for (int i = 0; i < skse_obj->member_count; i++) {
         if (strcmp(skse_obj->members[i].name, "version") == 0) {
             saw_version = 1;
@@ -613,9 +659,12 @@ int main(void) {
         } else if (strcmp(skse_obj->members[i].name, "LoadIndices") == 0) {
             saw_load = 1;
             load_id = skse_obj->members[i].handler_fn_id;
+        } else if (strcmp(skse_obj->members[i].name, "GetMappedKey") == 0) {
+            saw_mapped = 1;
+            mapped_id = skse_obj->members[i].handler_fn_id;
         }
     }
-    assert(saw_version && saw_store && saw_load);
+    assert(saw_version && saw_store && saw_load && saw_mapped);
 
     /* StoreIndices / LoadIndices direct & via SKSE_THUNK_GFX_CALL */
     double vals[3] = { 10.0, 20.5, 30.0 };
@@ -638,6 +687,41 @@ int main(void) {
     P32(gfx_params + 0x18u, load_id);
     skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gfx_params);
     (void)store_id;
+
+    /* 6. GetMappedKey returns valid gamepad & keyboard DX scan codes */
+    uint32_t mk_ret = gmalloc(16u);
+    P32(gfx_args + 4u, SKSE_GFX_STRING);
+    P32(gfx_args + 8u, skse_guest_cstr("Accept"));
+    double dev2 = 2.0;
+    P32(gfx_args + 16u + 4u, SKSE_GFX_NUMBER);
+    memcpy(MEM + gfx_args + 16u + 8u, &dev2, 8);
+    P32(gfx_params + 0x00u, mk_ret);
+    P32(gfx_params + 0x14u, 2u);
+    P32(gfx_params + 0x18u, mapped_id);
+    skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gfx_params);
+    assert(fabs(skse_gfx_val_number(mk_ret) - 276.0) < 1e-6);
+    double dev0 = 0.0;
+    memcpy(MEM + gfx_args + 16u + 8u, &dev0, 8);
+    skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gfx_params);
+    assert(fabs(skse_gfx_val_number(mk_ret) - 28.0) < 1e-6);
+
+    /* 7. UTF-16LE BOM translation file loading into BSScaleformTranslator */
+    const char *trans_path = "/tmp/skse_test_trans.txt";
+    FILE *tf = fopen(trans_path, "wb");
+    assert(tf != NULL);
+    const char *sample_txt = "$SU_PAGEMAIN\tMain\r\n$SU_RANDOM\tRandom\r\n";
+    uint8_t bom[2] = { 0xFF, 0xFE };
+    fwrite(bom, 1, 2, tf);
+    for (const char *p = sample_txt; *p; p++) {
+        uint8_t pair[2] = { (uint8_t)*p, 0 };
+        fwrite(pair, 1, 2, tf);
+    }
+    fclose(tf);
+    int n_trans = skse_load_translation_file_host(&cpu, 0x01830000u, trans_path);
+    remove(trans_path);
+    assert(n_trans == 2 && g_trans_count == 2);
+    assert(strcmp(g_trans[0].key, "$SU_PAGEMAIN") == 0 && strcmp(g_trans[0].val, "Main") == 0);
+    assert(strcmp(g_trans[1].key, "$SU_RANDOM") == 0 && strcmp(g_trans[1].val, "Random") == 0);
 
     printf("skse_test: ALL CHECKS PASSED\n");
     free(MEM);

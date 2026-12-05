@@ -1,6 +1,9 @@
 #include "skse_scaleform.h"
 #include "skse_guest.h"
 #include "skse_events.h"
+#include "mod_vfs.h"
+#include <ctype.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +34,8 @@ static uint32_t         g_gfx_vtbl_va;
 static uint32_t         g_gfx_handler_objs[MAX_GFX_FUNCTIONS];
 static SKSEGFxEntry     g_gfx_funcs[MAX_GFX_FUNCTIONS];
 static int              g_gfx_func_count;
+static uint32_t         g_scaleform_translator;
+static int              g_bsa_trans_loaded;
 
 void skse_scaleform_reset(void) {
     pthread_mutex_lock(&g_gfx_lock);
@@ -39,6 +44,8 @@ void skse_scaleform_reset(void) {
     g_log_movies_count = 0;
     g_gfx_vtbl_va = 0;
     memset(g_gfx_handler_objs, 0, sizeof(g_gfx_handler_objs));
+    g_scaleform_translator = 0;
+    g_bsa_trans_loaded = 0;
     pthread_mutex_unlock(&g_gfx_lock);
 }
 
@@ -324,7 +331,46 @@ static void gfx_fn_OpenMenu(CPU *c, uint32_t params) {
 
 static void gfx_fn_GetMappedKey(CPU *c, uint32_t params) {
     uint32_t ret = G32(params + 0x00u);
-    if (ret) skse_gfx_set_number(c, ret, -1.0);
+    if (!ret) return;
+    uint32_t argc = G32(params + 0x14u);
+    uint32_t args = G32(params + 0x10u);
+    const char *ctrl = (argc >= 1 && args) ? gfx_val_string(args) : "";
+    int dev_type = (argc >= 2 && args) ? (int)gfx_val_number(args + 16u) : 0;
+
+    static const struct {
+        const char *name;
+        int gamepad;
+        int keyboard;
+    } kmap[] = {
+        { "Accept",             276, 28  },
+        { "Cancel",             277, 15  },
+        { "XButton",            278, 19  },
+        { "YButton",            279, 57  },
+        { "PageUp",             274, 201 },
+        { "PageDown",           275, 209 },
+        { "Ready Weapon",       278, 19  },
+        { "Jump",               279, 57  },
+        { "Activate",           276, 18  },
+        { "Sneak",              272, 29  },
+        { "Sprint",             274, 56  },
+        { "Left Attack/Block",  274, 201 },
+        { "Right Attack/Block", 275, 209 },
+        { "Favorites",          266, 16  },
+        { "Wait",               271, 20  },
+        { "Journal",            270, 36  },
+        { "Toggle POV",         273, 33  },
+        { "Tween Menu",         277, 15  },
+    };
+    double res = -1.0;
+    if (ctrl && ctrl[0]) {
+        for (size_t i = 0; i < sizeof(kmap) / sizeof(kmap[0]); i++) {
+            if (strcasecmp(ctrl, kmap[i].name) == 0) {
+                res = (dev_type == 2) ? (double)kmap[i].gamepad : (double)kmap[i].keyboard;
+                break;
+            }
+        }
+    }
+    skse_gfx_set_number(c, ret, res);
 }
 
 static void gfx_fn_GetMappedControl(CPU *c, uint32_t params) {
@@ -539,8 +585,331 @@ void skse_scaleform_call_thunk(CPU *c) {
     RET(c, 0, 1);
 }
 
+static void insert_translation_w(CPU *c, uint32_t translator,
+                                 const uint16_t *key_u16, size_t key_len,
+                                 const uint16_t *val_u16, size_t val_len) {
+    if (!c || !MEM || !translator || !key_u16 || !key_len) return;
+    if (!val_u16) val_len = 0;
+    uint32_t kbytes = (uint32_t)((key_len + 1u) * 2u);
+    uint32_t vbytes = (uint32_t)((val_len + 1u) * 2u);
+    uint32_t total = 8u + kbytes + vbytes;
+    uint32_t mem = gmalloc(total);
+    if (!mem) return;
+
+    uint32_t key_fs = mem + 0u;
+    uint32_t val_fs = mem + 4u;
+    uint32_t key_va = mem + 8u;
+    uint32_t val_va = mem + 8u + kbytes;
+    P32(key_fs, 0u);
+    P32(val_fs, 0u);
+    memcpy(MEM + key_va, key_u16, key_len * 2u);
+    MEM[key_va + key_len * 2u] = 0;
+    MEM[key_va + key_len * 2u + 1u] = 0;
+    if (val_len > 0) memcpy(MEM + val_va, val_u16, val_len * 2u);
+    MEM[val_va + val_len * 2u] = 0;
+    MEM[val_va + val_len * 2u + 1u] = 0;
+
+    uint32_t kargs[3] = { key_fs, key_va, 0u };
+    skse_call_cdecl(c, TESV_BSFIXEDSTRINGW_CTOR, 3, kargs);
+    uint32_t vargs[3] = { val_fs, val_va, 0u };
+    skse_call_cdecl(c, TESV_BSFIXEDSTRINGW_CTOR, 3, vargs);
+
+    uint32_t iargs[2] = { key_fs, val_fs };
+    skse_call_thiscall(c, TESV_TRANSLATION_INSERT, translator + 0x10u, 2, iargs);
+
+    skse_call_thiscall(c, TESV_BSFIXEDSTRINGW_REL, val_fs, 0, NULL);
+    skse_call_thiscall(c, TESV_BSFIXEDSTRINGW_REL, key_fs, 0, NULL);
+    gfree(mem);
+}
+
+static size_t decode_to_utf16(const uint8_t *raw, size_t len, uint16_t **out_buf) {
+    *out_buf = NULL;
+    if (!raw || !len) return 0;
+
+    // UTF-16LE with BOM
+    if (len >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) {
+        size_t n = (len - 2) / 2;
+        uint16_t *u = malloc((n + 1) * sizeof(uint16_t));
+        if (!u) return 0;
+        for (size_t i = 0; i < n; i++) {
+            u[i] = (uint16_t)raw[2 + i * 2] | ((uint16_t)raw[2 + i * 2 + 1] << 8);
+        }
+        u[n] = 0;
+        *out_buf = u;
+        return n;
+    }
+    // UTF-16BE with BOM
+    if (len >= 2 && raw[0] == 0xFE && raw[1] == 0xFF) {
+        size_t n = (len - 2) / 2;
+        uint16_t *u = malloc((n + 1) * sizeof(uint16_t));
+        if (!u) return 0;
+        for (size_t i = 0; i < n; i++) {
+            u[i] = ((uint16_t)raw[2 + i * 2] << 8) | (uint16_t)raw[2 + i * 2 + 1];
+        }
+        u[n] = 0;
+        *out_buf = u;
+        return n;
+    }
+    // BOM-less UTF-16LE heuristic (ASCII '$' in low byte, 0 in high byte)
+    if (len >= 4 && (len % 2) == 0 && raw[1] == 0 && raw[3] == 0) {
+        size_t n = len / 2;
+        uint16_t *u = malloc((n + 1) * sizeof(uint16_t));
+        if (!u) return 0;
+        for (size_t i = 0; i < n; i++) {
+            u[i] = (uint16_t)raw[i * 2] | ((uint16_t)raw[i * 2 + 1] << 8);
+        }
+        u[n] = 0;
+        *out_buf = u;
+        return n;
+    }
+
+    // UTF-8 (with optional EF BB BF BOM) -> UTF-16 code units
+    size_t pos = (len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) ? 3 : 0;
+    uint16_t *u = malloc((len - pos + 1) * sizeof(uint16_t));
+    if (!u) return 0;
+    size_t out_n = 0;
+    while (pos < len) {
+        uint8_t b = raw[pos++];
+        uint32_t cp = b;
+        if ((b & 0x80u) == 0) {
+            cp = b;
+        } else if ((b & 0xE0u) == 0xC0u && pos < len) {
+            cp = ((uint32_t)(b & 0x1Fu) << 6) | (raw[pos++] & 0x3Fu);
+        } else if ((b & 0xF0u) == 0xE0u && pos + 1 < len) {
+            cp = ((uint32_t)(b & 0x0Fu) << 12) | ((uint32_t)(raw[pos] & 0x3Fu) << 6) | (raw[pos + 1] & 0x3Fu);
+            pos += 2;
+        } else if ((b & 0xF8u) == 0xF0u && pos + 2 < len) {
+            cp = ((uint32_t)(b & 0x07u) << 18) | ((uint32_t)(raw[pos] & 0x3Fu) << 12) |
+                 ((uint32_t)(raw[pos + 1] & 0x3Fu) << 6) | (raw[pos + 2] & 0x3Fu);
+            pos += 3;
+        }
+        if (cp <= 0xFFFFu) {
+            u[out_n++] = (uint16_t)cp;
+        } else {
+            cp -= 0x10000u;
+            u[out_n++] = (uint16_t)(0xD800u + (cp >> 10));
+            u[out_n++] = (uint16_t)(0xDC00u + (cp & 0x3FFu));
+        }
+    }
+    u[out_n] = 0;
+    *out_buf = u;
+    return out_n;
+}
+
+int skse_load_translation_file_host(CPU *c, uint32_t translator, const char *host_path) {
+    if (!c || !MEM || !translator || !host_path || !host_path[0]) return 0;
+    FILE *f = fopen(host_path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long fsz = ftell(f);
+    if (fsz <= 0 || fsz > 4 * 1024 * 1024 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return 0;
+    }
+    uint8_t *raw = malloc((size_t)fsz);
+    if (!raw) { fclose(f); return 0; }
+    size_t got = fread(raw, 1, (size_t)fsz, f);
+    fclose(f);
+
+    uint16_t *u16 = NULL;
+    size_t ulen = decode_to_utf16(raw, got, &u16);
+    free(raw);
+    if (!u16 || ulen == 0) { free(u16); return 0; }
+
+    int count = 0;
+    size_t i = 0;
+    while (i < ulen) {
+        size_t line_start = i;
+        while (i < ulen && u16[i] != '\r' && u16[i] != '\n') i++;
+        size_t line_end = i;
+        while (i < ulen && (u16[i] == '\r' || u16[i] == '\n')) i++;
+
+        if (line_end <= line_start) continue;
+        if (u16[line_start] == 0xFEFFu) line_start++;
+        if (line_start >= line_end || u16[line_start] != '$') continue;
+
+        size_t tab = line_start;
+        while (tab < line_end && u16[tab] != '\t') tab++;
+        if (tab >= line_end || tab == line_start) continue;
+
+        size_t key_end = tab;
+        while (key_end > line_start && u16[key_end - 1] == ' ') key_end--;
+        size_t val_start = tab + 1;
+        while (val_start < line_end && u16[val_start] == '\t') val_start++;
+
+        insert_translation_w(c, translator, u16 + line_start, key_end - line_start,
+                             u16 + val_start, line_end - val_start);
+        count++;
+    }
+    free(u16);
+    return count;
+}
+
+static const char *current_game_language(void) {
+    if (MEM) {
+        uint32_t s_va = G32(TESV_SLANGUAGE_PTR + 4u);
+        if (s_va > 0x10000u && s_va < 0xF0000000u) {
+            const char *lang = GSTR(s_va);
+            if (lang && lang[0]) return lang;
+        }
+    }
+    return "ENGLISH";
+}
+
+static int ends_with_ci(const char *s, const char *suffix) {
+    if (!s || !suffix) return 0;
+    size_t sl = strlen(s), sufl = strlen(suffix);
+    if (sl < sufl) return 0;
+    return strcasecmp(s + sl - sufl, suffix) == 0;
+}
+
+static void parse_guest_translation_path(CPU *c, uint32_t translator, const char *guest_rel_path) {
+    if (!c || !MEM || !translator || !guest_rel_path || !guest_rel_path[0]) return;
+    uint32_t stream = skse_form_alloc(c, 0x28u);
+    if (!stream) return;
+    memset(MEM + stream, 0, 0x28u);
+    uint32_t path_va = skse_guest_cstr(guest_rel_path);
+    uint32_t ctor_args[3] = { path_va, 0u, 0u };
+    skse_call_thiscall(c, TESV_BSRES_STREAM_CTOR, stream, 3, ctor_args);
+    P32(stream + 0x00u, TESV_BSRES_STREAM_VTBL0);
+    P32(stream + 0x20u, TESV_BSRES_STREAM_VTBL20);
+
+    uint32_t buf = gmalloc(0x2A0u);
+    if (buf) {
+        memset(MEM + buf, 0, 0x2A0u);
+        P32(buf + 0x200u, 0u);
+        P32(buf + 0x204u, stream + 0x20u);
+        uint32_t pargs[1] = { buf };
+        skse_call_thiscall(c, TESV_PARSE_TRANSLATION, translator, 1, pargs);
+        gfree(buf);
+    }
+
+    uint32_t one = 1u;
+    skse_call_vtable(c, stream + 0x20u, 0u, 1, &one);
+}
+
+static void load_bsa_plugin_translations(CPU *c) {
+    if (!c || !MEM || !g_scaleform_translator || g_bsa_trans_loaded) return;
+    g_bsa_trans_loaded = 1;
+
+    const char *user_dir = getenv("SKYRIM_USER_DIR");
+    if (!user_dir || !user_dir[0]) user_dir = getenv("FNV_USER_DIR");
+    const char *root = getenv("SKYRIM_ROOT");
+    if (!root || !root[0]) root = getenv("FNV_ROOT");
+    char plugins_path[1024];
+    if (user_dir && user_dir[0]) {
+        snprintf(plugins_path, sizeof(plugins_path), "%s/LocalAppData/Skyrim/plugins.txt", user_dir);
+    } else if (root && root[0]) {
+        snprintf(plugins_path, sizeof(plugins_path), "%s/UserDocuments/LocalAppData/Skyrim/plugins.txt", root);
+    } else {
+        return;
+    }
+    FILE *f = fopen(plugins_path, "r");
+    if (!f) return;
+
+    const char *lang = current_game_language();
+    int is_en = (strcasecmp(lang, "ENGLISH") == 0);
+    static const char * const kBaseMasters[] = {
+        "Skyrim", "Update", "Dawnguard", "HearthFires", "Dragonborn"
+    };
+
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        char *p = line;
+        while (*p == ' ' || *p == '\t' || *p == '*') p++;
+        if (!p[0] || p[0] == '#') continue;
+        char *dot = strrchr(p, '.');
+        if (!dot || (strcasecmp(dot, ".esp") != 0 && strcasecmp(dot, ".esm") != 0 && strcasecmp(dot, ".esl") != 0)) {
+            continue;
+        }
+        *dot = '\0';
+        int is_base = 0;
+        for (size_t k = 0; k < sizeof(kBaseMasters) / sizeof(kBaseMasters[0]); k++) {
+            if (strcasecmp(p, kBaseMasters[k]) == 0) { is_base = 1; break; }
+        }
+        if (is_base || !p[0]) continue;
+
+        char guest_path[512];
+        if (!is_en) {
+            snprintf(guest_path, sizeof(guest_path), "Interface\\Translations\\%s_ENGLISH.txt", p);
+            parse_guest_translation_path(c, g_scaleform_translator, guest_path);
+        }
+        snprintf(guest_path, sizeof(guest_path), "Interface\\Translations\\%s_%s.txt", p, lang);
+        parse_guest_translation_path(c, g_scaleform_translator, guest_path);
+    }
+    fclose(f);
+}
+
+void skse_hook_scaleform_translator(CPU *c) {
+    if (!c || !MEM) return;
+    // At L_a61341 (right after g_a64f50), R_EBP holds BSScaleformTranslator*
+    uint32_t translator = REG(c, 20); // R_EBP
+    if (translator <= 0x10000u || translator >= 0xF0000000u) return;
+    g_scaleform_translator = translator;
+
+    const char *lang = current_game_language();
+    char lang_suf[96];
+    snprintf(lang_suf, sizeof(lang_suf), "_%s.txt", lang);
+    int is_en = (strcasecmp(lang, "ENGLISH") == 0);
+
+    typedef struct { char name[256]; char path[1024]; } TransFile;
+    TransFile files[256];
+    int nfiles = 0;
+
+    if (mod_vfs_is_active()) {
+        size_t cnt = 0;
+        const ModVFSDirEntry *entries = mod_vfs_dir_entries("interface/translations", &cnt);
+        for (size_t i = 0; entries && i < cnt && nfiles < 256; i++) {
+            if (entries[i].is_dir || !entries[i].name || !entries[i].real_path) continue;
+            snprintf(files[nfiles].name, sizeof(files[nfiles].name), "%s", entries[i].name);
+            snprintf(files[nfiles].path, sizeof(files[nfiles].path), "%s", entries[i].real_path);
+            nfiles++;
+        }
+    } else {
+        const char *root = getenv("SKYRIM_ROOT");
+        if (!root || !root[0]) root = getenv("FNV_ROOT");
+        if (root && root[0]) {
+            char dir_path[1024];
+            snprintf(dir_path, sizeof(dir_path), "%s/Data/Interface/Translations", root);
+            DIR *d = opendir(dir_path);
+            if (d) {
+                struct dirent *de;
+                while ((de = readdir(d)) != NULL && nfiles < 256) {
+                    if (de->d_name[0] == '.') continue;
+                    if (!ends_with_ci(de->d_name, ".txt")) continue;
+                    snprintf(files[nfiles].name, sizeof(files[nfiles].name), "%s", de->d_name);
+                    snprintf(files[nfiles].path, sizeof(files[nfiles].path), "%s/%s", dir_path, de->d_name);
+                    nfiles++;
+                }
+                closedir(d);
+            }
+        }
+    }
+
+    int loaded_entries = 0, loaded_files = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0 && is_en) continue;
+        const char *suf = (pass == 0) ? "_ENGLISH.txt" : lang_suf;
+        for (int i = 0; i < nfiles; i++) {
+            if (!ends_with_ci(files[i].name, suf)) continue;
+            if (strncasecmp(files[i].name, "Translate_", 10) == 0) continue;
+            int n = skse_load_translation_file_host(c, translator, files[i].path);
+            if (n > 0) {
+                loaded_entries += n;
+                loaded_files++;
+            }
+        }
+    }
+    fprintf(stderr, "[skse] loaded %d Scaleform translation entries from %d loose file(s) (lang=%s)\n",
+            loaded_entries, loaded_files, lang);
+}
+
 void skse_hook_scaleform_load_movie(CPU *c) {
     if (!c || !MEM) return;
+    if (g_scaleform_translator && !g_bsa_trans_loaded && G32(TESV_DATAHANDLER_PTR)) {
+        load_bsa_plugin_translations(c);
+    }
     // At L_a60f16 (right before CALL 0x00926020 _root.InitExtensions), ESI holds GFxMovieView *
     uint32_t movie = REG(c, 24); // R_ESI
     if (!movie) return;

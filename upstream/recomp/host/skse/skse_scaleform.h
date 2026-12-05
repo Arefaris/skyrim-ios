@@ -30,3 +30,4 @@ int  skse_scaleform_invoke_from_events(CPU *c, const char *menu_name, const char
 // Persistent UI column/sort index table (for StoreIndices / LoadIndices unit testing too)
 void skse_store_indices(const char *key, const double *vals, int count);
 int  skse_load_indices(const char *key, double *out_vals, int max_count);
+int  skse_load_translation_file_host(CPU *c, uint32_t translator, const char *host_path);

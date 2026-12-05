@@ -6,6 +6,7 @@ import struct
 REQUIRED_HOOKS = frozenset({
     'register_papyrus',
     'scaleform_load_movie',
+    'scaleform_translator',
     'ui_message',
 })
 
@@ -37,6 +38,7 @@ def verify_exe(exe_path):
     call_sites = [
         (0x008F99E7, 0x008F0630, 'register_papyrus'),
         (0x00A60F16, 0x00926020, 'scaleform_load_movie'),
+        (0x00A61341, 0x00A64F50, 'scaleform_translator'),
     ]
     for site, callee, name in call_sites:
         pos = _va_offset(sections, site)
@@ -92,6 +94,22 @@ def instrument(content, enabled=True):
             raise ValueError('SKSE hook scaleform_load_movie: pattern mismatch at L_a60f16')
         matched.add('scaleform_load_movie')
         decls.append(b'void skse_hook_scaleform_load_movie(CPU *);')
+
+    # Hook 2b: BSScaleformLoader translator init (right after vanilla ParseTranslation g_a64f50)
+    trans_re = re.compile(
+        rb'(L_a61341:.*?SAVE_REGS;)(g_a64f50\(c\);)(LOAD_REGS;)',
+        re.DOTALL,
+    )
+    if b'L_a61341:' in content:
+        content, n = trans_re.subn(
+            rb'\1\2skse_hook_scaleform_translator(c);\3',
+            content,
+            count=1,
+        )
+        if n != 1:
+            raise ValueError('SKSE hook scaleform_translator: pattern mismatch at L_a61341')
+        matched.add('scaleform_translator')
+        decls.append(b'void skse_hook_scaleform_translator(CPU *);')
 
     # Hook 3: UIMessageQueue::AddMessage entry (right after RT_ENTER, before LOAD_ENTRY)
     ui_re = re.compile(rb'(RT_ENTER\(0x431b00u\);)(LOAD_ENTRY;)')
