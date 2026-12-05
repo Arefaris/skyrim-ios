@@ -34,6 +34,7 @@ void gheap_report(void) {}
 #define WORLD_FLAG 0x012de6b4u           // the game's own flag, left at 0: it is the draw count that makes the world here
 
 static void set_depth(uint32_t v) { memcpy(MEM + MENU_COUNT, &v, 4); }
+static void set_world_flag(uint32_t v) { memcpy(MEM + WORLD_FLAG, &v, 4); }
 
 static uint64_t now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u; }
 
@@ -59,10 +60,37 @@ static int phase(int draws, int ms, int *lo, int *hi, int *released_at) {
 
 int main(int argc, char **argv) {
     int off = argc > 1 && !strcmp(argv[1], "off");
+    int modded = argc > 1 && !strcmp(argv[1], "modded");
     MEM = calloc(1, 0x02000000u);
     host_image_base = IMAGE_BASE;
-    (void)WORLD_FLAG;
     int lo, hi, rel, r;
+
+    if (modded) {
+        set_world_flag(25u);
+        set_depth(1);
+        r = phase(2, 300, &lo, &hi, &rel);
+        CHECK(fnv_world_loaded() == 0, "modded main menu: expected world == 0, got %d", fnv_world_loaded());
+
+        set_depth(0);
+        r = phase(850, 500, &lo, &hi, &rel);
+        CHECK(fnv_world_loaded() == 1, "modded world: expected world == 1 after 0.5 s of 850 draws, got %d", fnv_world_loaded());
+        CHECK(hi == 0 && lo == 0, "modded play with nothing open: held (%d..%d)", lo, hi);
+
+        set_depth(1);
+        r = phase(850, 1200, &lo, &hi, &rel);
+        CHECK(fnv_world_loaded() == 1, "modded menu over world: world dropped");
+        CHECK(hi == 1, "modded menu opening was not held for even a tick");
+        CHECK(r == 0 && rel >= 60 && rel < 700, "modded menu over world released in %d ms (last %d)", rel, r);
+
+        set_depth(0);
+        r = phase(850, 300, &lo, &hi, &rel);
+        CHECK(fnv_world_loaded() == 1, "modded menu close: world dropped");
+        CHECK(hi == 0, "modded menu closing over world held");
+
+        if (failures) { printf("%d check(s) failed\n", failures); return 1; }
+        puts("PASS: non-binary world flag (25) falls back to draw-count inference and tracks menu open/close");
+        return 0;
+    }
 
     // A world, drawn for long enough to be one, with nothing holding input: nothing held.
     set_depth(0);

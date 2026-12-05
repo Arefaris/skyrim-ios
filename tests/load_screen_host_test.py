@@ -29,3 +29,10 @@ with tempfile.TemporaryDirectory() as temp:
     print(off.stdout,end='',flush=True)
     if off.returncode:sys.exit(off.stderr[-3000:])
     if 'load screen' in off.stderr:sys.exit('the off switch was not silent:\n'+off.stderr[-2000:])
+    modded=subprocess.run([str(out),'modded'],capture_output=True,text=True,env=env,timeout=60)
+    print(modded.stdout,end='',flush=True)
+    if modded.returncode:sys.exit(modded.stderr[-3000:])
+    if 'world flag not 0/1: using draw count' not in modded.stderr:
+        sys.exit('expected fallback note in modded run stderr:\n'+modded.stderr[-2000:])
+    if 'not a plausible value' in modded.stderr:
+        sys.exit('unexpected implausible-value lock in modded run stderr:\n'+modded.stderr[-2000:])

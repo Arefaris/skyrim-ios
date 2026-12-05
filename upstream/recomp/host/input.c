@@ -472,7 +472,8 @@ int fnv_world_loaded(void) {
     int depth = fnv_menu_depth();
     int64_t draws = last_frame_draws();
     uint64_t now = monotonic_ms();
-    int world = fnv_world_step(&st, depth, v <= 1u ? (int)v : -1, draws, now, &cfg);
+    int raw_flag = v <= 1u ? (int)v : (cfg.hold_ms && draws >= 0 ? 0 : -1);
+    int world = fnv_world_step(&st, depth, raw_flag, draws, now, &cfg);
 
     unsigned long long f = (unsigned long long)__atomic_load_n(&overlay_frame, __ATOMIC_RELAXED);
     if ((!seen || depth != seen_depth || v != seen_flag) && overlay_log_ok(now)) {
@@ -484,8 +485,11 @@ int fnv_world_loaded(void) {
         else snprintf(d, sizeof d, "%d", depth);
         if (seen && v != seen_flag) snprintf(w, sizeof w, "%u -> %u", seen_flag, v);
         else snprintf(w, sizeof w, "%u", v);
-        fprintf(stderr, "[overlay] f=%llu menu depth %s, world flag %s, draws %lld%s\n", f, d, w, (long long)draws,
-                depth < 0 || v > 1u ? " (not a plausible value: the overlay keeps its layout)" : "");
+        const char *note = (depth < 0 || raw_flag < 0)
+            ? " (not a plausible value: the overlay keeps its layout)"
+            : (v > 1u ? " (world flag not 0/1: using draw count)" : "");
+        fprintf(stderr, "[overlay] f=%llu menu depth %s, world flag %s, draws %lld%s\n",
+                f, d, w, (long long)draws, note);
     }
     seen = 1; seen_depth = depth; seen_flag = v;
     if (st.ev_up)
