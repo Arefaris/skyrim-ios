@@ -747,7 +747,7 @@ int skse_load_translation_file_host(CPU *c, uint32_t translator, const char *hos
 
 static const char *current_game_language(void) {
     if (MEM) {
-        uint32_t s_va = G32(TESV_SLANGUAGE_PTR + 4u);
+        uint32_t s_va = G32(TESV_SLANGUAGE_PTR);
         if (s_va > 0x10000u && s_va < 0xF0000000u) {
             const char *lang = GSTR(s_va);
             if (lang && lang[0]) return lang;

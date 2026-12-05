@@ -901,6 +901,57 @@ static void fn_Form_HasWorldModel(PapyrusCtx *ctx)   { ctx_ret_bool(ctx, 0); }
 static void fn_Form_GetWorldModel(PapyrusCtx *ctx)   { ctx_ret_str(ctx, ""); }
 static void fn_Form_SetWorldModel(PapyrusCtx *ctx)   { (void)ctx_str(ctx, 0); }
 
+static void fn_FormList_ToArray(PapyrusCtx *ctx) {
+    uint32_t flist = ctx_self_form(ctx);
+    uint32_t ti = skse_get_form_type_info(ctx->c, ctx->reg, 0);
+    if (!ti) return;
+    uint32_t total = 0;
+    if (flist && MEM) {
+        uint32_t base_cnt = G32(flist + 0x1Cu);
+        uint32_t added_ptr = G32(flist + 0x20u);
+        uint32_t added_cnt = (added_ptr > 0x10000u && added_ptr < 0xF0000000u) ? G32(added_ptr + 0x08u) : 0u;
+        if (base_cnt <= 4096u && added_cnt <= 4096u) {
+            total = base_cnt + added_cnt;
+        }
+        if (total > 4096u) total = 4096u;
+    }
+    uint32_t arr = skse_vm_create_array(ctx->c, ti, total);
+    if (!arr) return;
+    if (total > 0) {
+        uint32_t tmp = gmalloc(8);
+        if (tmp) {
+            for (uint32_t i = 0; i < total; i++) {
+                uint32_t elem = skse_call_thiscall(ctx->c, TESV_FORMLIST_GETAT, flist, 1, &i);
+                P32(tmp, 0);
+                P32(tmp + 4u, 0);
+                if (elem) {
+                    skse_pack_form(ctx->c, ctx->reg, tmp, elem);
+                }
+                skse_vm_value_assign(ctx->c, arr + 0x14u + i * 8u, tmp);
+                skse_vm_value_destroy(ctx->c, tmp);
+            }
+            gfree(tmp);
+        }
+    }
+    ctx_ret_array(ctx, ti | 1u, arr);
+}
+
+static void fn_FormList_AddForms(PapyrusCtx *ctx) {
+    uint32_t flist = ctx_self_form(ctx);
+    uint32_t arr_v = ctx_raw_arg(ctx, 0);
+    if (!flist || !arr_v || !MEM) return;
+    uint32_t arr = G32(arr_v + 4u);
+    if (arr <= 0x10000u || arr >= 0xF0000000u) return;
+    uint32_t len = G32(arr + 0x08u);
+    if (len > 4096u) len = 4096u;
+    for (uint32_t i = 0; i < len; i++) {
+        uint32_t elem = skse_unpack_form(ctx->c, arr + 0x14u + i * 8u, ctx->reg);
+        if (elem) {
+            skse_call_thiscall(ctx->c, TESV_FORMLIST_ADDFORM, flist, 1, &elem);
+        }
+    }
+}
+
 static void fn_Event_RegKey(PapyrusCtx *ctx)      { skse_events_reg_key(ctx_self_handle(ctx), (uint32_t)ctx_int(ctx, 0, 0)); }
 static void fn_Event_UnregKey(PapyrusCtx *ctx)    { skse_events_unreg_key(ctx_self_handle(ctx), (uint32_t)ctx_int(ctx, 0, 0)); }
 static void fn_Event_UnregAllKeys(PapyrusCtx *ctx){ skse_events_unreg_all_keys(ctx_self_handle(ctx)); }
@@ -1203,6 +1254,9 @@ void skse_hook_register_papyrus(CPU *c) {
     reg_fn(c, reg, "Form", "HasWorldModel",     0, SKSE_VM_BOOL,   0, NULL,   fn_Form_HasWorldModel);
     reg_fn(c, reg, "Form", "GetWorldModelPath", 0, SKSE_VM_STRING, 0, NULL,   fn_Form_GetWorldModel);
     reg_fn(c, reg, "Form", "SetWorldModelPath", 0, SKSE_VM_NONE,   1, a_s,    fn_Form_SetWorldModel);
+
+    reg_fn(c, reg, "FormList", "ToArray",  0, SKSE_TYPE_FORM_ARR_MARKER, 0, NULL,      fn_FormList_ToArray);
+    reg_fn(c, reg, "FormList", "AddForms", 0, SKSE_VM_NONE,              1, a_formArr, fn_FormList_AddForms);
 
     register_event_methods_for_class(c, reg, "Form");
     register_event_methods_for_class(c, reg, "Alias");

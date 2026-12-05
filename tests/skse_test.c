@@ -377,6 +377,25 @@ void rt_fallback(CPU *c, uint32_t a) {
             t->val[i] = '\0';
         }
         RET(c, 0u, 2);
+    } else if (a == TESV_FORMLIST_GETAT) {
+        uint32_t flist = REG(c, R_ECX);
+        uint32_t idx   = ARG(c, 0);
+        uint32_t cnt   = flist ? G32(flist + 0x1Cu) : 0u;
+        uint32_t data  = flist ? G32(flist + 0x14u) : 0u;
+        uint32_t out   = (idx < cnt && data) ? G32(data + idx * 4u) : 0u;
+        RET(c, out, 1);
+    } else if (a == TESV_FORMLIST_ADDFORM) {
+        uint32_t flist = REG(c, R_ECX);
+        uint32_t form  = ARG(c, 0);
+        if (flist && form) {
+            uint32_t cnt  = G32(flist + 0x1Cu);
+            uint32_t data = G32(flist + 0x14u);
+            if (data && cnt < 16u) {
+                P32(data + cnt * 4u, form);
+                P32(flist + 0x1Cu, cnt + 1u);
+            }
+        }
+        SETREG(c, R_EAX, 1u);
     } else {
         fprintf(stderr, "Unexpected guest call %#x\n", a);
         abort();
@@ -722,6 +741,26 @@ int main(void) {
     assert(n_trans == 2 && g_trans_count == 2);
     assert(strcmp(g_trans[0].key, "$SU_PAGEMAIN") == 0 && strcmp(g_trans[0].val, "Main") == 0);
     assert(strcmp(g_trans[1].key, "$SU_RANDOM") == 0 && strcmp(g_trans[1].val, "Random") == 0);
+
+    /* 8. FormList.ToArray and FormList.AddForms */
+    uint32_t src_list = gmalloc(0x30u), dst_list = gmalloc(0x30u);
+    uint32_t src_arr_buf = gmalloc(16u * 4u), dst_arr_buf = gmalloc(16u * 4u);
+    P32(src_list + 0x14u, src_arr_buf);
+    P32(src_list + 0x1Cu, 2u);
+    P32(src_arr_buf + 0u, MOCK_PLAYER_FORM_VA);
+    P32(src_arr_buf + 4u, MOCK_RING_FORM_VA);
+    P32(dst_list + 0x14u, dst_arr_buf);
+    P32(dst_list + 0x1Cu, 0u);
+
+    uint32_t src_list_val = make_vm_val_obj_handle(0x2001ULL, src_list);
+    uint32_t dst_list_val = make_vm_val_obj_handle(0x2002ULL, dst_list);
+    call_papyrus(&cpu, "FormList", "ToArray", src_list_val, 0, NULL, res);
+    uint32_t vm_arr = G32(res + 4u);
+    assert(vm_arr != 0 && G32(vm_arr + 0x08u) == 2u);
+    call_papyrus(&cpu, "FormList", "AddForms", dst_list_val, 1, &res, gmalloc(8u));
+    assert(G32(dst_list + 0x1Cu) == 2u);
+    assert(G32(dst_arr_buf + 0u) == MOCK_PLAYER_FORM_VA);
+    assert(G32(dst_arr_buf + 4u) == MOCK_RING_FORM_VA);
 
     printf("skse_test: ALL CHECKS PASSED\n");
     free(MEM);

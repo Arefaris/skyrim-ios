@@ -69,7 +69,7 @@
 #define TESV_GFX_INVOKE            0x00922ED0u  // __thiscall ObjectInterface (data, res, name, args, n, isDisp) RET 0x18
 #define TESV_GFX_OBJECT_RELEASE    0x00922660u  // __thiscall ObjectInterface (val, data) RET 0x8
 
-#define TESV_SLANGUAGE_PTR         0x0123E424u  // Setting sLanguage:General { +4 char* }
+#define TESV_SLANGUAGE_PTR         0x0123E424u  // sLanguage.data (char *)
 #define TESV_BSFIXEDSTRINGW_CTOR   0x00A51800u  // __cdecl (&out, const uint16_t *wstr, 0)
 #define TESV_BSFIXEDSTRINGW_REL    0x00A51360u  // __thiscall () RET 0
 #define TESV_TRANSLATION_INSERT    0x00A661F0u  // __thiscall translator+0x10 (&key, &val) RET 0x8
@@ -77,6 +77,8 @@
 #define TESV_BSRES_STREAM_VTBL0    0x0110E16Cu
 #define TESV_BSRES_STREAM_VTBL20   0x0110E158u
 #define TESV_PARSE_TRANSLATION     0x00A64F50u  // __thiscall translator (buf) RET 0x4
+#define TESV_FORMLIST_GETAT        0x004FAD60u  // __thiscall BGSListForm (uint32_t idx) RET 0x4
+#define TESV_FORMLIST_ADDFORM      0x004FB380u  // __thiscall BGSListForm (TESForm *form) cdecl/thiscall
 
 // Papyrus VMValue types
 enum {
