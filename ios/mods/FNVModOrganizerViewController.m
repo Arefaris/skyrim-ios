@@ -272,6 +272,7 @@ static NSString *FormatByteCount(uint64_t bytes) {
 @property (nonatomic, strong) UITableView *pluginsTableView;
 
 // Nexus browser tab
+@property (nonatomic, strong) UIView *webToolbar;
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) UIButton *webBackButton;
 @property (nonatomic, strong) UIButton *webForwardButton;
@@ -313,7 +314,11 @@ static NSString *FormatByteCount(uint64_t bytes) {
 
 - (void)dealloc {
     [_downloadProgressTimer invalidate];
-    [_webView removeObserver:self forKeyPath:@"estimatedProgress"];
+    if (_webView) {
+        _webView.navigationDelegate = nil;
+        _webView.UIDelegate = nil;
+        [_webView removeObserver:self forKeyPath:@"estimatedProgress"];
+    }
 }
 
 - (void)viewDidLoad {
@@ -536,10 +541,10 @@ static NSString *FormatByteCount(uint64_t bytes) {
     ]];
 
     // ---- Tab 2: Nexus Mods Browser ----
-    UIView *webToolbar = [UIView new];
-    webToolbar.translatesAutoresizingMaskIntoConstraints = NO;
-    webToolbar.backgroundColor = MO2CardColor();
-    [self.nexusContainer addSubview:webToolbar];
+    self.webToolbar = [UIView new];
+    self.webToolbar.translatesAutoresizingMaskIntoConstraints = NO;
+    self.webToolbar.backgroundColor = MO2CardColor();
+    [self.nexusContainer addSubview:self.webToolbar];
 
     self.webBackButton = [self makeToolbarPillWithTitle:@"" symbol:@"chevron.left" gold:NO action:@selector(webBackTapped)];
     self.webForwardButton = [self makeToolbarPillWithTitle:@"" symbol:@"chevron.right" gold:NO action:@selector(webForwardTapped)];
@@ -548,12 +553,12 @@ static NSString *FormatByteCount(uint64_t bytes) {
     self.webHostButton = [self makeToolbarPillWithTitle:@"nexusmods.com/skyrim" symbol:@"lock.fill" gold:NO action:@selector(webAddressTapped)];
     self.nexusKeyButton = [self makeToolbarPillWithTitle:@"Key" symbol:@"key.fill" gold:NO action:@selector(nexusAPIKeyTapped)];
 
-    [webToolbar addSubview:self.webBackButton];
-    [webToolbar addSubview:self.webForwardButton];
-    [webToolbar addSubview:webReloadBtn];
-    [webToolbar addSubview:webHomeBtn];
-    [webToolbar addSubview:self.webHostButton];
-    [webToolbar addSubview:self.nexusKeyButton];
+    [self.webToolbar addSubview:self.webBackButton];
+    [self.webToolbar addSubview:self.webForwardButton];
+    [self.webToolbar addSubview:webReloadBtn];
+    [self.webToolbar addSubview:webHomeBtn];
+    [self.webToolbar addSubview:self.webHostButton];
+    [self.webToolbar addSubview:self.nexusKeyButton];
 
     self.webLoadProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleBar];
     self.webLoadProgress.translatesAutoresizingMaskIntoConstraints = NO;
@@ -579,46 +584,35 @@ static NSString *FormatByteCount(uint64_t bytes) {
     UIButton *switchLEBtn = [self makeToolbarPillWithTitle:@"Switch to Skyrim LE" symbol:@"arrow.uturn.left" gold:YES action:@selector(webHomeTapped)];
     [self.seBannerView addSubview:switchLEBtn];
 
-    WKWebViewConfiguration *wkCfg = [[WKWebViewConfiguration alloc] init];
-    wkCfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
-    wkCfg.allowsInlineMediaPlayback = YES;
-    self.webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:wkCfg];
-    self.webView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.webView.navigationDelegate = self;
-    self.webView.UIDelegate = self;
-    self.webView.allowsBackForwardNavigationGestures = YES;
-    self.webView.backgroundColor = MO2BgColor();
-    [self.webView addObserver:self forKeyPath:@"estimatedProgress" options:NSKeyValueObservingOptionNew context:NULL];
-    [self.nexusContainer addSubview:self.webView];
     [self.nexusContainer bringSubviewToFront:self.seBannerView];
     [self.nexusContainer bringSubviewToFront:self.webLoadProgress];
 
     [NSLayoutConstraint activateConstraints:@[
-        [webToolbar.topAnchor constraintEqualToAnchor:self.nexusContainer.topAnchor],
-        [webToolbar.leadingAnchor constraintEqualToAnchor:self.nexusContainer.leadingAnchor],
-        [webToolbar.trailingAnchor constraintEqualToAnchor:self.nexusContainer.trailingAnchor],
-        [webToolbar.heightAnchor constraintEqualToConstant:44],
+        [self.webToolbar.topAnchor constraintEqualToAnchor:self.nexusContainer.topAnchor],
+        [self.webToolbar.leadingAnchor constraintEqualToAnchor:self.nexusContainer.leadingAnchor],
+        [self.webToolbar.trailingAnchor constraintEqualToAnchor:self.nexusContainer.trailingAnchor],
+        [self.webToolbar.heightAnchor constraintEqualToConstant:44],
 
-        [self.webBackButton.leadingAnchor constraintEqualToAnchor:webToolbar.leadingAnchor constant:8],
-        [self.webBackButton.centerYAnchor constraintEqualToAnchor:webToolbar.centerYAnchor],
+        [self.webBackButton.leadingAnchor constraintEqualToAnchor:self.webToolbar.leadingAnchor constant:8],
+        [self.webBackButton.centerYAnchor constraintEqualToAnchor:self.webToolbar.centerYAnchor],
         [self.webForwardButton.leadingAnchor constraintEqualToAnchor:self.webBackButton.trailingAnchor constant:4],
-        [self.webForwardButton.centerYAnchor constraintEqualToAnchor:webToolbar.centerYAnchor],
+        [self.webForwardButton.centerYAnchor constraintEqualToAnchor:self.webToolbar.centerYAnchor],
         [webReloadBtn.leadingAnchor constraintEqualToAnchor:self.webForwardButton.trailingAnchor constant:4],
-        [webReloadBtn.centerYAnchor constraintEqualToAnchor:webToolbar.centerYAnchor],
+        [webReloadBtn.centerYAnchor constraintEqualToAnchor:self.webToolbar.centerYAnchor],
         [webHomeBtn.leadingAnchor constraintEqualToAnchor:webReloadBtn.trailingAnchor constant:4],
-        [webHomeBtn.centerYAnchor constraintEqualToAnchor:webToolbar.centerYAnchor],
+        [webHomeBtn.centerYAnchor constraintEqualToAnchor:self.webToolbar.centerYAnchor],
 
-        [self.nexusKeyButton.trailingAnchor constraintEqualToAnchor:webToolbar.trailingAnchor constant:-8],
-        [self.nexusKeyButton.centerYAnchor constraintEqualToAnchor:webToolbar.centerYAnchor],
+        [self.nexusKeyButton.trailingAnchor constraintEqualToAnchor:self.webToolbar.trailingAnchor constant:-8],
+        [self.nexusKeyButton.centerYAnchor constraintEqualToAnchor:self.webToolbar.centerYAnchor],
         [self.webHostButton.leadingAnchor constraintEqualToAnchor:webHomeBtn.trailingAnchor constant:8],
         [self.webHostButton.trailingAnchor constraintLessThanOrEqualToAnchor:self.nexusKeyButton.leadingAnchor constant:-8],
-        [self.webHostButton.centerYAnchor constraintEqualToAnchor:webToolbar.centerYAnchor],
+        [self.webHostButton.centerYAnchor constraintEqualToAnchor:self.webToolbar.centerYAnchor],
 
-        [self.webLoadProgress.topAnchor constraintEqualToAnchor:webToolbar.bottomAnchor],
+        [self.webLoadProgress.topAnchor constraintEqualToAnchor:self.webToolbar.bottomAnchor],
         [self.webLoadProgress.leadingAnchor constraintEqualToAnchor:self.nexusContainer.leadingAnchor],
         [self.webLoadProgress.trailingAnchor constraintEqualToAnchor:self.nexusContainer.trailingAnchor],
 
-        [self.seBannerView.topAnchor constraintEqualToAnchor:webToolbar.bottomAnchor],
+        [self.seBannerView.topAnchor constraintEqualToAnchor:self.webToolbar.bottomAnchor],
         [self.seBannerView.leadingAnchor constraintEqualToAnchor:self.nexusContainer.leadingAnchor],
         [self.seBannerView.trailingAnchor constraintEqualToAnchor:self.nexusContainer.trailingAnchor],
         [self.seBannerView.heightAnchor constraintEqualToConstant:40],
@@ -627,11 +621,6 @@ static NSString *FormatByteCount(uint64_t bytes) {
         [switchLEBtn.trailingAnchor constraintEqualToAnchor:self.seBannerView.trailingAnchor constant:-10],
         [switchLEBtn.centerYAnchor constraintEqualToAnchor:self.seBannerView.centerYAnchor],
         [seLabel.trailingAnchor constraintLessThanOrEqualToAnchor:switchLEBtn.leadingAnchor constant:-8],
-
-        [self.webView.topAnchor constraintEqualToAnchor:webToolbar.bottomAnchor],
-        [self.webView.leadingAnchor constraintEqualToAnchor:self.nexusContainer.leadingAnchor],
-        [self.webView.trailingAnchor constraintEqualToAnchor:self.nexusContainer.trailingAnchor],
-        [self.webView.bottomAnchor constraintEqualToAnchor:self.nexusContainer.bottomAnchor],
     ]];
 
     // ---- Shared Floating Download / Install Progress Card ----
@@ -692,7 +681,43 @@ static NSString *FormatByteCount(uint64_t bytes) {
 
 #pragma mark - Tab Switching & Refresh
 
+- (void)ensureWebViewCreated {
+    if (self.webView || !self.nexusContainer || !self.webToolbar) return;
+    WKWebViewConfiguration *wkCfg = [[WKWebViewConfiguration alloc] init];
+    wkCfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
+    wkCfg.allowsInlineMediaPlayback = YES;
+    self.webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:wkCfg];
+    self.webView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.webView.navigationDelegate = self;
+    self.webView.UIDelegate = self;
+    self.webView.allowsBackForwardNavigationGestures = YES;
+    self.webView.backgroundColor = MO2BgColor();
+    [self.webView addObserver:self forKeyPath:@"estimatedProgress" options:NSKeyValueObservingOptionNew context:NULL];
+    [self.nexusContainer insertSubview:self.webView belowSubview:self.seBannerView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.webView.topAnchor constraintEqualToAnchor:self.webToolbar.bottomAnchor],
+        [self.webView.leadingAnchor constraintEqualToAnchor:self.nexusContainer.leadingAnchor],
+        [self.webView.trailingAnchor constraintEqualToAnchor:self.nexusContainer.trailingAnchor],
+        [self.webView.bottomAnchor constraintEqualToAnchor:self.nexusContainer.bottomAnchor],
+    ]];
+}
+
+- (void)teardownWebView {
+    if (!self.webView) return;
+    [self.webView stopLoading];
+    self.webView.navigationDelegate = nil;
+    self.webView.UIDelegate = nil;
+    [self.webView removeObserver:self forKeyPath:@"estimatedProgress"];
+    [self.webView removeFromSuperview];
+    self.webView = nil;
+    self.webLoadProgress.hidden = YES;
+    self.webLoadProgress.progress = 0.0f;
+}
+
 - (void)closeTapped {
+    [self.downloadProgressTimer invalidate];
+    self.downloadProgressTimer = nil;
+    [self teardownWebView];
     [self dismissViewControllerAnimated:YES completion:^{
         if (self.onDismiss) self.onDismiss();
     }];
@@ -707,8 +732,11 @@ static NSString *FormatByteCount(uint64_t bytes) {
     self.modsContainer.hidden = (idx != 0);
     self.pluginsContainer.hidden = (idx != 1);
     self.nexusContainer.hidden = (idx != 2);
-    if (idx == 2 && !self.webView.URL) {
-        [self loadNexusURLString:@"https://www.nexusmods.com/skyrim"];
+    if (idx == 2) {
+        [self ensureWebViewCreated];
+        if (!self.webView.URL) {
+            [self loadNexusURLString:@"https://www.nexusmods.com/skyrim"];
+        }
     }
 }
 
@@ -977,6 +1005,7 @@ targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 #pragma mark - Nexus Browser Toolbar & Navigation
 
 - (void)loadNexusURLString:(NSString *)urlStr {
+    [self ensureWebViewCreated];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (url) [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
 }

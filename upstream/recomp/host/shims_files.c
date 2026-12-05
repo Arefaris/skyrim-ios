@@ -234,7 +234,7 @@ SHIM(GetFileInformationByHandle) {
     if (!f || !out || fstat(f->fd, &st)) { SETERR(6); RET(c, 0, 2); return; }
     memset(MEM + out, 0, 52);
     P32(out, S_ISDIR(st.st_mode) ? 0x10 : 0x80);
-    uint64_t ft = unix_to_ft(st.st_mtime);
+    uint64_t ft = unix_to_ft(f->virtual_mtime ? f->virtual_mtime : st.st_mtime);
     memcpy(MEM + out + 4, &ft, 8); memcpy(MEM + out + 12, &ft, 8); memcpy(MEM + out + 20, &ft, 8);
     P32(out + 28, (uint32_t)st.st_dev);
     P32(out + 32, (uint32_t)((uint64_t)st.st_size >> 32)); P32(out + 36, (uint32_t)st.st_size);

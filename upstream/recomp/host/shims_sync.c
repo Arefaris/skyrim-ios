@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include "shims.h"
 
 // ---- handle table ----------------------------------------------------------------------------
@@ -637,11 +640,21 @@ SHIM(CreateThread) {
     if (ARG(c, 4) & 4) ts->obj->suspend = 1;
     uint32_t h = handle_new(H_THREAD, ts->obj);
     uint32_t tid=ts->tid,start=ts->start,param=ts->param;
-    pthread_attr_t at; pthread_attr_init(&at);
-    int error=pthread_attr_setstacksize(&at,64u<<20);
+#if defined(TARGET_OS_IOS) && TARGET_OS_IOS
+    static const size_t stack_sizes[] = { 4u << 20, 2u << 20, 1u << 20 };
+#else
+    static const size_t stack_sizes[] = { 8u << 20, 4u << 20, 2u << 20 };
+#endif
     pthread_t th;
-    if(!error)error=pthread_create(&th,&at,thread_main,ts);
-    pthread_attr_destroy(&at);
+    int error = EINVAL;
+    for (size_t i = 0; i < sizeof(stack_sizes) / sizeof(stack_sizes[0]); i++) {
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        error = pthread_attr_setstacksize(&at, stack_sizes[i]);
+        if (!error) error = pthread_create(&th, &at, thread_main, ts);
+        pthread_attr_destroy(&at);
+        if (!error || (error != EAGAIN && error != ENOMEM)) break;
+    }
     if(error) {
         fprintf(stderr,"[thread] CreateThread FAILED start=%#x pthread_error=%d (%s)\n",start,error,strerror(error));
         handle_close(h);pthread_cond_destroy(&ts->obj->cv);pthread_mutex_destroy(&ts->obj->m);free(ts->obj);free(ts);

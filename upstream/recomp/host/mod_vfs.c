@@ -47,6 +47,7 @@ typedef struct {
 
     VFSChildRef **child_buckets;
     size_t child_bucket_count;
+    size_t child_count;
 } ModVFSState;
 
 static ModVFSState g_vfs;
@@ -258,8 +259,6 @@ static void child_map_rehash(size_t new_cap) {
     g_vfs.child_bucket_count = new_cap;
 }
 
-static size_t child_count_total = 0;
-
 static VFSChildRef *child_map_find(const char *composite_lower) {
     if (!g_vfs.child_bucket_count) return NULL;
     size_t b = (size_t)(fnv1a_lower(composite_lower) % g_vfs.child_bucket_count);
@@ -305,7 +304,7 @@ static void dir_add_or_update_child(VFSDirNode *parent, const char *name, const 
     parent->entries[idx].is_dir = is_dir;
     parent->entries[idx].virtual_mtime = 0;
 
-    if (child_count_total + 1 > (g_vfs.child_bucket_count * 3) / 4) {
+    if (g_vfs.child_count + 1 > (g_vfs.child_bucket_count * 3) / 4) {
         child_map_rehash(g_vfs.child_bucket_count ? g_vfs.child_bucket_count * 2 : 2048);
     }
     size_t b = (size_t)(fnv1a_lower(comp) % g_vfs.child_bucket_count);
@@ -316,7 +315,7 @@ static void dir_add_or_update_child(VFSDirNode *parent, const char *name, const 
     c->index = idx;
     c->next = g_vfs.child_buckets[b];
     g_vfs.child_buckets[b] = c;
-    child_count_total++;
+    g_vfs.child_count++;
 }
 
 static int should_skip_dirent(const char *name, int top_level_mod) {
@@ -360,7 +359,6 @@ static void scan_tree(const char *host_dir, const char *rel_dir, VFSDirNode *par
 
 int mod_vfs_configure(const char *game_root, const char *const *mod_dirs, size_t mod_count) {
     mod_vfs_reset();
-    child_count_total = 0;
 
     if (!game_root || !game_root[0]) return 0;
     snprintf(g_vfs.game_root, sizeof(g_vfs.game_root), "%s", game_root);
