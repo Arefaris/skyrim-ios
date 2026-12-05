@@ -403,22 +403,100 @@ static int read_ini_value(const char *setting, char *out, size_t cap) {
     return 0;
 }
 
+static uint32_t find_live_ini_setting(const char *setting_name) {
+    if (!MEM || !setting_name || !setting_name[0]) return 0;
+    const uint32_t ptrs[2] = { TESV_INISETTINGCOLL_PTR, TESV_INIPREFCOLL_PTR };
+    for (int i = 0; i < 2; i++) {
+        uint32_t col = G32(ptrs[i]);
+        if (col <= 0x10000u || col >= 0xF0000000u) continue;
+        uint32_t node = col + TESV_INICOLL_LIST_OFF;
+        for (int hops = 0; hops < 8192 && node > 0x10000u && node < 0xF0000000u; hops++) {
+            uint32_t item = G32(node + 0u);
+            if (item > 0x10000u && item < 0xF0000000u) {
+                uint32_t name_va = G32(item + 8u);
+                if (name_va > 0x10000u && name_va < 0xF0000000u) {
+                    const char *nm = GSTR(name_va);
+                    if (nm && strcasecmp(nm, setting_name) == 0) {
+                        return item;
+                    }
+                }
+            }
+            node = G32(node + 4u);
+        }
+    }
+    return 0;
+}
+
 static void fn_Utility_GetINIFloat(PapyrusCtx *ctx) {
+    const char *name = ctx_str(ctx, 0);
+    uint32_t s = find_live_ini_setting(name);
+    if (s) {
+        char pfx = (char)tolower((unsigned char)name[0]);
+        if (pfx == 'f') {
+            float f = 0.0f;
+            uint32_t raw = G32(s + 4u);
+            memcpy(&f, &raw, 4);
+            ctx_ret_float(ctx, f);
+            return;
+        }
+        if (pfx == 'i' || pfx == 'u') {
+            ctx_ret_float(ctx, (float)(int32_t)G32(s + 4u));
+            return;
+        }
+        if (pfx == 'b') {
+            ctx_ret_float(ctx, MEM[s + 4u] ? 1.0f : 0.0f);
+            return;
+        }
+    }
     char buf[256];
-    ctx_ret_float(ctx, read_ini_value(ctx_str(ctx, 0), buf, sizeof(buf)) ? strtof(buf, NULL) : 0.0f);
+    ctx_ret_float(ctx, read_ini_value(name, buf, sizeof(buf)) ? strtof(buf, NULL) : 0.0f);
 }
 static void fn_Utility_GetINIInt(PapyrusCtx *ctx) {
+    const char *name = ctx_str(ctx, 0);
+    uint32_t s = find_live_ini_setting(name);
+    if (s) {
+        char pfx = (char)tolower((unsigned char)name[0]);
+        if (pfx == 'i' || pfx == 'u' || pfx == 'c' || pfx == 'h') {
+            ctx_ret_int(ctx, (int32_t)G32(s + 4u));
+            return;
+        }
+        if (pfx == 'b') {
+            ctx_ret_int(ctx, MEM[s + 4u] ? 1 : 0);
+            return;
+        }
+        if (pfx == 'f') {
+            float f = 0.0f;
+            uint32_t raw = G32(s + 4u);
+            memcpy(&f, &raw, 4);
+            ctx_ret_int(ctx, (int32_t)f);
+            return;
+        }
+    }
     char buf[256];
-    ctx_ret_int(ctx, read_ini_value(ctx_str(ctx, 0), buf, sizeof(buf)) ? (int32_t)strtol(buf, NULL, 0) : 0);
+    ctx_ret_int(ctx, read_ini_value(name, buf, sizeof(buf)) ? (int32_t)strtol(buf, NULL, 0) : 0);
 }
 static void fn_Utility_GetINIBool(PapyrusCtx *ctx) {
+    const char *name = ctx_str(ctx, 0);
+    uint32_t s = find_live_ini_setting(name);
+    if (s) {
+        char pfx = (char)tolower((unsigned char)name[0]);
+        ctx_ret_bool(ctx, (pfx == 'b') ? (MEM[s + 4u] != 0) : (G32(s + 4u) != 0));
+        return;
+    }
     char buf[256];
-    if (!read_ini_value(ctx_str(ctx, 0), buf, sizeof(buf))) { ctx_ret_bool(ctx, 0); return; }
+    if (!read_ini_value(name, buf, sizeof(buf))) { ctx_ret_bool(ctx, 0); return; }
     ctx_ret_bool(ctx, strtol(buf, NULL, 0) != 0 || strcasecmp(buf, "true") == 0);
 }
 static void fn_Utility_GetINIString(PapyrusCtx *ctx) {
+    const char *name = ctx_str(ctx, 0);
+    uint32_t s = find_live_ini_setting(name);
+    if (s && tolower((unsigned char)name[0]) == 's') {
+        uint32_t p = G32(s + 4u);
+        ctx_ret_str(ctx, (p > 0x10000u && p < 0xF0000000u) ? GSTR(p) : "");
+        return;
+    }
     char buf[256];
-    ctx_ret_str(ctx, read_ini_value(ctx_str(ctx, 0), buf, sizeof(buf)) ? buf : "");
+    ctx_ret_str(ctx, read_ini_value(name, buf, sizeof(buf)) ? buf : "");
 }
 
 static void create_typed_array(PapyrusCtx *ctx, uint32_t elem_type, uint32_t arr_type, uint32_t fill_data, int32_t size) {

@@ -356,6 +356,40 @@ static void init_mock_guest(CPU *c) {
     P32(MOCK_RING_FORM_VA + 0x0Cu, 0x00012345u);
     MEM[MOCK_RING_FORM_VA + 0x12u] = 0x1Du; /* ARMO -> has TESFullName at +0x18 */
     P32(MOCK_RING_FORM_VA + 0x18u, skse_guest_cstr("Golden Ring of Testing"));
+
+    /* Mock INISettingCollection (iMinMemoryPageSize, iMaxAllocatedMemoryBytes, fUpdateBudgetMS) */
+    uint32_t ini_col = gmalloc(0x120u);
+    P32(TESV_INISETTINGCOLL_PTR, ini_col);
+    uint32_t s_min_page = gmalloc(12u), s_max_mem = gmalloc(12u), s_budget = gmalloc(12u);
+    P32(s_min_page + 4u, 128u);
+    P32(s_min_page + 8u, skse_guest_cstr("iMinMemoryPageSize:Papyrus"));
+    P32(s_max_mem + 4u, 76800u);
+    P32(s_max_mem + 8u, skse_guest_cstr("iMaxAllocatedMemoryBytes:Papyrus"));
+    float f_budget = 1.2f;
+    uint32_t f_budget_bits = 0; memcpy(&f_budget_bits, &f_budget, 4);
+    P32(s_budget + 4u, f_budget_bits);
+    P32(s_budget + 8u, skse_guest_cstr("fUpdateBudgetMS:Papyrus"));
+    uint32_t n2 = gmalloc(8u), n3 = gmalloc(8u);
+    P32(ini_col + TESV_INICOLL_LIST_OFF + 0u, s_min_page);
+    P32(ini_col + TESV_INICOLL_LIST_OFF + 4u, n2);
+    P32(n2 + 0u, s_max_mem);
+    P32(n2 + 4u, n3);
+    P32(n3 + 0u, s_budget);
+    P32(n3 + 4u, 0u);
+
+    /* Mock INIPrefSettingCollection (bFloatPointRenderTarget, sTest) */
+    uint32_t pref_col = gmalloc(0x120u);
+    P32(TESV_INIPREFCOLL_PTR, pref_col);
+    uint32_t s_bflag = gmalloc(12u), s_str = gmalloc(12u);
+    MEM[s_bflag + 4u] = 1u;
+    P32(s_bflag + 8u, skse_guest_cstr("bFloatPointRenderTarget:Display"));
+    P32(s_str + 4u, skse_guest_cstr("ok"));
+    P32(s_str + 8u, skse_guest_cstr("sTest:General"));
+    uint32_t pn2 = gmalloc(8u);
+    P32(pref_col + TESV_INICOLL_LIST_OFF + 0u, s_bflag);
+    P32(pref_col + TESV_INICOLL_LIST_OFF + 4u, pn2);
+    P32(pn2 + 0u, s_str);
+    P32(pn2 + 4u, 0u);
 }
 
 static uint32_t make_vm_val_int(int32_t v) {
@@ -460,6 +494,25 @@ int main(void) {
     uint32_t a_sh[2] = { make_vm_val_int(5), make_vm_val_int(3) };
     call_papyrus(&cpu, "Math", "LeftShift", 0, 2, a_sh, res);
     assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 40u);
+
+    /* Utility.GetINI* against live in-memory INISettingCollection & INIPrefSettingCollection */
+    uint32_t ini_min = make_vm_val_str("iMinMemoryPageSize:Papyrus");
+    call_papyrus(&cpu, "Utility", "GetINIInt", 0, 1, &ini_min, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 128u);
+    uint32_t ini_max = make_vm_val_str("iMaxAllocatedMemoryBytes:Papyrus");
+    call_papyrus(&cpu, "Utility", "GetINIInt", 0, 1, &ini_max, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 76800u);
+    uint32_t ini_flt = make_vm_val_str("fUpdateBudgetMS:Papyrus");
+    call_papyrus(&cpu, "Utility", "GetINIFloat", 0, 1, &ini_flt, res);
+    assert(G32(res) == SKSE_VM_FLOAT);
+    float got_flt = 0.0f; uint32_t got_bits = G32(res + 4); memcpy(&got_flt, &got_bits, 4);
+    assert(fabsf(got_flt - 1.2f) < 1e-4f);
+    uint32_t ini_bool = make_vm_val_str("bFloatPointRenderTarget:Display");
+    call_papyrus(&cpu, "Utility", "GetINIBool", 0, 1, &ini_bool, res);
+    assert(G32(res) == SKSE_VM_BOOL && G32(res + 4) == 1u);
+    uint32_t ini_str = make_vm_val_str("sTest:General");
+    call_papyrus(&cpu, "Utility", "GetINIString", 0, 1, &ini_str, res);
+    assert(G32(res) == SKSE_VM_STRING && strcmp(GSTR(G32(res + 4)), "ok") == 0);
 
     /* Form.GetName / GetGoldValue */
     uint32_t ring_self = make_vm_val_obj_handle(0x1001ULL, MOCK_RING_FORM_VA);

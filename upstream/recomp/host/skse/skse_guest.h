@@ -34,6 +34,9 @@
 #define TESV_MENUMANAGER_PTR       0x012E3548u  // *(MenuManager**)
 #define TESV_UIMESSAGEQUEUE_PTR    0x012E35E4u  // *(UIMessageQueue**)
 #define TESV_INPUTMANAGER_PTR      0x012E7458u  // *(InputManager**)
+#define TESV_INISETTINGCOLL_PTR    0x01B97F14u  // *(INISettingCollection**)
+#define TESV_INIPREFCOLL_PTR       0x01B8FAF8u  // *(INIPrefSettingCollection**)
+#define TESV_INICOLL_LIST_OFF      0x10Cu       // BSSimpleList<Setting*> { item (+0), next (+4) }
 
 #define TESV_LOOKUP_FORM_BY_ID     0x00451A30u  // __cdecl (uint32_t formID)
 #define TESV_LOOKUP_MOD_BY_NAME    0x0043BD10u  // __thiscall TESDataHandler (const char*) RET 0x4
