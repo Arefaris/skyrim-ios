@@ -300,7 +300,17 @@ void rt_fallback(CPU *c, uint32_t a) {
         }
         RET(c, 1u, 3);
     } else if (a == MOCK_GFX_GETVAR_VA) {
-        RET(c, 0u, 2);
+        uint32_t out_val = ARG(c, 0);
+        uint32_t path_va = ARG(c, 1);
+        if (out_val && path_va && strcmp(GSTR(path_va), "_root.QuestJournalFader.Menu_mc.SKYUI_VERSION_MAJOR") == 0) {
+            double v = 5.0;
+            P32(out_val + 0u, MOCK_GFX_IFACE_VA);
+            P32(out_val + 4u, SKSE_GFX_NUMBER);
+            memcpy(MEM + out_val + 8u, &v, 8);
+            RET(c, 1u, 2);
+        } else {
+            RET(c, 0u, 2);
+        }
     } else if (a == TESV_GFX_SET_MEMBER) {
         uint32_t data = ARG(c, 0);
         uint32_t k_va = ARG(c, 1);
@@ -390,6 +400,19 @@ static void init_mock_guest(CPU *c) {
     P32(pref_col + TESV_INICOLL_LIST_OFF + 4u, pn2);
     P32(pn2 + 0u, s_str);
     P32(pn2 + 4u, 0u);
+
+    /* Mock MenuManager + menuTable at +0xA4 ("Journal Menu" in non-zero bucket #5) */
+    uint32_t mm = gmalloc(0x100u);
+    P32(TESV_MENUMANAGER_PTR, mm);
+    uint32_t menu_entries = gmalloc(8u * 16u);
+    P32(mm + 0xA4u + 0x04u, 8u);
+    P32(mm + 0xA4u + 0x18u, menu_entries);
+    uint32_t journal_imenu = gmalloc(0x20u);
+    P32(journal_imenu + 0x08u, MOCK_MOVIE_VA);
+    uint32_t b5 = menu_entries + 5u * 16u;
+    P32(b5 + 0x00u, skse_guest_cstr("Journal Menu"));
+    P32(b5 + 0x04u, journal_imenu);
+    P32(b5 + 0x0Cu, 1u);
 }
 
 static uint32_t make_vm_val_int(int32_t v) {
@@ -513,6 +536,14 @@ int main(void) {
     uint32_t ini_str = make_vm_val_str("sTest:General");
     call_papyrus(&cpu, "Utility", "GetINIString", 0, 1, &ini_str, res);
     assert(G32(res) == SKSE_VM_STRING && strcmp(GSTR(G32(res + 4)), "ok") == 0);
+
+    /* UI.GetInt -> skse_get_movie_view (MenuTable scan across non-zero buckets) */
+    uint32_t ui_args[2] = {
+        make_vm_val_str("Journal Menu"),
+        make_vm_val_str("_root.QuestJournalFader.Menu_mc.SKYUI_VERSION_MAJOR")
+    };
+    call_papyrus(&cpu, "UI", "GetInt", 0, 2, ui_args, res);
+    assert(G32(res) == SKSE_VM_INT && G32(res + 4) == 5u);
 
     /* Form.GetName / GetGoldValue */
     uint32_t ring_self = make_vm_val_obj_handle(0x1001ULL, MOCK_RING_FORM_VA);

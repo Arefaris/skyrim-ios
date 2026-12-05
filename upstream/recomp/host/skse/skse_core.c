@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 extern void rt_call(CPU *c, uint32_t a);
 
@@ -248,22 +249,28 @@ const char *skse_form_get_name(uint32_t form_ptr) {
 }
 
 uint32_t skse_get_movie_view(CPU *c, const char *menu_name) {
-    if (!c || !MEM || !menu_name || !menu_name[0]) return 0;
+    (void)c;
+    if (!MEM || !menu_name || !menu_name[0]) return 0;
     uint32_t mm = G32(TESV_MENUMANAGER_PTR);
-    if (!mm) return 0;
-    uint32_t scratch = gmalloc(16);
-    if (!scratch) return 0;
-    skse_fixed_string_init(c, scratch, menu_name);
-    P32(scratch + 4, 0);
+    if (mm <= 0x10000u || mm >= 0xF0000000u) return 0;
     uint32_t menu_table = mm + 0xA4u;
-    uint32_t table_arg = G32(menu_table + 0x18u);
-    uint32_t args[4] = { table_arg, 0u, scratch, scratch + 4 };
-    skse_call_thiscall(c, TESV_MENUTABLE_FIND, menu_table, 4, args);
-    uint32_t imenu = G32(scratch + 4);
-    skse_fixed_string_release(c, scratch);
-    gfree(scratch);
-    if (!imenu) return 0;
-    return G32(imenu + 0x08u); // IMenu::view
+    uint32_t cap = G32(menu_table + 0x04u);
+    uint32_t entries = G32(menu_table + 0x18u);
+    if (cap == 0 || cap > 4096u || entries <= 0x10000u || entries >= 0xF0000000u) return 0;
+    for (uint32_t i = 0; i < cap; i++) {
+        uint32_t ent = entries + i * 16u;
+        if (G32(ent + 0x0Cu) == 0u) continue;
+        uint32_t name_va = G32(ent + 0x00u);
+        if (name_va <= 0x10000u || name_va >= 0xF0000000u) continue;
+        const char *nm = GSTR(name_va);
+        if (nm && strcasecmp(nm, menu_name) == 0) {
+            uint32_t imenu = G32(ent + 0x04u);
+            if (imenu <= 0x10000u || imenu >= 0xF0000000u) return 0;
+            uint32_t view = G32(imenu + 0x08u); // IMenu::view
+            return (view > 0x10000u && view < 0xF0000000u) ? view : 0;
+        }
+    }
+    return 0;
 }
 
 int skse_is_menu_open(CPU *c, const char *menu_name) {
