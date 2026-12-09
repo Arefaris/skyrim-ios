@@ -823,23 +823,27 @@ static int list_set_display_name(PapyrusCtx *ctx, uint32_t list, const char *nam
 // Resolves a reference handle through the engine's own lookup and drops the counted reference
 // the lookup took, exactly as 0x0049526D does. Returns the TESObjectREFR* (the world still owns
 // it) or 0.
-static uint32_t ref_from_handle(PapyrusCtx *ctx, uint32_t handle) {
-    if (!handle) return 0u;
+static uint32_t ref_from_handle_cpu(CPU *c, uint32_t handle) {
+    if (!c || !MEM || !handle || handle == G32(P4B_NULL_REF_HANDLE)) return 0u;
     uint32_t tmp = gmalloc(8u);
     if (!tmp) return 0u;
     P32(tmp, handle);
     P32(tmp + 4u, 0u);
     uint32_t args[2] = { tmp, tmp + 4u };
-    skse_call_cdecl(ctx->c, P4B_LOOKUP_REFR_BY_HANDLE, 2, args);
+    skse_call_cdecl(c, P4B_LOOKUP_REFR_BY_HANDLE, 2, args);
     uint32_t ref = G32(tmp + 4u);
     gfree(tmp);
     if (!ref_of(ref)) return 0u;
     uint32_t rc = __atomic_sub_fetch((uint32_t *)(void *)(MEM + ref + P4B_REF_REFCOUNT), 1u, __ATOMIC_ACQ_REL);
     if ((rc & 0x3FFu) == 0u) {
-        skse_call_vtable(ctx->c, ref + P4B_REF_HANDLEOBJ, 4u, 0, NULL);
+        skse_call_vtable(c, ref + P4B_REF_HANDLEOBJ, 4u, 0, NULL);
         return 0u;
     }
     return ref;
+}
+
+static uint32_t ref_from_handle(PapyrusCtx *ctx, uint32_t handle) {
+    return ref_from_handle_cpu(ctx ? ctx->c : NULL, handle);
 }
 
 static int faction_rank_in_range(uint32_t entry, int32_t lo, int32_t hi) {
@@ -983,9 +987,70 @@ static void fn_ActiveMagicEffect_UnregisterForNiNodeUpdate(PapyrusCtx *ctx) {
 
 // ---- Actor (16) ----
 
-// Stub: needs the engine head-part swap plus a 3D rebuild; no verified function.
+// Swap a head part in both TESNPC's +0x14C array and the live 3D BSFaceGenNiNode (0x005AA4E0).
+static void npc_replace_head_part_array(CPU *c, uint32_t npc, uint32_t old_hp, uint32_t new_hp) {
+    if (!valid_ptr(npc)) return;
+    uint32_t arr = G32(npc + P4B_NPC_HEADPARTS);
+    uint32_t cnt = MEM[npc + P4B_NPC_NUMHEADPARTS];
+    if (!valid_ptr(arr)) cnt = 0;
+
+    if (old_hp) {
+        for (uint32_t i = 0; i < cnt; i++) {
+            if (G32(arr + i * 4u) == old_hp) {
+                if (new_hp) {
+                    P32(arr + i * 4u, new_hp);
+                } else {
+                    for (uint32_t j = i + 1u; j < cnt; j++) {
+                        P32(arr + (j - 1u) * 4u, G32(arr + j * 4u));
+                    }
+                    if (cnt > 0u) P32(arr + (cnt - 1u) * 4u, 0u);
+                    MEM[npc + P4B_NPC_NUMHEADPARTS] = (uint8_t)(cnt - 1u);
+                }
+                return;
+            }
+        }
+    }
+    if (!new_hp || cnt >= 255u) return;
+    uint32_t new_arr = skse_form_alloc(c, (cnt + 1u) * 4u);
+    if (!valid_ptr(new_arr)) return;
+    for (uint32_t i = 0; i < cnt; i++) P32(new_arr + i * 4u, G32(arr + i * 4u));
+    P32(new_arr + cnt * 4u, new_hp);
+    P32(npc + P4B_NPC_HEADPARTS, new_arr);
+    MEM[npc + P4B_NPC_NUMHEADPARTS] = (uint8_t)(cnt + 1u);
+    if (arr) skse_form_free(c, arr);
+}
+
+static uint32_t actor_base_npc(uint32_t actor) {
+    uint32_t base = actor ? G32(actor + P4B_ACTOR_BASE) : 0u;
+    return form_is_type(base, P4B_FT_NPC) ? base : 0u;
+}
+
+// Replaces any existing headpart of matching BGSHeadPart::type (+0x3C) with `hPart`.
 // None ChangeHeadPart(HeadPart hPart)
-static void fn_Actor_ChangeHeadPart(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_Actor_ChangeHeadPart(PapyrusCtx *ctx) {
+    uint32_t actor = actor_of(p_self(ctx));
+    uint32_t new_hp = p_form(ctx, 0);
+    if (!actor || !form_is_type(new_hp, P4B_FT_HEADPART)) return;
+    uint32_t npc = actor_base_npc(actor);
+    uint32_t want_type = G32(new_hp + P4B_HEADPART_TYPE);
+    uint32_t want_extra = MEM[new_hp + 0x38u] & 8u;
+    uint32_t old_hp = 0u;
+    if (npc) {
+        uint32_t cnt = 0u, arr = npc_head_part_array(npc, &cnt);
+        for (uint32_t i = 0; arr && i < cnt; i++) {
+            uint32_t hp = G32(arr + i * 4u);
+            if (form_is_type(hp, P4B_FT_HEADPART) &&
+                G32(hp + P4B_HEADPART_TYPE) == want_type &&
+                (MEM[hp + 0x38u] & 8u) == want_extra) {
+                old_hp = hp;
+                break;
+            }
+        }
+        npc_replace_head_part_array(ctx->c, npc, old_hp, new_hp);
+    }
+    uint32_t args[3] = { actor, old_hp, new_hp };
+    skse_call_cdecl(ctx->c, 0x005AA4E0u, 3, args);
+}
 // None EquipItemById(Form item, Int itemId, Int equipSlot, Bool preventUnequip, Bool equipSound)
 static void fn_Actor_EquipItemById(PapyrusCtx *ctx) {
     uint32_t actor = actor_of(p_self(ctx));
@@ -1095,9 +1160,20 @@ static void fn_Actor_IsAIEnabled(PapyrusCtx *ctx) {
     uint32_t actor = actor_of(p_self(ctx));
     r_bool(ctx, actor && (G32(actor + P4B_ACTOR_FLAGS2) & P4B_ACTOR_FLAG_AI) != 0u);
 }
-// Stub: needs the engine head-part swap plus a 3D rebuild; no verified function.
+// Swaps `oPart` for `newPart` on both TESNPC and its 3D BSFaceGenNiNode.
 // None ReplaceHeadPart(HeadPart oPart, HeadPart newPart)
-static void fn_Actor_ReplaceHeadPart(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_Actor_ReplaceHeadPart(PapyrusCtx *ctx) {
+    uint32_t actor = actor_of(p_self(ctx));
+    uint32_t old_hp = p_form(ctx, 0);
+    uint32_t new_hp = p_form(ctx, 1);
+    if (!actor) return;
+    if (old_hp && !form_is_type(old_hp, P4B_FT_HEADPART)) return;
+    if (new_hp && !form_is_type(new_hp, P4B_FT_HEADPART)) return;
+    uint32_t npc = actor_base_npc(actor);
+    if (npc) npc_replace_head_part_array(ctx->c, npc, old_hp, new_hp);
+    uint32_t args[3] = { actor, old_hp, new_hp };
+    skse_call_cdecl(ctx->c, 0x005AA4E0u, 3, args);
+}
 // None ResetAI()
 static void fn_Actor_ResetAI(PapyrusCtx *ctx) {
     uint32_t actor = actor_of(p_self(ctx));
@@ -1148,9 +1224,21 @@ static void fn_Actor_UnequipItemEx(PapyrusCtx *ctx) {
     uint32_t args[10] = { actor, item, 0u, 1u, slot, 1u, prevent, 1u, 0u, 0u };
     skse_call_thiscall(ctx->c, P4B_UNEQUIP_ITEM, mgr, 10, args);
 }
-// Stub: no verified engine entry point.
+// Applies neck morph delta on BSFaceGenNiNode (0x005A8270 / 0x005AA210) and updates 3D weight data (0x00730EE0).
 // None UpdateWeight(Float neckDelta)
-static void fn_Actor_UpdateWeight(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_Actor_UpdateWeight(PapyrusCtx *ctx) {
+    uint32_t actor = actor_of(p_self(ctx));
+    if (!actor) return;
+    float delta = p_flt(ctx, 0, 0.0f);
+    uint32_t fg = skse_call_vtable(ctx->c, actor, 0x184u, 0, NULL);
+    if (valid_ptr(fg)) {
+        uint32_t wargs[3] = { 3u, 0u, float_bits(delta) };
+        skse_call_thiscall(ctx->c, 0x005A8270u, fg, 3, wargs);
+        skse_call_cdecl(ctx->c, 0x005AA210u, 1, &fg);
+    }
+    uint32_t arg = 1u;
+    skse_call_thiscall(ctx->c, 0x00730EE0u, actor, 1, &arg);
+}
 
 // ---- ActorBase (23) ----
 
@@ -1201,10 +1289,29 @@ static void fn_ActorBase_GetIndexOfHeadPartByType(PapyrusCtx *ctx) {
     }
     r_int(ctx, -1);
 }
-// Stub: TESNPC is a 0x164-byte object (every allocation site pushes 0x164) and its last field is
-// the tint array at +0x160, so vanilla has no overlay head part storage to read.
+static uint32_t npc_overlay_head_parts(PapyrusCtx *ctx, uint32_t npc, uint32_t *out_cnt) {
+    if (out_cnt) *out_cnt = 0u;
+    if (!npc) return 0u;
+    uint32_t cnt = skse_call_cdecl(ctx->c, 0x005682F0u, 1, &npc);
+    if (!cnt || cnt > 255u) return 0u;
+    uint32_t arr = skse_call_cdecl(ctx->c, 0x00568280u, 1, &npc);
+    if (!valid_ptr(arr)) return 0u;
+    if (out_cnt) *out_cnt = cnt;
+    return arr;
+}
 // Int GetIndexOfOverlayHeadPartByType(Int type)
-static void fn_ActorBase_GetIndexOfOverlayHeadPartByType(PapyrusCtx *ctx) { r_int(ctx, 0); }  // TODO(phase4)
+static void fn_ActorBase_GetIndexOfOverlayHeadPartByType(PapyrusCtx *ctx) {
+    uint32_t cnt = 0u, arr = npc_overlay_head_parts(ctx, npc_self(ctx), &cnt);
+    int32_t want = p_int(ctx, 0, -1);
+    for (uint32_t i = 0; arr && i < cnt; i++) {
+        uint32_t hp = G32(arr + i * 4u);
+        if (form_is_type(hp, P4B_FT_HEADPART) && (int32_t)G32(hp + P4B_HEADPART_TYPE) == want) {
+            r_int(ctx, (int32_t)i);
+            return;
+        }
+    }
+    r_int(ctx, -1);
+}
 // Element n of the +0x14C BGSHeadPart* array.
 // HeadPart GetNthHeadPart(Int slotPart)
 static void fn_ActorBase_GetNthHeadPart(PapyrusCtx *ctx) {
@@ -1213,9 +1320,13 @@ static void fn_ActorBase_GetNthHeadPart(PapyrusCtx *ctx) {
     uint32_t hp = (arr && n >= 0 && (uint32_t)n < cnt) ? G32(arr + (uint32_t)n * 4u) : 0u;
     r_form(ctx, form_is_type(hp, P4B_FT_HEADPART) ? hp : 0u);
 }
-// Stub: no overlay head part storage in vanilla TESNPC (see GetIndexOfOverlayHeadPartByType).
 // HeadPart GetNthOverlayHeadPart(Int slotPart)
-static void fn_ActorBase_GetNthOverlayHeadPart(PapyrusCtx *ctx) { r_form(ctx, 0); }  // TODO(phase4)
+static void fn_ActorBase_GetNthOverlayHeadPart(PapyrusCtx *ctx) {
+    uint32_t cnt = 0u, arr = npc_overlay_head_parts(ctx, npc_self(ctx), &cnt);
+    int32_t n = p_int(ctx, 0, -1);
+    uint32_t hp = (arr && n >= 0 && (uint32_t)n < cnt) ? G32(arr + (uint32_t)n * 4u) : 0u;
+    r_form(ctx, form_is_type(hp, P4B_FT_HEADPART) ? hp : 0u);
+}
 // The uint8 count at +0x150 (0 when the array pointer is not valid).
 // Int GetNumHeadParts()
 static void fn_ActorBase_GetNumHeadParts(PapyrusCtx *ctx) {
@@ -1223,9 +1334,12 @@ static void fn_ActorBase_GetNumHeadParts(PapyrusCtx *ctx) {
     npc_head_part_array(npc_self(ctx), &cnt);
     r_int(ctx, (int32_t)cnt);
 }
-// Stub: no overlay head part storage in vanilla TESNPC (see GetIndexOfOverlayHeadPartByType).
 // Int GetNumOverlayHeadParts()
-static void fn_ActorBase_GetNumOverlayHeadParts(PapyrusCtx *ctx) { r_int(ctx, 0); }  // TODO(phase4)
+static void fn_ActorBase_GetNumOverlayHeadParts(PapyrusCtx *ctx) {
+    uint32_t cnt = 0u;
+    npc_overlay_head_parts(ctx, npc_self(ctx), &cnt);
+    r_int(ctx, (int32_t)cnt);
+}
 // Far skin at +0x138 (TESObjectARMO), loader tag ANAM.
 // Armor GetSkinFar()
 static void fn_ActorBase_GetSkinFar(PapyrusCtx *ctx) {
@@ -1439,34 +1553,130 @@ static void fn_Game_GetHotkeyBoundObject(PapyrusCtx *ctx) {
     if (!valid_ptr(form)) form = player_hotkey_scan(ctx, hk, 0);
     r_form(ctx, valid_ptr(form) ? form : 0u);
 }
-// Stub: see GetNumTintMasks.
+// ---- PlayerCharacter TintMasks (+0x6E8 inline BSTArray, +0x6F4 overlay BSTArray*) ----
+// TintMask struct: +0x00 TESTexture* (+0x04 BSFixedString path), +0x04 uint32 ABGR,
+// +0x08 float alpha, +0x0C uint32 tintType (0x00568857, 0x005A920C, 0x00735F00).
+static uint32_t player_tint_array(uint32_t *out_count) {
+    if (out_count) *out_count = 0u;
+    uint32_t p = G32(TESV_PLAYER_PTR);
+    if (!valid_ptr(p)) return 0u;
+    uint32_t ov = G32(p + 0x6F4u);
+    uint32_t arr = valid_ptr(ov) ? ov : (p + 0x6E8u);
+    uint32_t data = G32(arr + 0x00u);
+    uint32_t cnt  = G32(arr + 0x08u);
+    if (!valid_ptr(data) || cnt == 0u || cnt > 256u) return 0u;
+    if (out_count) *out_count = cnt;
+    return data;
+}
+
+static uint32_t player_tint_nth(int32_t n) {
+    uint32_t cnt = 0u, data = player_tint_array(&cnt);
+    if (!data || n < 0 || (uint32_t)n >= cnt) return 0u;
+    uint32_t tm = G32(data + (uint32_t)n * 4u);
+    return valid_ptr(tm) ? tm : 0u;
+}
+
+static uint32_t player_tint_by_type(int32_t type, int32_t idx) {
+    if (idx < 0) return 0u;
+    uint32_t cnt = 0u, data = player_tint_array(&cnt);
+    int32_t seen = 0;
+    for (uint32_t i = 0; data && i < cnt; i++) {
+        uint32_t tm = G32(data + i * 4u);
+        if (valid_ptr(tm) && (int32_t)G32(tm + 0x0Cu) == type) {
+            if (seen == idx) return tm;
+            seen++;
+        }
+    }
+    return 0u;
+}
+
+static int32_t tint_get_argb(uint32_t tm) {
+    if (!tm) return 0;
+    uint32_t abgr = G32(tm + 0x04u);
+    uint32_t abits = G32(tm + 0x08u);
+    float alpha = 0.0f;
+    memcpy(&alpha, &abits, 4);
+    int32_t a = (int32_t)(alpha * 255.0f + 0.5f);
+    if (a < 0) a = 0;
+    if (a > 255) a = 255;
+    uint32_t r = abgr & 0xFFu;
+    uint32_t g = (abgr >> 8) & 0xFFu;
+    uint32_t b = (abgr >> 16) & 0xFFu;
+    return (int32_t)(((uint32_t)a << 24) | (r << 16) | (g << 8) | b);
+}
+
+static void tint_set_argb(uint32_t tm, int32_t argb) {
+    if (!tm) return;
+    uint32_t u = (uint32_t)argb;
+    uint32_t a = (u >> 24) & 0xFFu;
+    uint32_t r = (u >> 16) & 0xFFu;
+    uint32_t g = (u >> 8)  & 0xFFu;
+    uint32_t b = u & 0xFFu;
+    P32(tm + 0x04u, r | (g << 8) | (b << 16) | (a << 24));
+    P32(tm + 0x08u, float_bits((float)a / 255.0f));
+}
+
+static const char *tint_get_tex(uint32_t tm) {
+    uint32_t tex = tm ? G32(tm + 0x00u) : 0u;
+    uint32_t s = valid_ptr(tex) ? G32(tex + 0x04u) : 0u;
+    return valid_ptr(s) ? GSTR(s) : "";
+}
+
+static void tint_set_tex(PapyrusCtx *ctx, uint32_t tm, const char *path) {
+    uint32_t tex = tm ? G32(tm + 0x00u) : 0u;
+    if (!valid_ptr(tex)) return;
+    if (G32(tex + 0x04u)) skse_fixed_string_release(ctx->c, tex + 0x04u);
+    skse_fixed_string_init(ctx->c, tex + 0x04u, path ? path : "");
+}
+
 // global Int GetNthTintMaskColor(Int n)
-static void fn_Game_GetNthTintMaskColor(PapyrusCtx *ctx) { r_int(ctx, 0); }  // TODO(phase4)
-// Stub: see GetNumTintMasks.
+static void fn_Game_GetNthTintMaskColor(PapyrusCtx *ctx) {
+    r_int(ctx, tint_get_argb(player_tint_nth(p_int(ctx, 0, -1))));
+}
 // global String GetNthTintMaskTexturePath(Int n)
-static void fn_Game_GetNthTintMaskTexturePath(PapyrusCtx *ctx) { r_str(ctx, ""); }  // TODO(phase4)
-// Stub: see GetNumTintMasks.
+static void fn_Game_GetNthTintMaskTexturePath(PapyrusCtx *ctx) {
+    r_str(ctx, tint_get_tex(player_tint_nth(p_int(ctx, 0, -1))));
+}
 // global Int GetNthTintMaskType(Int n)
-static void fn_Game_GetNthTintMaskType(PapyrusCtx *ctx) { r_int(ctx, 0); }  // TODO(phase4)
-// Stub: the player tint mask array and the TintMask layout are not pinned.
+static void fn_Game_GetNthTintMaskType(PapyrusCtx *ctx) {
+    uint32_t tm = player_tint_nth(p_int(ctx, 0, -1));
+    r_int(ctx, tm ? (int32_t)G32(tm + 0x0Cu) : 0);
+}
 // global Int GetNumTintMasks()
-static void fn_Game_GetNumTintMasks(PapyrusCtx *ctx) { r_int(ctx, 0); }  // TODO(phase4)
-// Stub: see GetNumTintMasks.
+static void fn_Game_GetNumTintMasks(PapyrusCtx *ctx) {
+    uint32_t cnt = 0u;
+    player_tint_array(&cnt);
+    r_int(ctx, (int32_t)cnt);
+}
 // global Int GetNumTintsByType(Int type)
-static void fn_Game_GetNumTintsByType(PapyrusCtx *ctx) { r_int(ctx, 0); }  // TODO(phase4)
-// global Bool GetPlayerMovementMode() -- registered in skse_papyrus.c (phase 1)
-// Stub: see GetNumTintMasks.
+static void fn_Game_GetNumTintsByType(PapyrusCtx *ctx) {
+    int32_t want = p_int(ctx, 0, -1);
+    uint32_t cnt = 0u, data = player_tint_array(&cnt);
+    int32_t n = 0;
+    for (uint32_t i = 0; data && i < cnt; i++) {
+        uint32_t tm = G32(data + i * 4u);
+        if (valid_ptr(tm) && (int32_t)G32(tm + 0x0Cu) == want) n++;
+    }
+    r_int(ctx, n);
+}
 // global Int GetTintMaskColor(Int type, Int index)
-static void fn_Game_GetTintMaskColor(PapyrusCtx *ctx) { r_int(ctx, 0); }  // TODO(phase4)
-// Stub: see GetNumTintMasks.
+static void fn_Game_GetTintMaskColor(PapyrusCtx *ctx) {
+    r_int(ctx, tint_get_argb(player_tint_by_type(p_int(ctx, 0, -1), p_int(ctx, 1, -1))));
+}
 // global String GetTintMaskTexturePath(Int type, Int index)
-static void fn_Game_GetTintMaskTexturePath(PapyrusCtx *ctx) { r_str(ctx, ""); }  // TODO(phase4)
+static void fn_Game_GetTintMaskTexturePath(PapyrusCtx *ctx) {
+    r_str(ctx, tint_get_tex(player_tint_by_type(p_int(ctx, 0, -1), p_int(ctx, 1, -1))));
+}
 static pthread_mutex_t g_saveload_lock = PTHREAD_MUTEX_INITIALIZER;
 static int  g_pending_save;
 static char g_pending_save_name[260];
 static int  g_pending_load;
 static char g_pending_load_name[260];
 static int  g_in_deferred_saveload;
+static int32_t  g_last_cam_state = -2;
+static uint32_t g_last_xhair_handle = 0;
+static int      g_last_xhair_inited = 0;
+static int      g_last_player_drawn = -1;
 
 void skse_p4b_reset(void) {
     pthread_mutex_lock(&g_saveload_lock);
@@ -1475,7 +1685,53 @@ void skse_p4b_reset(void) {
     g_pending_load = 0;
     g_pending_load_name[0] = '\0';
     g_in_deferred_saveload = 0;
+    g_last_cam_state = -2;
+    g_last_xhair_handle = 0;
+    g_last_xhair_inited = 0;
+    g_last_player_drawn = -1;
     pthread_mutex_unlock(&g_saveload_lock);
+}
+
+static void poll_runtime_events(CPU *c) {
+    if (skse_events_has_camera_state_subs()) {
+        uint32_t cam = G32(TESV_PLAYERCAMERA_PTR);
+        uint32_t st = valid_ptr(cam) ? G32(cam + 0x20u) : 0u;
+        if (valid_ptr(st)) {
+            int32_t cur = (int32_t)G32(st + 0x0Cu);
+            if (g_last_cam_state >= 0 && cur != g_last_cam_state) {
+                skse_events_dispatch_camera_state(c, g_last_cam_state, cur);
+            }
+            g_last_cam_state = cur;
+        }
+    }
+    if (skse_events_has_crosshair_ref_subs()) {
+        uint32_t cpd = G32(P4B_CROSSHAIR_PICK_PTR);
+        uint32_t null_h = G32(P4B_NULL_REF_HANDLE);
+        uint32_t h = valid_ptr(cpd) ? G32(cpd + 0x04u) : null_h;
+        if (valid_ptr(cpd) && (!h || h == null_h)) h = G32(cpd + 0x0Cu);
+        if (!h) h = null_h;
+        if (!g_last_xhair_inited) {
+            g_last_xhair_handle = h;
+            g_last_xhair_inited = 1;
+        } else if (h != g_last_xhair_handle) {
+            uint32_t ref = (h != null_h) ? ref_from_handle_cpu(c, h) : 0u;
+            skse_events_dispatch_crosshair_ref(c, ref);
+            g_last_xhair_handle = h;
+        }
+    }
+    if (skse_events_has_actor_action_subs()) {
+        uint32_t player = G32(TESV_PLAYER_PTR);
+        if (form_is_type(player, P4B_FT_CHARACTER)) {
+            uint32_t bits = (G32(player + 0x6Cu) >> 5) & 7u;
+            int drawn = (bits >= 3u) ? 1 : 0;
+            if (g_last_player_drawn >= 0 && drawn != g_last_player_drawn) {
+                uint32_t proc = G32(player + P4B_ACTOR_PROCESS);
+                uint32_t rhand = valid_ptr(proc) ? G32(proc + P4B_PROC_RIGHT) : 0u;
+                skse_events_dispatch_actor_action(c, drawn ? 7u : 9u, player, valid_ptr(rhand) ? rhand : 0u, 1u);
+            }
+            g_last_player_drawn = drawn;
+        }
+    }
 }
 
 void skse_process_deferred_tasks(CPU *c) {
@@ -1495,31 +1751,34 @@ void skse_process_deferred_tasks(CPU *c) {
         do_load = 1;
     }
     pthread_mutex_unlock(&g_saveload_lock);
-    if (!do_save && !do_load) return;
-    uint32_t mgr = G32(P4B_SAVELOAD_MGR_PTR);
-    if (!valid_ptr(mgr)) return;
-    g_in_deferred_saveload = 1;
-    if (do_save) {
-        size_t sz = strlen(save_name) + 1u;
-        uint32_t buf = gmalloc((uint32_t)sz);
-        if (buf) {
-            memcpy(MEM + buf, save_name, sz);
-            uint32_t args[3] = { buf, 0xFFFFFFFFu, 0u };
-            skse_call_thiscall(c, P4B_SAVEGAME_FN, mgr, 3, args);
-            gfree(buf);
+    if (do_save || do_load) {
+        uint32_t mgr = G32(P4B_SAVELOAD_MGR_PTR);
+        if (valid_ptr(mgr)) {
+            g_in_deferred_saveload = 1;
+            if (do_save) {
+                size_t sz = strlen(save_name) + 1u;
+                uint32_t buf = gmalloc((uint32_t)sz);
+                if (buf) {
+                    memcpy(MEM + buf, save_name, sz);
+                    uint32_t args[3] = { buf, 0xFFFFFFFFu, 0u };
+                    skse_call_thiscall(c, P4B_SAVEGAME_FN, mgr, 3, args);
+                    gfree(buf);
+                }
+            }
+            if (do_load) {
+                size_t sz = strlen(load_name) + 1u;
+                uint32_t buf = gmalloc((uint32_t)sz);
+                if (buf) {
+                    memcpy(MEM + buf, load_name, sz);
+                    uint32_t args[4] = { buf, 0xFFFFFFFFu, 0u, 1u };
+                    skse_call_thiscall(c, P4B_LOADGAME_FN, mgr, 4, args);
+                    gfree(buf);
+                }
+            }
+            g_in_deferred_saveload = 0;
         }
     }
-    if (do_load) {
-        size_t sz = strlen(load_name) + 1u;
-        uint32_t buf = gmalloc((uint32_t)sz);
-        if (buf) {
-            memcpy(MEM + buf, load_name, sz);
-            uint32_t args[4] = { buf, 0xFFFFFFFFu, 0u, 1u };
-            skse_call_thiscall(c, P4B_LOADGAME_FN, mgr, 4, args);
-            gfree(buf);
-        }
-    }
-    g_in_deferred_saveload = 0;
+    poll_runtime_events(c);
 }
 
 // BGSSaveLoadManager::Save / Load call FreezeVM (0x00C52840) to wait for all
@@ -1566,12 +1825,14 @@ static void fn_Game_SetMiscStat(PapyrusCtx *ctx) {
     skse_fixed_string_release(ctx->c, fs);
     gfree(fs);
 }
-// Stub: see GetNumTintMasks.
 // global None SetNthTintMaskColor(Int n, Int color)
-static void fn_Game_SetNthTintMaskColor(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
-// Stub: see GetNumTintMasks.
+static void fn_Game_SetNthTintMaskColor(PapyrusCtx *ctx) {
+    tint_set_argb(player_tint_nth(p_int(ctx, 0, -1)), p_int(ctx, 1, 0));
+}
 // global None SetNthTintMaskTexturePath(String path, Int n)
-static void fn_Game_SetNthTintMaskTexturePath(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_Game_SetNthTintMaskTexturePath(PapyrusCtx *ctx) {
+    tint_set_tex(ctx, player_tint_nth(p_int(ctx, 1, -1)), p_str(ctx, 0));
+}
 // The uint16 TESActorBaseData::GetLevel returns for the player's base NPC (TESNPC +0x2C).
 // global None SetPlayerLevel(Int level)
 static void fn_Game_SetPlayerLevel(PapyrusCtx *ctx) {
@@ -1592,12 +1853,14 @@ static void fn_Game_SetPlayersLastRiddenHorse(PapyrusCtx *ctx) {
     uint32_t handle = ref_to_handle(ctx, horse);
     if (handle) skse_call_vtable(ctx->c, player, P4B_PLAYER_VT_SETHORSE, 1, &handle);
 }
-// Stub: see GetNumTintMasks.
 // global None SetTintMaskColor(Int color, Int type, Int index)
-static void fn_Game_SetTintMaskColor(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
-// Stub: see GetNumTintMasks.
+static void fn_Game_SetTintMaskColor(PapyrusCtx *ctx) {
+    tint_set_argb(player_tint_by_type(p_int(ctx, 1, -1), p_int(ctx, 2, -1)), p_int(ctx, 0, 0));
+}
 // global None SetTintMaskTexturePath(String path, Int type, Int index)
-static void fn_Game_SetTintMaskTexturePath(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_Game_SetTintMaskTexturePath(PapyrusCtx *ctx) {
+    tint_set_tex(ctx, player_tint_by_type(p_int(ctx, 1, -1), p_int(ctx, 2, -1)), p_str(ctx, 0));
+}
 // global None UnbindObjectHotkey(Int hotkey)
 static void fn_Game_UnbindObjectHotkey(PapyrusCtx *ctx) {
     int32_t hk = p_int(ctx, 0, -1);
@@ -1607,15 +1870,40 @@ static void fn_Game_UnbindObjectHotkey(PapyrusCtx *ctx) {
     if (valid_ptr(mf)) skse_call_thiscall(ctx->c, P4B_MF_CLEARHOTKEY, mf, 1, &hk_u);
     player_hotkey_scan(ctx, hk, 1);
 }
-// Stub: no verified engine entry point.
 // global None UpdateHairColor()
-static void fn_Game_UpdateHairColor(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
-// Stub: no verified engine entry point.
+static void fn_Game_UpdateHairColor(PapyrusCtx *ctx) {
+    uint32_t player = G32(TESV_PLAYER_PTR);
+    if (!form_is_type(player, P4B_FT_CHARACTER)) return;
+    uint32_t npc = actor_base_npc(player);
+    uint32_t hd = npc_head_data(ctx, npc, 0);
+    uint32_t cf = hd ? G32(hd) : 0u;
+    if (!form_is_type(cf, P4B_FT_COLORFORM)) return;
+    uint32_t abgr = G32(cf + 0x1Cu);
+    uint32_t buf = gmalloc(12u);
+    if (!buf) return;
+    float rgb[3] = {
+        (float)(abgr & 0xFFu) / 255.0f,
+        (float)((abgr >> 8) & 0xFFu) / 255.0f,
+        (float)((abgr >> 16) & 0xFFu) / 255.0f,
+    };
+    memcpy(MEM + buf, rgb, 12u);
+    uint32_t args[2] = { player, buf };
+    skse_call_cdecl(ctx->c, 0x005A9A60u, 2, args);
+    gfree(buf);
+}
 // global None UpdateThirdPerson()
-static void fn_Game_UpdateThirdPerson(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
-// Stub: see GetNumTintMasks.
+static void fn_Game_UpdateThirdPerson(PapyrusCtx *ctx) {
+    uint32_t player = G32(TESV_PLAYER_PTR);
+    if (!form_is_type(player, P4B_FT_CHARACTER)) return;
+    uint32_t arg = 1u;
+    skse_call_thiscall(ctx->c, 0x00730EE0u, player, 1, &arg);
+}
 // global None UpdateTintMaskColors()
-static void fn_Game_UpdateTintMaskColors(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_Game_UpdateTintMaskColors(PapyrusCtx *ctx) {
+    if (form_is_type(G32(TESV_PLAYER_PTR), P4B_FT_CHARACTER)) {
+        skse_call_cdecl(ctx->c, 0x0087EE70u, 0, NULL);
+    }
+}
 
 // ---- GameData (9) ----
 
@@ -1767,9 +2055,69 @@ static void fn_Math_Log(PapyrusCtx *ctx) {
 
 // ---- ObjectReference (17) ----
 
-// Stub: needs the engine routine that builds a player-enchantment EnchantmentItem from effect arrays.
+static void create_enchantment_on_list(PapyrusCtx *ctx, uint32_t base_form, uint32_t extra_list,
+                                       float max_charge, int idx_eff, int idx_mag, int idx_area, int idx_dur) {
+    if (!valid_ptr(base_form) || !valid_ptr(extra_list)) return;
+    uint8_t ftype = MEM[base_form + 0x12u];
+    int is_weapon = (ftype == P4B_FT_WEAPON);
+    int is_armor  = (ftype == P4B_FT_ARMOR);
+    if (!is_weapon && !is_armor) return;
+
+    uint32_t mgr = G32(TESV_CREATEDOBJMGR_PTR);
+    if (!valid_ptr(mgr)) return;
+
+    uint32_t n_eff = 0, n_mag = 0, n_area = 0, n_dur = 0;
+    uint32_t a_eff  = skse_ctx_arr(ctx, idx_eff, &n_eff);
+    uint32_t a_mag  = skse_ctx_arr(ctx, idx_mag, &n_mag);
+    uint32_t a_area = skse_ctx_arr(ctx, idx_area, &n_area);
+    uint32_t a_dur  = skse_ctx_arr(ctx, idx_dur, &n_dur);
+    uint32_t n = n_eff;
+    if (n_mag < n) n = n_mag;
+    if (n_area < n) n = n_area;
+    if (n_dur < n) n = n_dur;
+    if (!a_eff || !a_mag || !a_area || !a_dur || n == 0u) return;
+    if (n > 64u) n = 64u;
+
+    uint32_t buf = gmalloc(16u + n * 0x18u);
+    if (!buf) return;
+    memset(MEM + buf, 0, (size_t)(16u + n * 0x18u));
+    uint32_t items = buf + 16u;
+    uint32_t valid_cnt = 0u;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t mgef = skse_arr_form(ctx, a_eff, i);
+        if (!form_is_type(mgef, 0x12u)) continue;
+        float mag = skse_arr_float(a_mag, i, 0.0f);
+        int32_t area = skse_arr_int(a_area, i, 0);
+        int32_t dur  = skse_arr_int(a_dur, i, 0);
+        if (area < 0) area = 0;
+        if (dur < 0) dur = 0;
+        uint32_t it = items + valid_cnt * 0x18u;
+        P32(it + 0x00u, float_bits(mag));
+        P32(it + 0x04u, (uint32_t)area);
+        P32(it + 0x08u, (uint32_t)dur);
+        P32(it + 0x0Cu, mgef);
+        valid_cnt++;
+    }
+    if (valid_cnt > 0u) {
+        P32(buf + 0x00u, items);
+        P32(buf + 0x04u, valid_cnt);
+        P32(buf + 0x08u, valid_cnt);
+        uint32_t fn = is_weapon ? 0x00689D30u : 0x00689D80u;
+        uint32_t ench = skse_call_thiscall(ctx->c, fn, mgr, 1, &buf);
+        if (form_is_type(ench, P4B_FT_ENCHANTMENT)) {
+            item_set_enchantment(ctx, extra_list, ench, max_charge);
+        }
+    }
+    gfree(buf);
+}
+
 // None CreateEnchantment(Float maxCharge, MagicEffect[] effects, Float[] magnitudes, Int[] areas, Int[] durations)
-static void fn_ObjectReference_CreateEnchantment(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_ObjectReference_CreateEnchantment(PapyrusCtx *ctx) {
+    uint32_t ref = ref_of(p_self(ctx));
+    if (!ref) return;
+    create_enchantment_on_list(ctx, G32(ref + 0x24u), ref + P4B_REF_EXTRALIST,
+                               p_flt(ctx, 0, 0.0f), 1, 2, 3, 4);
+}
 // Walks the same base-form container entries as ObjectReference.GetContainerForms /
 // GetNthForm (skse_papyrus_forms.c) and appends each distinct form to the FormList
 // through BGSListForm::AddForm, the call FormList.AddForms already uses. Like those
@@ -1838,9 +2186,63 @@ static void fn_ObjectReference_GetReferenceAliases(PapyrusCtx *ctx) {
     uint32_t cnt = ref ? ref_collect_aliases(ctx, ref + P4B_REF_EXTRALIST, out, 256u) : 0u;
     skse_ctx_ret_alias_arr(ctx, SKSE_CLS_REFERENCEALIAS, out, cnt);
 }
-// Stub: the armor weight bookkeeping of ExtraContainerChanges::Data is not pinned.
+typedef struct {
+    uint32_t form;
+    int32_t count;
+} ArmorCountEntry;
+
+static void armor_count_add(ArmorCountEntry *arr, uint32_t *n, uint32_t cap, uint32_t form, int32_t delta) {
+    if (!form_is_type(form, P4B_FT_ARMOR)) return;
+    for (uint32_t i = 0; i < *n; i++) {
+        if (arr[i].form == form) {
+            arr[i].count += delta;
+            return;
+        }
+    }
+    if (*n < cap) {
+        arr[*n].form = form;
+        arr[*n].count = delta;
+        (*n)++;
+    }
+}
+
+// Total weight of all kArmor (0x1A) items in container, combining base TESContainer + ExtraContainerChanges deltas.
 // Float GetTotalArmorWeight()
-static void fn_ObjectReference_GetTotalArmorWeight(PapyrusCtx *ctx) { r_flt(ctx, 0.0f); }  // TODO(phase4)
+static void fn_ObjectReference_GetTotalArmorWeight(PapyrusCtx *ctx) {
+    uint32_t ref = ref_of(p_self(ctx));
+    if (!ref) { r_flt(ctx, 0.0f); return; }
+
+    ArmorCountEntry items[512];
+    uint32_t nitems = 0u;
+    uint32_t cnt = 0u, entries = 0u;
+    objref_base_container(ctx, &cnt, &entries);
+    for (uint32_t i = 0; entries && i < cnt; i++) {
+        uint32_t e = G32(entries + i * 4u);
+        if (!valid_ptr(e)) continue;
+        armor_count_add(items, &nitems, 512u, G32(e + 0x04u), (int32_t)G32(e + 0x00u));
+    }
+
+    uint32_t cc = extra_get(ctx, ref + P4B_REF_EXTRALIST, P4B_EXTRA_CONTAINER);
+    uint32_t data = cc ? G32(cc + 0x08u) : 0u;
+    uint32_t node = valid_ptr(data) ? G32(data) : 0u;
+    for (int guard = 0; valid_ptr(node) && guard < 4096; guard++, node = G32(node + 4u)) {
+        uint32_t entry = G32(node);
+        if (!valid_ptr(entry)) continue;
+        armor_count_add(items, &nitems, 512u, G32(entry + 0x00u), (int32_t)G32(entry + 0x08u));
+    }
+
+    float total = 0.0f;
+    for (uint32_t i = 0; i < nitems; i++) {
+        if (items[i].count <= 0) continue;
+        uint32_t wf = skse_rtti_cast(ctx->c, items[i].form, TESV_RTTI_TESForm, TESV_RTTI_TESWeightForm);
+        if (!wf) continue;
+        uint32_t wbits = G32(wf + 0x04u);
+        float w = 0.0f;
+        memcpy(&w, &wbits, 4);
+        total += (float)items[i].count * w;
+    }
+    r_flt(ctx, total);
+}
 // Bool IsOffLimits()
 static void fn_ObjectReference_IsOffLimits(PapyrusCtx *ctx) {
     uint32_t ref = ref_of(p_self(ctx));
@@ -2250,9 +2652,13 @@ static void fn_Utility_ResizeAliasArray(PapyrusCtx *ctx) {
 
 // ---- WornObject (14) ----
 
-// Stub: see ObjectReference.CreateEnchantment.
 // global None CreateEnchantment(Actor akActor, Int handSlot, Int slotMask, Float maxCharge, MagicEffect[] effects, Float[] magnitudes, Int[] areas, Int[] durations)
-static void fn_WornObject_CreateEnchantment(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_WornObject_CreateEnchantment(PapyrusCtx *ctx) {
+    uint32_t base = 0u;
+    uint32_t list = worn_extra_list(ctx, p_form(ctx, 0), p_int(ctx, 1, -1), (uint32_t)p_int(ctx, 2, 0), &base);
+    if (!list || !base) return;
+    create_enchantment_on_list(ctx, base, list, p_flt(ctx, 3, 0.0f), 4, 5, 6, 7);
+}
 // global String GetDisplayName(Actor akActor, Int handSlot, Int slotMask)
 static void fn_WornObject_GetDisplayName(PapyrusCtx *ctx) {
     uint32_t base = 0u;

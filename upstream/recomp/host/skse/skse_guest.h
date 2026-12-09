@@ -10,10 +10,11 @@
 #define SKSE_VERSION_RELEASE_IDX 48
 
 // Thunk virtual addresses inside 0xFEE10000 .. 0xFEE7FFFF (routed via rt_skse_call)
-#define SKSE_THUNK_PAPYRUS_RUN     0xFEE10000u
-#define SKSE_THUNK_FNARGS_DTOR     0xFEE10004u
-#define SKSE_THUNK_FNARGS_COPY     0xFEE10008u
-#define SKSE_RET_THUNK             0xFEE1FFF0u
+#define SKSE_THUNK_PAPYRUS_RUN       0xFEE10000u
+#define SKSE_THUNK_FNARGS_DTOR       0xFEE10004u
+#define SKSE_THUNK_FNARGS_COPY       0xFEE10008u
+#define SKSE_THUNK_CUSTOMMENU_CREATE 0xFEE1000Cu
+#define SKSE_RET_THUNK               0xFEE1FFF0u
 
 #define SKSE_THUNK_GFX_CALL        0xFEE20000u
 #define SKSE_THUNK_GFX_DTOR        0xFEE2F000u
@@ -37,16 +38,25 @@
 #define TESV_MENUMANAGER_PTR       0x012E3548u  // *(MenuManager**)
 #define TESV_UIMESSAGEQUEUE_PTR    0x012E35E4u  // *(UIMessageQueue**)
 #define TESV_INPUTMANAGER_PTR      0x012E7458u  // *(InputManager**)
+#define TESV_PLAYERCAMERA_PTR      0x012E7288u  // *(PlayerCamera**)
+#define TESV_MAGICFAVORITES_PTR    0x01B2E39Cu  // *(MagicFavorites**)
+#define TESV_CREATEDOBJMGR_PTR     0x012E3300u  // *(BGSCreatedObjectManager**)
+#define TESV_SCALEFORMMGR_PTR      0x01B2E9B0u  // *(BSScaleformManager**)
+#define TESV_GHEAP_PTR             0x01B40E3Cu  // *(GMemoryHeap**)
 #define TESV_INISETTINGCOLL_PTR    0x01B97F14u  // *(INISettingCollection**)
 #define TESV_INIPREFCOLL_PTR       0x01B8FAF8u  // *(INIPrefSettingCollection**)
 #define TESV_INICOLL_LIST_OFF      0x10Cu       // BSSimpleList<Setting*> { item (+0), next (+4) }
 
 #define TESV_LOOKUP_FORM_BY_ID     0x00451A30u  // __cdecl (uint32_t formID)
+#define TESV_LOOKUP_REF_BY_HANDLE  0x004951F0u  // __cdecl (uint32_t *handle, NiPointer *out)
 #define TESV_LOOKUP_MOD_BY_NAME    0x0043BD10u  // __thiscall TESDataHandler (const char*) RET 0x4
 #define TESV_FORM_GOLD_VALUE       0x00457DA0u  // __cdecl (TESForm*)
 #define TESV_MENUMANAGER_IS_OPEN   0x00A5CE90u  // __thiscall (BSFixedString *name) RET 0x4
+#define TESV_MENUMANAGER_REGISTER  0x00A5D2A0u  // __thiscall (const char *name, IMenu* (__cdecl *)(void)) RET 0x8
 #define TESV_MENUTABLE_FIND        0x00A5E1D0u  // __thiscall MenuTable (void*, BSFixedString*, void*, IMenu**)
 #define TESV_UIMESSAGE_ADD         0x00431B00u  // __thiscall (BSFixedString*, uint32_t type, void* data) RET 0xc
+#define TESV_IMENU_CTOR            0x00A64B70u  // __thiscall (IMenu*) RET 0
+#define TESV_SCALEFORM_LOADMOVIE   0x00A60C80u  // __thiscall (IMenu*, GFxMovieView**, const char *swf, uint32_t scaleMode, float alpha) RET 0x14
 #define TESV_ALLOW_TEXT_INPUT      0x00A66B40u  // __thiscall InputManager (bool allow) RET 0x4
 
 #define TESV_NATIVE_FN0_VTBL       0x010F0D1Cu  // NativeFunction0<Static, bool>

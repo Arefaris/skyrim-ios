@@ -442,6 +442,10 @@ void rt_skse_call(CPU *c, uint32_t a) {
         skse_events_fnargs_copy_thunk(c);
         return;
     }
+    if (a == SKSE_THUNK_CUSTOMMENU_CREATE) {
+        skse_custom_menu_create_thunk(c);
+        return;
+    }
     if (a == SKSE_THUNK_GFX_CALL) {
         skse_scaleform_call_thunk(c);
         return;

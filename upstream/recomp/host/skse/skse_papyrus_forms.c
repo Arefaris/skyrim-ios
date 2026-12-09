@@ -560,7 +560,33 @@ static void fn_ObjRef_SetHarvested(PapyrusCtx *ctx) {
         P32(ref + 0x08u, h ? (f | 0x2000u) : (f & ~0x2000u));
     }
 }
-static void fn_ObjRef_GetEnableParent(PapyrusCtx *ctx) { (void)ctx; r_form(ctx, 0); }
+static uint32_t forms_ref_from_handle(PapyrusCtx *ctx, uint32_t handle) {
+    if (!handle || handle == G32(0x01310630u)) return 0u;
+    uint32_t tmp = gmalloc(8u);
+    if (!tmp) return 0u;
+    P32(tmp, handle);
+    P32(tmp + 4u, 0u);
+    uint32_t args[2] = { tmp, tmp + 4u };
+    skse_call_cdecl(ctx->c, TESV_LOOKUP_REF_BY_HANDLE, 2, args);
+    uint32_t ref = G32(tmp + 4u);
+    gfree(tmp);
+    if (!valid_ptr(ref)) return 0u;
+    uint32_t rc = __atomic_sub_fetch((uint32_t *)(void *)(MEM + ref + 0x18u), 1u, __ATOMIC_ACQ_REL);
+    if ((rc & 0x3FFu) == 0u) {
+        skse_call_vtable(ctx->c, ref + 0x14u, 4u, 0, NULL);
+        return 0u;
+    }
+    return (MEM[ref + 0x12u] >= 0x3Du && MEM[ref + 0x12u] <= 0x46u) ? ref : 0u;
+}
+
+static void fn_ObjRef_GetEnableParent(PapyrusCtx *ctx) {
+    uint32_t ref = p_self(ctx);
+    if (!valid_ptr(ref)) { r_form(ctx, 0); return; }
+    uint32_t ex_t = 0x36u; // ExtraEnableStateParent
+    uint32_t ex = skse_call_thiscall(ctx->c, 0x0040A8A0u, ref + 0x48u, 1, &ex_t);
+    uint32_t handle = valid_ptr(ex) ? G32(ex + 0x0Cu) : 0u;
+    r_form(ctx, forms_ref_from_handle(ctx, handle));
+}
 
 // ---- ActorBase & Actor ----
 
@@ -628,7 +654,22 @@ static void fn_Actor_GetWornForm(PapyrusCtx *ctx) {
 static void fn_Actor_QueueNiNodeUpdate(PapyrusCtx *ctx) {
     skse_events_dispatch_ninode_update(ctx->c, p_self(ctx));
 }
-static void fn_Actor_VoidNoop(PapyrusCtx *ctx) { (void)ctx; }
+static void fn_Actor_RegenerateHead(PapyrusCtx *ctx) {
+    uint32_t actor = p_self(ctx);
+    if (!valid_ptr(actor)) return;
+    uint32_t fg = skse_call_vtable(ctx->c, actor, 0x184u, 0, NULL);
+    if (valid_ptr(fg)) skse_call_cdecl(ctx->c, 0x005AA210u, 1, &fg);
+}
+static void fn_Actor_ResetExpressionOverrides(PapyrusCtx *ctx) {
+    uint32_t actor = p_self(ctx);
+    if (!valid_ptr(actor)) return;
+    uint32_t anim = skse_call_vtable(ctx->c, actor, 0x18Cu, 0, NULL);
+    if (valid_ptr(anim)) {
+        MEM[anim + 0x1A6u] = 0u;
+        uint32_t args[2] = { 0xFFFFFFFFu, 0u };
+        skse_call_thiscall(ctx->c, 0x0059DB90u, anim, 2, args);
+    }
+}
 
 // ---- Quest ----
 
@@ -897,8 +938,8 @@ void skse_register_phase3_papyrus(CPU *c, uint32_t reg) {
     reg_pfn(c, reg, "Actor", "GetWornForm",              0, SKSE_TYPE_FORM_MARKER,        1, a_i,  fn_Actor_GetWornForm);
     reg_pfn(c, reg, "Actor", "IsSwimming",               0, SKSE_VM_BOOL,                 0, NULL, fn_Actor_IsSwimming);
     reg_pfn(c, reg, "Actor", "QueueNiNodeUpdate",        0, SKSE_VM_NONE,                 0, NULL, fn_Actor_QueueNiNodeUpdate);
-    reg_pfn(c, reg, "Actor", "RegenerateHead",           0, SKSE_VM_NONE,                 0, NULL, fn_Actor_VoidNoop);
-    reg_pfn(c, reg, "Actor", "ResetExpressionOverrides", 0, SKSE_VM_NONE,                 0, NULL, fn_Actor_VoidNoop);
+    reg_pfn(c, reg, "Actor", "RegenerateHead",           0, SKSE_VM_NONE,                 0, NULL, fn_Actor_RegenerateHead);
+    reg_pfn(c, reg, "Actor", "ResetExpressionOverrides", 0, SKSE_VM_NONE,                 0, NULL, fn_Actor_ResetExpressionOverrides);
 
     // Quest
     reg_pfn(c, reg, "Quest", "GetNumAliases",  0, SKSE_VM_INT,                  0, NULL, fn_Quest_GetNumAliases);

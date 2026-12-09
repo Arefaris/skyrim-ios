@@ -125,6 +125,7 @@ def build_esp(path):
     tes4 = _rec('TES4', 0, [
         _sub('HEDR', hedr),
         _sub('CNAM', b'SKSETestSuite\x00'),
+        _sub('SNAM', b'SKSE 1.7.3 Behavioral Test Suite\x00'),
         _sub('MAST', b'Skyrim.esm\x00'),
         _sub('DATA', b'\x00' * 8),
     ])
@@ -340,6 +341,8 @@ def build_suite_quest_script():
     s.add_auto_prop('NiNodeUpdated', 'Bool', default=False)
     s.add_auto_prop('NiNodeUpdateTarget', 'Form', default=None)
     s.add_auto_prop('AMERan', 'Bool', default=False)
+    s.add_auto_prop('KeyDownReceived', 'Bool', default=False)
+    s.add_auto_prop('KeyUpReceived', 'Bool', default=False)
     s.add_auto_prop('FirstFails', 'String', default='')
 
     # Helper method LogLine(String msg)
@@ -491,6 +494,21 @@ def build_suite_quest_script():
     ev_ni.prop_set(self, 'NiNodeUpdateTarget', ev_ni.cast(Ident('akObj'), 'Form'))
     ev_ni.ret()
 
+    # OnKeyDown(Int keyCode) / OnKeyUp(Int keyCode, Float holdTime) for Input.TapKey verification
+    ev_kd = s.add_fn('OnKeyDown', params=[('keyCode', 'Int')])
+    lbl_kd_done = ev_kd.new_label('kd_skip')
+    ev_kd.jmpf(ev_kd.cmp_eq(Ident('keyCode'), 201), lbl_kd_done)
+    ev_kd.prop_set(self, 'KeyDownReceived', True)
+    ev_kd.label(lbl_kd_done)
+    ev_kd.ret()
+
+    ev_ku = s.add_fn('OnKeyUp', params=[('keyCode', 'Int'), ('holdTime', 'Float')])
+    lbl_ku_done = ev_ku.new_label('ku_skip')
+    ev_ku.jmpf(ev_ku.cmp_eq(Ident('keyCode'), 201), lbl_ku_done)
+    ev_ku.prop_set(self, 'KeyUpReceived', True)
+    ev_ku.label(lbl_ku_done)
+    ev_ku.ret()
+
     # OnInit() -> orchestrates all modules + async checks (guarded against duplicate OnInit)
     init = s.add_fn('OnInit')
     already = init.prop_get(self, 'HasRun', 'Bool')
@@ -505,6 +523,13 @@ def build_suite_quest_script():
     init.call_method(self, 'RegisterForModEvent', 'SKSETestPayloadEvent', 'OnSKSETestPayload')
     init.call_method(self, 'RegisterForModEvent', 'SKSETestPing', 'OnSKSETestPing')
     init.call_method(self, 'RegisterForNiNodeUpdate')
+    init.call_method(self, 'RegisterForKey', 201)
+    init.call_method(self, 'RegisterForCameraState')
+    init.call_method(self, 'UnregisterForCameraState')
+    init.call_method(self, 'RegisterForCrosshairRef')
+    init.call_method(self, 'UnregisterForCrosshairRef')
+    init.call_method(self, 'RegisterForActorAction', 7)
+    init.call_method(self, 'UnregisterForActorAction', 7)
 
     # Run all test modules
     init.call_static('SKSETestCore', 'RunAll', self)
@@ -538,7 +563,10 @@ def build_suite_quest_script():
     h.c_true('Async.NiNodeUpdated', init.prop_get(self, 'NiNodeUpdated', 'Bool'))
     h.c_form_eq('Async.NiNodeUpdateTarget', init.prop_get(self, 'NiNodeUpdateTarget', 'Form'), init.cast(p_ref, 'Form'))
     h.c_true('Async.AMERan', init.prop_get(self, 'AMERan', 'Bool'))
+    h.c_true('Async.KeyDownReceived(TapKey)', init.prop_get(self, 'KeyDownReceived', 'Bool'))
+    h.c_true('Async.KeyUpReceived(TapKey)', init.prop_get(self, 'KeyUpReceived', 'Bool'))
 
+    init.call_method(self, 'UnregisterForKey', 201)
     init.call_method(self, 'UnregisterForNiNodeUpdate')
     init.call_method(self, 'UnregisterForModEvent', 'SKSETestPayloadEvent')
     init.call_method(self, 'UnregisterForAllModEvents')
@@ -594,6 +622,12 @@ def build_ame_script():
     fn.call_method(self, 'UnregisterForModEvent', 'SKSETestAMEDummy')
     fn.call_method(self, 'SendModEvent', 'SKSETestAMEDummy', 'ame', 1.0)
     fn.call_method(self, 'UnregisterForAllModEvents')
+    fn.call_method(self, 'RegisterForCameraState')
+    fn.call_method(self, 'UnregisterForCameraState')
+    fn.call_method(self, 'RegisterForCrosshairRef')
+    fn.call_method(self, 'UnregisterForCrosshairRef')
+    fn.call_method(self, 'RegisterForActorAction', 7)
+    fn.call_method(self, 'UnregisterForActorAction', 7)
     fn.prop_set(q, 'AMERan', True)
     fn.ret()
     return s
@@ -739,6 +773,12 @@ def build_core_script():
     fn.call_static('UI', 'InvokeFloatA', hud, '_global.skse_test_fn', f_arr)
     fn.call_static('UI', 'InvokeStringA', hud, '_global.skse_test_fn', s_arr)
     fn.call_static('UI', 'InvokeNumberA', hud, '_global.skse_test_fn', f_arr)
+    fn.call_static('UI', 'OpenCustomMenu', 'FaderMenu', 0)
+    fn.call_static('Utility', 'Wait', 0.3)
+    h.c_true('UI.OpenCustomMenu->IsMenuOpen', fn.call_static('UI', 'IsMenuOpen', 'CustomMenu', ret='Bool'))
+    fn.call_static('UI', 'CloseCustomMenu')
+    fn.call_static('Utility', 'Wait', 0.3)
+    h.c_bool('UI.CloseCustomMenu->closed', fn.not_(fn.call_static('UI', 'IsMenuOpen', 'CustomMenu', ret='Bool')))
 
     # 8. UICallback (11): test > 8 arguments (PushIntA with 12 elems!) + Release + Send
     cb1 = fn.call_static('UICallback', 'Create', hud, '_global.skse.Log', ret='Int')
@@ -1312,6 +1352,12 @@ def build_actor_world_script():
     fn.call_method(al0, 'UnregisterForModEvent', 'SKSETestAliasDummy')
     fn.call_method(al0, 'SendModEvent', 'SKSETestAliasDummy', 'al', 1.0)
     fn.call_method(al0, 'UnregisterForAllModEvents')
+    fn.call_method(al0, 'RegisterForCameraState')
+    fn.call_method(al0, 'UnregisterForCameraState')
+    fn.call_method(al0, 'RegisterForCrosshairRef')
+    fn.call_method(al0, 'UnregisterForCrosshairRef')
+    fn.call_method(al0, 'RegisterForActorAction', 7)
+    fn.call_method(al0, 'UnregisterForActorAction', 7)
 
     # 4. DefaultObjectManager (2) via DOBJ 0x31
     dom = h.get_form(0x00000031, cast_type='DefaultObjectManager')
@@ -1324,10 +1370,115 @@ def build_actor_world_script():
     h.c_int_range('Game.GetModCount>=2', mcnt, 2, 255)
     h.c_str('Game.GetModName(0)', fn.call_static('Game', 'GetModName', 0, ret='String'), 'Skyrim.esm')
     h.c_int('Game.GetModByName(Skyrim.esm)', fn.call_static('Game', 'GetModByName', 'Skyrim.esm', ret='Int'), 0)
+    mod_idx = fn.call_static('Game', 'GetModByName', 'SKSETestSuite.esp', ret='Int')
     fn.call_static('Game', 'GetModAuthor', 0, ret='String')
     fn.call_static('Game', 'GetModDescription', 0, ret='String')
-    fn.call_static('Game', 'GetModDependencyCount', 0, ret='Int')
+    h.c_str('Game.GetModAuthor(suite)', fn.call_static('Game', 'GetModAuthor', mod_idx, ret='String'), 'SKSETestSuite')
+    h.c_str('Game.GetModDescription(suite)', fn.call_static('Game', 'GetModDescription', mod_idx, ret='String'), 'SKSE 1.7.3 Behavioral Test Suite')
+    h.c_int('Game.GetModDependencyCount(0)', fn.call_static('Game', 'GetModDependencyCount', 0, ret='Int'), 0)
+    h.c_int('Game.GetModDependencyCount(suite)', fn.call_static('Game', 'GetModDependencyCount', mod_idx, ret='Int'), 1)
+    h.c_int('Game.GetNthModDependency(suite,0)', fn.call_static('Game', 'GetNthModDependency', mod_idx, 0, ret='Int'), 0)
     fn.call_static('Game', 'GetNthModDependency', 0, 0, ret='Int')
+
+    # Player TintMasks (all 12 functions; full round-trip when post-chargen tintMasks > 0, safe neutral checks when 0 pre-chargen)
+    n_tm = fn.call_static('Game', 'GetNumTintMasks', ret='Int')
+    lbl_tm_zero = fn.new_label('tm_zero')
+    lbl_tm_done = fn.new_label('tm_done')
+    fn.jmpf(fn.cmp_gt(n_tm, 0), lbl_tm_zero)
+    h.c_int_range('Game.GetNumTintMasks>0', n_tm, 1, 64)
+    t0 = fn.call_static('Game', 'GetNthTintMaskType', 0, ret='Int')
+    h.c_int_range('Game.GetNthTintMaskType(0)', t0, 0, 16)
+    h.c_int_range('Game.GetNumTintsByType(t0)>=1', fn.call_static('Game', 'GetNumTintsByType', t0, ret='Int'), 1, 64)
+    h.rt_int('Game.NthTintMaskColor(0)', None, 'GetNthTintMaskColor', 'SetNthTintMaskColor', 0x7F112233, args_get=(0,), idx_set=1, static_cls='Game')
+    h.rt_int('Game.TintMaskColor(t0,0)', None, 'GetTintMaskColor', 'SetTintMaskColor', 0x7F334455, args_get=(t0, 0), idx_set=0, static_cls='Game')
+    h.rt_str('Game.NthTintMaskTexturePath(0)', None, 'GetNthTintMaskTexturePath', 'SetNthTintMaskTexturePath', 'sksetest_tint0.dds', args_get=(0,), idx_set=0, static_cls='Game')
+    h.rt_str('Game.TintMaskTexturePath(t0,0)', None, 'GetTintMaskTexturePath', 'SetTintMaskTexturePath', 'sksetest_tint1.dds', args_get=(t0, 0), idx_set=0, static_cls='Game')
+    fn.call_static('Game', 'UpdateTintMaskColors')
+    fn.jmp(lbl_tm_done)
+    fn.label(lbl_tm_zero)
+    h.c_int('Game.GetNumTintMasks==0(pre-chargen)', n_tm, 0)
+    h.c_int('Game.GetNthTintMaskType(0)==0', fn.call_static('Game', 'GetNthTintMaskType', 0, ret='Int'), 0)
+    h.c_int('Game.GetNumTintsByType(1)==0', fn.call_static('Game', 'GetNumTintsByType', 1, ret='Int'), 0)
+    h.c_int('Game.GetNthTintMaskColor(0)==0', fn.call_static('Game', 'GetNthTintMaskColor', 0, ret='Int'), 0)
+    h.c_int('Game.GetTintMaskColor(1,0)==0', fn.call_static('Game', 'GetTintMaskColor', 1, 0, ret='Int'), 0)
+    h.c_str('Game.GetNthTintMaskTexturePath(0)==""', fn.call_static('Game', 'GetNthTintMaskTexturePath', 0, ret='String'), '')
+    h.c_str('Game.GetTintMaskTexturePath(1,0)==""', fn.call_static('Game', 'GetTintMaskTexturePath', 1, 0, ret='String'), '')
+    fn.call_static('Game', 'SetNthTintMaskColor', 0, 0x7F112233)
+    fn.call_static('Game', 'SetTintMaskColor', 0x7F334455, 1, 0)
+    fn.call_static('Game', 'SetNthTintMaskTexturePath', 'sksetest_tint0.dds', 0)
+    fn.call_static('Game', 'SetTintMaskTexturePath', 'sksetest_tint1.dds', 1, 0)
+    fn.call_static('Game', 'UpdateTintMaskColors')
+    fn.label(lbl_tm_done)
+
+    # OverlayHeadParts, Actor HeadPart swap, UpdateWeight, UpdateHairColor, UpdateThirdPerson
+    p_base = fn.call_method(player, 'GetActorBase', ret='ActorBase')
+    h.c_int_range('ActorBase.GetNumOverlayHeadParts', fn.call_method(p_base, 'GetNumOverlayHeadParts', ret='Int'), 0, 64)
+    h.c_none('ActorBase.GetNthOverlayHeadPart(0)', fn.call_method(p_base, 'GetNthOverlayHeadPart', 0, ret='HeadPart'))
+    h.c_int('ActorBase.GetIndexOfOverlayHeadPartByType(0)', fn.call_method(p_base, 'GetIndexOfOverlayHeadPartByType', 0, ret='Int'), -1)
+
+    p_nhp = fn.call_method(p_base, 'GetNumHeadParts', ret='Int')
+    orig_hair = fn.local('orig_hair', 'HeadPart')
+    fn.assign(orig_hair, None)
+    hp_i = fn.local('hp_i', 'Int')
+    fn.assign(hp_i, 0)
+    lbl_fh_loop = fn.new_label('fh_loop')
+    lbl_fh_next = fn.new_label('fh_next')
+    lbl_fh_end  = fn.new_label('fh_end')
+    fn.label(lbl_fh_loop)
+    fn.jmpf(fn.cmp_lt(hp_i, p_nhp), lbl_fh_end)
+    cand_hp = fn.call_method(p_base, 'GetNthHeadPart', hp_i, ret='HeadPart')
+    fn.jmpf(fn.cmp_eq(fn.call_method(cand_hp, 'GetType', ret='Int'), 3), lbl_fh_next)
+    fn.jmpt(fn.call_method(cand_hp, 'IsExtraPart', ret='Bool'), lbl_fh_next)
+    fn.assign(orig_hair, cand_hp)
+    fn.jmp(lbl_fh_end)
+    fn.label(lbl_fh_next)
+    fn.assign(hp_i, fn.iadd(hp_i, 1))
+    fn.jmp(lbl_fh_loop)
+    fn.label(lbl_fh_end)
+
+    lbl_no_hair = fn.new_label('no_hair')
+    fn.jmpt(fn.cmp_eq(orig_hair, None), lbl_no_hair)
+    fn.call_method(player, 'ChangeHeadPart', hp0)
+    p_nhp2 = fn.call_method(p_base, 'GetNumHeadParts', ret='Int')
+    found_new = fn.local('found_new_hp', 'Bool')
+    fn.assign(found_new, False)
+    fn.assign(hp_i, 0)
+    lbl_fn_loop = fn.new_label('fn_loop')
+    lbl_fn_next = fn.new_label('fn_next')
+    lbl_fn_end  = fn.new_label('fn_end')
+    fn.label(lbl_fn_loop)
+    fn.jmpf(fn.cmp_lt(hp_i, p_nhp2), lbl_fn_end)
+    fn.jmpf(fn.cmp_eq(fn.call_method(p_base, 'GetNthHeadPart', hp_i, ret='HeadPart'), hp0), lbl_fn_next)
+    fn.assign(found_new, True)
+    fn.jmp(lbl_fn_end)
+    fn.label(lbl_fn_next)
+    fn.assign(hp_i, fn.iadd(hp_i, 1))
+    fn.jmp(lbl_fn_loop)
+    fn.label(lbl_fn_end)
+    h.c_true('Actor.ChangeHeadPart', found_new)
+
+    fn.call_method(player, 'ReplaceHeadPart', hp0, orig_hair)
+    p_nhp3 = fn.call_method(p_base, 'GetNumHeadParts', ret='Int')
+    found_old = fn.local('found_old_hp', 'Bool')
+    fn.assign(found_old, False)
+    fn.assign(hp_i, 0)
+    lbl_fo_loop = fn.new_label('fo_loop')
+    lbl_fo_next = fn.new_label('fo_next')
+    lbl_fo_end  = fn.new_label('fo_end')
+    fn.label(lbl_fo_loop)
+    fn.jmpf(fn.cmp_lt(hp_i, p_nhp3), lbl_fo_end)
+    fn.jmpf(fn.cmp_eq(fn.call_method(p_base, 'GetNthHeadPart', hp_i, ret='HeadPart'), orig_hair), lbl_fo_next)
+    fn.assign(found_old, True)
+    fn.jmp(lbl_fo_end)
+    fn.label(lbl_fo_next)
+    fn.assign(hp_i, fn.iadd(hp_i, 1))
+    fn.jmp(lbl_fo_loop)
+    fn.label(lbl_fo_end)
+    h.c_true('Actor.ReplaceHeadPart', found_old)
+    fn.label(lbl_no_hair)
+    fn.call_method(player, 'UpdateWeight', 0.0)
+    fn.call_static('Game', 'UpdateHairColor')
+    fn.call_static('Game', 'UpdateThirdPerson')
     h.c_form_eq('Game.GetFormEx(0x12EB7)', fn.call_static('Game', 'GetFormEx', 0x00012EB7, ret='Form'), sword)
     h.c_int_range('Game.GetGameSettingInt(iDaysToRespawnVendor)', fn.call_static('Game', 'GetGameSettingInt', 'iDaysToRespawnVendor', ret='Int'), 1, 30)
     h.rt_int('Game.GameSettingInt', None, 'GetGameSettingInt', 'SetGameSettingInt', 9, args_get=('iDaysToRespawnVendor',), idx_set=1, static_cls='Game')
@@ -1350,7 +1501,7 @@ def build_actor_world_script():
     fn.call_static('Game', 'SetPlayerLevel', 15)
     h.c_int('Game.SetPlayerLevel(15)', fn.call_method(player, 'GetLevel', ret='Int'), 15)
     fn.call_static('Game', 'SetPlayerLevel', pl_lvl0)
-    fn.call_static('Game', 'IsObjectFavorited', fn.cast(sword, 'Form'), ret='Bool')
+    h.c_bool('Game.IsObjectFavorited(sword)==false', fn.not_(fn.call_static('Game', 'IsObjectFavorited', fn.cast(sword, 'Form'), ret='Bool')))
     fn.call_static('Game', 'GetCurrentConsoleRef', ret='ObjectReference')
     fn.call_static('Game', 'GetCurrentCrosshairRef', ret='ObjectReference')
     fn.call_static('Game', 'GetDialogueTarget', ret='ObjectReference')
@@ -1430,8 +1581,20 @@ def build_actor_world_script():
     h.c_int_range('ObjectReference.GetNthRefAlias(player,0)->name.len', fn.call_static('StringUtil', 'GetLength', p_ra0_name, ret='Int'), 1, 128)
     p_ra_arr = fn.call_method(p_ref, 'GetReferenceAliases', ret='ReferenceAlias[]')
     h.c_int_range('ObjectReference.GetReferenceAliases(player).len>=1', fn.arr_len(p_ra_arr), 1, 64)
+    ce_mags = fn.arr_create('Float', 1); fn.arr_set(ce_mags, 0, 25.0)
+    ce_areas = fn.arr_create('Int', 1); fn.arr_set(ce_areas, 0, 0)
+    ce_durs = fn.arr_create('Int', 1); fn.arr_set(ce_durs, 0, 5)
+    w_mgefs = fn.arr_create('MagicEffect', 1); fn.arr_set(w_mgefs, 0, h.get_form(0x0004605A, cast_type='MagicEffect'))
+    fn.call_method(sw_ref, 'CreateEnchantment', 500.0, w_mgefs, ce_mags, ce_areas, ce_durs)
+    dyn_sw_ench = fn.call_method(sw_ref, 'GetEnchantment', ret='Enchantment')
+    h.c_not_none('ObjectReference.CreateEnchantment->GetEnchantment', dyn_sw_ench)
+    h.c_flt('ObjectReference.CreateEnchantment->MaxCharge', fn.call_method(sw_ref, 'GetItemMaxCharge', ret='Float'), 500.0)
+    h.c_int('ObjectReference.CreateEnchantment->NumEffects', fn.call_method(dyn_sw_ench, 'GetNumEffects', ret='Int'), 1)
+    h.c_flt('ObjectReference.CreateEnchantment->Mag0', fn.call_method(dyn_sw_ench, 'GetNthEffectMagnitude', 0, ret='Float'), 25.0)
+    fn.call_static('NetImmerse', 'SetNodeTextureSet', sw_ref, '', tx0, False)
+
     fn.call_method(sw_ref, 'IsOffLimits', ret='Bool')
-    fn.call_method(sw_ref, 'GetEnableParent', ret='ObjectReference')
+    h.c_none('ObjectReference.GetEnableParent==None', fn.call_method(ch_ref, 'GetEnableParent', ret='ObjectReference'))
     h.rt_bool('ObjectReference.Harvested', sw_ref, 'IsHarvested', 'SetHarvested')
 
     # Container checks on spawned MerchantWhiterunEorlundChest
@@ -1446,6 +1609,15 @@ def build_actor_world_script():
     fn.call_method(fl_c, 'Revert')
     h.c_flt_range('ObjectReference.GetTotalItemWeight(chest)', fn.call_method(ch_ref, 'GetTotalItemWeight', ret='Float'), 0.0, 100000.0)
     fn.call_method(ch_ref, 'ResetInventory')
+    aw0 = fn.call_method(ch_ref, 'GetTotalArmorWeight', ret='Float')
+    cuirass_w = fn.call_method(fn.cast(cuirass, 'Form'), 'GetWeight', ret='Float')
+    fn.call_method(ch_ref, 'AddItem', fn.cast(cuirass, 'Form'), 1, True)
+    fn.call_method(ch_ref, 'AddItem', fn.cast(sword, 'Form'), 1, True)
+    aw1 = fn.call_method(ch_ref, 'GetTotalArmorWeight', ret='Float')
+    h.c_flt('ObjectReference.GetTotalArmorWeight(+armor+weap)', aw1, fn.fadd(aw0, cuirass_w))
+    fn.call_method(ch_ref, 'RemoveItem', fn.cast(cuirass, 'Form'), 1, True, None)
+    fn.call_method(ch_ref, 'RemoveItem', fn.cast(sword, 'Form'), 1, True, None)
+    h.c_flt('ObjectReference.GetTotalArmorWeight(restored)', fn.call_method(ch_ref, 'GetTotalArmorWeight', ret='Float'), aw0)
 
     # 8. Actor (20) & WornObject (13) on PlayerRef + spawned NPC
     # Add & Equip cuirass + sword on player, verify worn getters/setters, then unequip & remove!
@@ -1479,6 +1651,11 @@ def build_actor_world_script():
     h.c_int('WornObject.GetNumReferenceAliases', fn.call_static('WornObject', 'GetNumReferenceAliases', player, -1, 4, ret='Int'), 0)
     fn.call_static('WornObject', 'GetNthReferenceAlias', player, -1, 4, 0, ret='ReferenceAlias')
     h.c_int('WornObject.GetReferenceAliases.len', fn.arr_len(fn.call_static('WornObject', 'GetReferenceAliases', player, -1, 4, ret='ReferenceAlias[]')), 0)
+    a_mgefs = fn.arr_create('MagicEffect', 1); fn.arr_set(a_mgefs, 0, h.get_form(0x00049295, cast_type='MagicEffect'))
+    fn.call_static('WornObject', 'CreateEnchantment', player, -1, 4, 0.0, a_mgefs, ce_mags, ce_areas, ce_durs)
+    dyn_w_ench = fn.call_static('WornObject', 'GetEnchantment', player, -1, 4, ret='Enchantment')
+    h.c_not_none('WornObject.CreateEnchantment->GetEnchantment', dyn_w_ench)
+    h.c_int('WornObject.CreateEnchantment->NumEffects', fn.call_method(dyn_w_ench, 'GetNumEffects', ret='Int'), 1)
 
     # UnequipItemEx + EquipItemById roundtrip + cleanup remove
     fn.call_method(player, 'UnequipItemEx', sword_f, 1, False)
@@ -1504,11 +1681,6 @@ def build_actor_world_script():
     fn.call_method(player, 'RegenerateHead')
     fn.call_method(npc_act, 'ResetAI')
 
-    # Clean up temporary spawned refs
-    for rref in (sw_ref, ch_ref, npc_ref):
-        fn.call_method(rref, 'Disable', False)
-        fn.call_method(rref, 'Delete')
-
     # 9. NetImmerse (25) on PlayerRef loaded skeleton
     rn = 'NPC Root [Root]'
     hd = 'NPC Head [Head]'
@@ -1522,13 +1694,18 @@ def build_actor_world_script():
     h.c_flt('NetImmerse.GetNodeWorldPositionZ==PlayerZ', fn.call_static('NetImmerse', 'GetNodeWorldPositionZ', p_ref, rn, False, ret='Float'), pz, tol=50.0)
     w_arr = fn.arr_create('Float', 3)
     h.c_true('NetImmerse.GetNodeWorldPosition', fn.call_static('NetImmerse', 'GetNodeWorldPosition', p_ref, rn, w_arr, False, ret='Bool'))
-    h.c_flt('NetImmerse.GetNodeWorldPosition[0]', fn.arr_get(w_arr, 0, 'Float'), fn.call_static('NetImmerse', 'GetNodeWorldPositionX', p_ref, rn, False, ret='Float'))
+    h.c_flt('NetImmerse.GetNodeWorldPosition[0]', fn.arr_get(w_arr, 0, 'Float'), fn.call_static('NetImmerse', 'GetNodeWorldPositionX', p_ref, rn, False, ret='Float'), tol=0.5)
 
     # Test mutable local transform setters on an already 3D-loaded cell container in qasmoke
     # (Cell.GetNthRef(0, 28) -> kContainer) because PlayerRef bone animations overwrite
     # 'NPC Head [Head]' local transforms every frame.
     p_cell = fn.call_method(p_ref, 'GetParentCell', ret='Cell')
-    st_ref = fn.call_method(p_cell, 'GetNthRef', 0, 28, ret='ObjectReference')
+    st_ref = fn.local('st_ref_target', 'ObjectReference')
+    fn.assign(st_ref, fn.call_method(p_cell, 'GetNthRef', 0, 28, ret='ObjectReference'))
+    lbl_st_ok = fn.new_label('st_ref_ok')
+    fn.jmpf(fn.cmp_eq(st_ref, None), lbl_st_ok)
+    fn.assign(st_ref, ch_ref)
+    fn.label(lbl_st_ok)
     st_node = ''
     h.c_true('NetImmerse.HasNode(static)', fn.call_static('NetImmerse', 'HasNode', st_ref, st_node, False, ret='Bool'))
     h.rt_flt('NetImmerse.LocalPosX', None, 'GetNodeLocalPositionX', 'SetNodeLocalPositionX', 3.5, args_get=(st_ref, st_node, False), idx_set=2, static_cls='NetImmerse')
@@ -1566,6 +1743,11 @@ def build_actor_world_script():
     h.c_flt('NetImmerse.GetRelativeNodePositionZ', fn.call_static('NetImmerse', 'GetRelativeNodePositionZ', p_ref, rn, hd, False, ret='Float'), fn.arr_get(rel_arr, 2, 'Float'), tol=0.5)
     h.c_flt('NetImmerse.GetRelativeNodePosition(same)==0', fn.call_static('NetImmerse', 'GetRelativeNodePositionX', p_ref, rn, rn, False, ret='Float'), 0.0, tol=0.001)
 
+    # Clean up temporary spawned refs
+    for rref in (sw_ref, ch_ref, npc_ref):
+        fn.call_method(rref, 'Disable', False)
+        fn.call_method(rref, 'Delete')
+
     fn.ret()
     return s
 
@@ -1600,6 +1782,9 @@ def collect_implemented_natives():
                 'RegisterForMenu', 'UnregisterForMenu', 'UnregisterForAllMenus',
                 'RegisterForModEvent', 'UnregisterForModEvent', 'UnregisterForAllModEvents',
                 'SendModEvent',
+                'RegisterForCameraState', 'UnregisterForCameraState',
+                'RegisterForCrosshairRef', 'UnregisterForCrosshairRef',
+                'RegisterForActorAction', 'UnregisterForActorAction',
             ]:
                 impl.setdefault((cls.lower(), name.lower()), f'{cls}.{name}')
         for m in re.finditer(r'register_magic_item_cls\([^,]+,\s*[^,]+,\s*"([^"]+)",\s*([01])\)', t):

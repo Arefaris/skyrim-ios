@@ -5,6 +5,7 @@
 #include "skse_scaleform.h"
 #include <ctype.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,10 @@ static uint32_t            g_papyrus_count;
 static uint32_t            g_papyrus_vtbl_va;
 static int                 g_papyrus_registered;
 static uint8_t             g_skse_held_keys[256];
+static pthread_mutex_t     g_custom_menu_lock = PTHREAD_MUTEX_INITIALIZER;
+static int                 g_custom_menu_registered;
+static char                g_custom_menu_swf[260];
+static uint32_t            g_custom_menu_flags;
 
 void skse_papyrus_reset(void) {
     memset(g_papyrus_fns, 0, sizeof(g_papyrus_fns));
@@ -31,6 +36,11 @@ void skse_papyrus_reset(void) {
     g_papyrus_count = 0;
     g_papyrus_vtbl_va = 0;
     g_papyrus_registered = 0;
+    pthread_mutex_lock(&g_custom_menu_lock);
+    g_custom_menu_registered = 0;
+    g_custom_menu_swf[0] = '\0';
+    g_custom_menu_flags = 0;
+    pthread_mutex_unlock(&g_custom_menu_lock);
     skse_p4b_reset();
 }
 
@@ -850,10 +860,31 @@ static void fn_Game_GetModByName(PapyrusCtx *ctx) {
     ctx_ret_int(ctx, 255);
 }
 
-static void fn_Game_GetModAuthor(PapyrusCtx *ctx)      { (void)ctx_int(ctx, 0, 0); ctx_ret_str(ctx, ""); }
-static void fn_Game_GetModDescription(PapyrusCtx *ctx) { (void)ctx_int(ctx, 0, 0); ctx_ret_str(ctx, ""); }
-static void fn_Game_GetModDepCount(PapyrusCtx *ctx)    { (void)ctx_int(ctx, 0, 0); ctx_ret_int(ctx, 0); }
-static void fn_Game_GetNthModDep(PapyrusCtx *ctx)      { ctx_ret_int(ctx, 255); }
+static void fn_Game_GetModAuthor(PapyrusCtx *ctx) {
+    uint32_t m = find_loaded_mod_by_index(ctx_int(ctx, 0, -1));
+    uint32_t ptr = m ? G32(m + 0x410u) : 0u;
+    ctx_ret_str(ctx, skse_valid_ptr(ptr) ? GSTR(ptr) : "");
+}
+static void fn_Game_GetModDescription(PapyrusCtx *ctx) {
+    uint32_t m = find_loaded_mod_by_index(ctx_int(ctx, 0, -1));
+    uint32_t ptr = m ? G32(m + 0x418u) : 0u;
+    ctx_ret_str(ctx, skse_valid_ptr(ptr) ? GSTR(ptr) : "");
+}
+static void fn_Game_GetModDepCount(PapyrusCtx *ctx) {
+    uint32_t m = find_loaded_mod_by_index(ctx_int(ctx, 0, -1));
+    uint32_t cnt = m ? G32(m + 0x3FCu) : 0u;
+    ctx_ret_int(ctx, cnt <= 255u ? (int32_t)cnt : 0);
+}
+static void fn_Game_GetNthModDep(PapyrusCtx *ctx) {
+    uint32_t m = find_loaded_mod_by_index(ctx_int(ctx, 0, -1));
+    int32_t n = ctx_int(ctx, 1, -1);
+    if (!m || n < 0) { ctx_ret_int(ctx, 255); return; }
+    uint32_t cnt = G32(m + 0x3FCu);
+    uint32_t ptrs = G32(m + 0x400u);
+    if ((uint32_t)n >= cnt || !skse_valid_ptr(ptrs)) { ctx_ret_int(ctx, 255); return; }
+    uint32_t master = G32(ptrs + (uint32_t)n * 4u);
+    ctx_ret_int(ctx, skse_valid_ptr(master) ? (int32_t)MEM[master + 0x40Cu] : 255);
+}
 
 static void fn_Game_GetFormEx(PapyrusCtx *ctx) {
     uint32_t fid = (uint32_t)ctx_int(ctx, 0, 0);
@@ -933,7 +964,11 @@ static void fn_Game_SetGameSettingString(PapyrusCtx *ctx) {
     if (s && tolower((unsigned char)name[0]) == 's') P32(s + 4u, skse_guest_cstr(ctx_str(ctx, 1)));
 }
 
-static void fn_Game_GetCameraState(PapyrusCtx *ctx)     { ctx_ret_int(ctx, 0); }
+static void fn_Game_GetCameraState(PapyrusCtx *ctx) {
+    uint32_t cam = G32(TESV_PLAYERCAMERA_PTR);
+    uint32_t st = skse_valid_ptr(cam) ? G32(cam + 0x20u) : 0u;
+    ctx_ret_int(ctx, skse_valid_ptr(st) ? (int32_t)G32(st + 0x0Cu) : -1);
+}
 static void fn_Game_GetPlayerMoveCtrl(PapyrusCtx *ctx)  { ctx_ret_bool(ctx, 1); }
 static void fn_Game_GetPerkPoints(PapyrusCtx *ctx) {
     uint32_t p = G32(TESV_PLAYER_PTR);
@@ -983,7 +1018,49 @@ static void fn_Game_GetXPForLevel(PapyrusCtx *ctx)    {
     int32_t lvl = ctx_int(ctx, 0, 1);
     ctx_ret_float(ctx, (float)(lvl * 25 + 50));
 }
-static void fn_Game_IsFavorited(PapyrusCtx *ctx)      { (void)ctx_form(ctx, 0); ctx_ret_bool(ctx, 0); }
+static int tarray_contains_ptr(uint32_t data, uint32_t cnt, uint32_t max_cnt, uint32_t needle) {
+    if (!skse_valid_ptr(data) || cnt == 0 || cnt > max_cnt) return 0;
+    for (uint32_t i = 0; i < cnt; i++) {
+        if (G32(data + i * 4u) == needle) return 1;
+    }
+    return 0;
+}
+
+static void fn_Game_IsFavorited(PapyrusCtx *ctx) {
+    uint32_t form = ctx_form(ctx, 0);
+    if (!skse_valid_ptr(form)) { ctx_ret_bool(ctx, 0); return; }
+    uint32_t mf = G32(TESV_MAGICFAVORITES_PTR);
+    if (skse_valid_ptr(mf)) {
+        if (tarray_contains_ptr(G32(mf + 0x08u), G32(mf + 0x10u), 4096u, form) ||
+            tarray_contains_ptr(G32(mf + 0x14u), G32(mf + 0x1Cu), 64u, form)) {
+            ctx_ret_bool(ctx, 1);
+            return;
+        }
+    }
+    uint32_t player = G32(TESV_PLAYER_PTR);
+    if (skse_valid_ptr(player)) {
+        uint32_t cc_t = 0x15u;
+        uint32_t cc = skse_call_thiscall(ctx->c, 0x0040A8A0u, player + 0x48u, 1, &cc_t);
+        uint32_t data = skse_valid_ptr(cc) ? G32(cc + 0x08u) : 0u;
+        uint32_t node = skse_valid_ptr(data) ? G32(data) : 0u;
+        for (int guard = 0; skse_valid_ptr(node) && guard < 4096; guard++, node = G32(node + 4u)) {
+            uint32_t entry = G32(node);
+            if (!skse_valid_ptr(entry) || G32(entry) != form) continue;
+            uint32_t ln = G32(entry + 4u);
+            for (int g2 = 0; skse_valid_ptr(ln) && g2 < 256; g2++, ln = G32(ln + 4u)) {
+                uint32_t bl = G32(ln);
+                if (!skse_valid_ptr(bl)) continue;
+                uint32_t hk_t = 0x4Au; // ExtraHotkey
+                uint32_t ex = skse_call_thiscall(ctx->c, 0x0040A8A0u, bl, 1, &hk_t);
+                if (skse_valid_ptr(ex) && MEM[ex + 0x08u] != 0xFFu) {
+                    ctx_ret_bool(ctx, 1);
+                    return;
+                }
+            }
+        }
+    }
+    ctx_ret_bool(ctx, 0);
+}
 
 // ---- Input Script ----
 
@@ -1016,7 +1093,15 @@ static void fn_Input_IsKeyPressed(PapyrusCtx *ctx) {
     int32_t k = ctx_int(ctx, 0, -1);
     ctx_ret_bool(ctx, (k >= 0 && k < 256) ? (g_skse_held_keys[k] != 0) : 0);
 }
-static void fn_Input_TapKey(PapyrusCtx *ctx) { (void)ctx_int(ctx, 0, -1); }
+static void fn_Input_TapKey(PapyrusCtx *ctx) {
+    int32_t k = ctx_int(ctx, 0, -1);
+    if (k >= 0 && k < 256) {
+        g_skse_held_keys[k] = 1;
+        skse_events_dispatch_key(ctx->c, (uint32_t)k, 1, 0.0f);
+        g_skse_held_keys[k] = 0;
+        skse_events_dispatch_key(ctx->c, (uint32_t)k, 0, 0.0f);
+    }
+}
 static void fn_Input_HoldKey(PapyrusCtx *ctx) {
     int32_t k = ctx_int(ctx, 0, -1);
     if (k >= 0 && k < 256) g_skse_held_keys[k] = 1;
@@ -1213,8 +1298,92 @@ static void fn_UI_InvokeIntA(PapyrusCtx *ctx)    { ui_invoke_single(ctx, SKSE_VM
 static void fn_UI_InvokeFloatA(PapyrusCtx *ctx)  { ui_invoke_single(ctx, SKSE_VM_FLOAT_ARR); }
 static void fn_UI_InvokeStringA(PapyrusCtx *ctx) { ui_invoke_single(ctx, SKSE_VM_STRING_ARR); }
 static void fn_UI_InvokeForm(PapyrusCtx *ctx)    { ui_invoke_single(ctx, SKSE_VM_IDENT); }
-static void fn_UI_OpenCustomMenu(PapyrusCtx *ctx)  { (void)ctx_str(ctx, 0); }
-static void fn_UI_CloseCustomMenu(PapyrusCtx *ctx) { (void)ctx; }
+static void normalize_custom_menu_swf(const char *src, char *dst, size_t dst_sz) {
+    if (!src) { dst[0] = '\0'; return; }
+    if (strncasecmp(src, "Interface/", 10) == 0 || strncasecmp(src, "Interface\\", 10) == 0) {
+        src += 10;
+    }
+    snprintf(dst, dst_sz, "%s", src);
+    size_t len = strlen(dst);
+    if (len >= 4 && (strcasecmp(dst + len - 4, ".swf") == 0 || strcasecmp(dst + len - 4, ".gfx") == 0)) {
+        dst[len - 4] = '\0';
+    }
+}
+
+void skse_custom_menu_create_thunk(CPU *c) {
+    if (!c || !MEM) { RET(c, 0, 0); return; }
+    char swf[260];
+    uint32_t flags = 0;
+    pthread_mutex_lock(&g_custom_menu_lock);
+    snprintf(swf, sizeof(swf), "%s", g_custom_menu_swf);
+    flags = g_custom_menu_flags;
+    pthread_mutex_unlock(&g_custom_menu_lock);
+
+    uint32_t gh = G32(TESV_GHEAP_PTR);
+    uint32_t aa[2] = { 0x1Cu, 0u };
+    uint32_t imenu = skse_valid_ptr(gh) ? skse_call_vtable(c, gh, 0x28u, 2, aa) : 0u;
+    if (!skse_valid_ptr(imenu)) { RET(c, 0, 0); return; }
+
+    skse_call_thiscall(c, TESV_IMENU_CTOR, imenu, 0, NULL);
+    P32(imenu + 0x10u, flags ? flags : 0x00000808u);
+
+    uint32_t sm = G32(TESV_SCALEFORMMGR_PTR);
+    if (skse_valid_ptr(sm) && swf[0]) {
+        size_t sz = strlen(swf) + 1u;
+        uint32_t swf_va = gmalloc((uint32_t)sz);
+        if (swf_va) {
+            memcpy(MEM + swf_va, swf, sz);
+            uint32_t lm_args[5] = { imenu, imenu + 0x08u, swf_va, 0u, 0u };
+            skse_call_thiscall(c, TESV_SCALEFORM_LOADMOVIE, sm, 5, lm_args);
+            gfree(swf_va);
+        }
+    }
+    RET(c, imenu, 0);
+}
+
+static void queue_custom_menu_msg(CPU *c, uint32_t msg_type) {
+    uint32_t q = G32(TESV_UIMESSAGEQUEUE_PTR);
+    if (!skse_valid_ptr(q)) return;
+    uint32_t fs = gmalloc(8u);
+    if (!fs) return;
+    skse_fixed_string_init(c, fs, "CustomMenu");
+    uint32_t args[3] = { fs, msg_type, 0u };
+    skse_call_thiscall(c, TESV_UIMESSAGE_ADD, q, 3, args);
+    skse_fixed_string_release(c, fs);
+    gfree(fs);
+}
+
+static void fn_UI_OpenCustomMenu(PapyrusCtx *ctx) {
+    const char *swf_path = ctx_str(ctx, 0);
+    uint32_t flags = (ctx->nargs > 1) ? (uint32_t)ctx_int(ctx, 1, 0) : 0u;
+    if (!swf_path || !swf_path[0]) return;
+
+    char norm[260];
+    normalize_custom_menu_swf(swf_path, norm, sizeof(norm));
+    if (!norm[0]) return;
+
+    pthread_mutex_lock(&g_custom_menu_lock);
+    snprintf(g_custom_menu_swf, sizeof(g_custom_menu_swf), "%s", norm);
+    g_custom_menu_flags = flags;
+    int need_reg = !g_custom_menu_registered;
+    pthread_mutex_unlock(&g_custom_menu_lock);
+
+    if (need_reg) {
+        uint32_t mm = G32(TESV_MENUMANAGER_PTR);
+        if (skse_valid_ptr(mm)) {
+            uint32_t rargs[2] = { skse_guest_cstr("CustomMenu"), SKSE_THUNK_CUSTOMMENU_CREATE };
+            skse_call_thiscall(ctx->c, TESV_MENUMANAGER_REGISTER, mm, 2, rargs);
+            pthread_mutex_lock(&g_custom_menu_lock);
+            g_custom_menu_registered = 1;
+            pthread_mutex_unlock(&g_custom_menu_lock);
+        }
+    }
+    queue_custom_menu_msg(ctx->c, 1u);
+}
+
+static void fn_UI_CloseCustomMenu(PapyrusCtx *ctx) {
+    queue_custom_menu_msg(ctx->c, 3u);
+}
 
 // ---- Form / Alias / ActiveMagicEffect Scripts ----
 
@@ -1410,7 +1579,12 @@ static void fn_Event_SendModEvent(PapyrusCtx *ctx) {
     skse_events_send_mod_event(ctx->c, ctx_str(ctx, 0), ctx_str(ctx, 1), ctx_float(ctx, 2, 0.0f),
                                sender ? G32(sender + 0x0Cu) : 0u);
 }
-static void fn_Event_Noop(PapyrusCtx *ctx) { (void)ctx; }
+static void fn_Event_RegCameraState(PapyrusCtx *ctx)    { skse_events_reg_camera_state(ctx_self_handle(ctx)); }
+static void fn_Event_UnregCameraState(PapyrusCtx *ctx)  { skse_events_unreg_camera_state(ctx_self_handle(ctx)); }
+static void fn_Event_RegCrosshairRef(PapyrusCtx *ctx)   { skse_events_reg_crosshair_ref(ctx_self_handle(ctx)); }
+static void fn_Event_UnregCrosshairRef(PapyrusCtx *ctx) { skse_events_unreg_crosshair_ref(ctx_self_handle(ctx)); }
+static void fn_Event_RegActorAction(PapyrusCtx *ctx)    { skse_events_reg_actor_action(ctx_self_handle(ctx), (uint32_t)ctx_int(ctx, 0, 0)); }
+static void fn_Event_UnregActorAction(PapyrusCtx *ctx)  { skse_events_unreg_actor_action(ctx_self_handle(ctx), (uint32_t)ctx_int(ctx, 0, 0)); }
 
 // ---- ModEvent & UICallback Handle Scripts ----
 
@@ -1559,12 +1733,12 @@ static void register_event_methods_for_class(CPU *c, uint32_t reg, const char *c
     reg_fn(c, reg, cls, "UnregisterForModEvent",   0, SKSE_VM_NONE, 1, a_s,   fn_Event_UnregModEvent);
     reg_fn(c, reg, cls, "UnregisterForAllModEvents",0,SKSE_VM_NONE, 0, NULL,  fn_Event_UnregAllModEvents);
     reg_fn(c, reg, cls, "SendModEvent",            0, SKSE_VM_NONE, 3, a_ssf, fn_Event_SendModEvent);
-    reg_fn(c, reg, cls, "RegisterForCameraState",  0, SKSE_VM_NONE, 0, NULL,  fn_Event_Noop);
-    reg_fn(c, reg, cls, "UnregisterForCameraState",0, SKSE_VM_NONE, 0, NULL,  fn_Event_Noop);
-    reg_fn(c, reg, cls, "RegisterForCrosshairRef", 0, SKSE_VM_NONE, 0, NULL,  fn_Event_Noop);
-    reg_fn(c, reg, cls, "UnregisterForCrosshairRef",0,SKSE_VM_NONE, 0, NULL,  fn_Event_Noop);
-    reg_fn(c, reg, cls, "RegisterForActorAction",  0, SKSE_VM_NONE, 1, a_i,   fn_Event_Noop);
-    reg_fn(c, reg, cls, "UnregisterForActorAction",0, SKSE_VM_NONE, 1, a_i,   fn_Event_Noop);
+    reg_fn(c, reg, cls, "RegisterForCameraState",  0, SKSE_VM_NONE, 0, NULL,  fn_Event_RegCameraState);
+    reg_fn(c, reg, cls, "UnregisterForCameraState",0, SKSE_VM_NONE, 0, NULL,  fn_Event_UnregCameraState);
+    reg_fn(c, reg, cls, "RegisterForCrosshairRef", 0, SKSE_VM_NONE, 0, NULL,  fn_Event_RegCrosshairRef);
+    reg_fn(c, reg, cls, "UnregisterForCrosshairRef",0,SKSE_VM_NONE, 0, NULL,  fn_Event_UnregCrosshairRef);
+    reg_fn(c, reg, cls, "RegisterForActorAction",  0, SKSE_VM_NONE, 1, a_i,   fn_Event_RegActorAction);
+    reg_fn(c, reg, cls, "UnregisterForActorAction",0, SKSE_VM_NONE, 1, a_i,   fn_Event_UnregActorAction);
 }
 
 void skse_hook_register_papyrus(CPU *c) {

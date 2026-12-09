@@ -48,6 +48,22 @@ void skse_events_reg_ninode_update(uint64_t handle);
 void skse_events_unreg_ninode_update(uint64_t handle);
 void skse_events_dispatch_ninode_update(CPU *c, uint32_t actor_ptr);
 
+void skse_events_reg_camera_state(uint64_t handle);
+void skse_events_unreg_camera_state(uint64_t handle);
+int  skse_events_has_camera_state_subs(void);
+void skse_events_dispatch_camera_state(CPU *c, int32_t old_state, int32_t new_state);
+
+void skse_events_reg_crosshair_ref(uint64_t handle);
+void skse_events_unreg_crosshair_ref(uint64_t handle);
+int  skse_events_has_crosshair_ref_subs(void);
+void skse_events_dispatch_crosshair_ref(CPU *c, uint32_t ref_ptr);
+
+void skse_events_reg_actor_action(uint64_t handle, uint32_t action_type);
+void skse_events_unreg_actor_action(uint64_t handle, uint32_t action_type);
+int  skse_events_has_actor_action_subs(void);
+void skse_events_dispatch_actor_action(CPU *c, uint32_t action_type, uint32_t actor_ptr,
+                                       uint32_t source_ptr, uint32_t slot);
+
 // ModEvent / UICallback handle pools
 int32_t skse_mod_event_create(const char *event_name);
 int     skse_mod_event_push(int32_t handle, const SKSEEventArg *arg);

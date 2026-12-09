@@ -12,6 +12,8 @@
 #define MAX_KEY_SUBS      256
 #define MAX_CTRL_SUBS     128
 #define MAX_NINODE_SUBS   128
+#define MAX_SIMPLE_SUBS   128
+#define MAX_ACTION_SUBS   128
 #define MAX_EVENT_HANDLES 64
 
 typedef struct {
@@ -41,6 +43,12 @@ typedef struct {
 
 typedef struct {
     int used;
+    uint64_t handle;
+    uint32_t action_type;
+} ActionSub;
+
+typedef struct {
+    int used;
     char name[64];
     char target[128];
     int argc;
@@ -62,6 +70,9 @@ static MenuSub         g_menu_subs[MAX_MENU_SUBS];
 static KeySub          g_key_subs[MAX_KEY_SUBS];
 static ControlSub      g_ctrl_subs[MAX_CTRL_SUBS];
 static uint64_t        g_ninode_subs[MAX_NINODE_SUBS];
+static uint64_t        g_cam_subs[MAX_SIMPLE_SUBS];
+static uint64_t        g_xhair_subs[MAX_SIMPLE_SUBS];
+static ActionSub       g_action_subs[MAX_ACTION_SUBS];
 static EventHandleSlot g_mod_handles[MAX_EVENT_HANDLES];
 static UICallbackSlot  g_ui_handles[MAX_EVENT_HANDLES];
 
@@ -81,6 +92,9 @@ void skse_events_reset(void) {
     memset(g_key_subs, 0, sizeof(g_key_subs));
     memset(g_ctrl_subs, 0, sizeof(g_ctrl_subs));
     memset(g_ninode_subs, 0, sizeof(g_ninode_subs));
+    memset(g_cam_subs, 0, sizeof(g_cam_subs));
+    memset(g_xhair_subs, 0, sizeof(g_xhair_subs));
+    memset(g_action_subs, 0, sizeof(g_action_subs));
     memset(g_mod_handles, 0, sizeof(g_mod_handles));
     for (int i = 0; i < MAX_EVENT_HANDLES; i++) {
         free(g_ui_handles[i].args);
@@ -300,6 +314,92 @@ void skse_events_unreg_ninode_update(uint64_t handle) {
     pthread_mutex_unlock(&g_events_lock);
 }
 
+static void reg_handle_list(uint64_t *arr, int cap, uint64_t handle) {
+    if (!handle) return;
+    pthread_mutex_lock(&g_events_lock);
+    int free_idx = -1;
+    for (int i = 0; i < cap; i++) {
+        if (arr[i] == handle) {
+            pthread_mutex_unlock(&g_events_lock);
+            return;
+        }
+        if (arr[i] == 0 && free_idx < 0) free_idx = i;
+    }
+    if (free_idx >= 0) arr[free_idx] = handle;
+    pthread_mutex_unlock(&g_events_lock);
+}
+
+static void unreg_handle_list(uint64_t *arr, int cap, uint64_t handle) {
+    if (!handle) return;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < cap; i++) {
+        if (arr[i] == handle) arr[i] = 0;
+    }
+    pthread_mutex_unlock(&g_events_lock);
+}
+
+static int has_handle_subs(const uint64_t *arr, int cap) {
+    int found = 0;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < cap; i++) {
+        if (arr[i]) { found = 1; break; }
+    }
+    pthread_mutex_unlock(&g_events_lock);
+    return found;
+}
+
+void skse_events_reg_camera_state(uint64_t handle)   { reg_handle_list(g_cam_subs, MAX_SIMPLE_SUBS, handle); }
+void skse_events_unreg_camera_state(uint64_t handle) { unreg_handle_list(g_cam_subs, MAX_SIMPLE_SUBS, handle); }
+int  skse_events_has_camera_state_subs(void)         { return has_handle_subs(g_cam_subs, MAX_SIMPLE_SUBS); }
+
+void skse_events_reg_crosshair_ref(uint64_t handle)   { reg_handle_list(g_xhair_subs, MAX_SIMPLE_SUBS, handle); }
+void skse_events_unreg_crosshair_ref(uint64_t handle) { unreg_handle_list(g_xhair_subs, MAX_SIMPLE_SUBS, handle); }
+int  skse_events_has_crosshair_ref_subs(void)         { return has_handle_subs(g_xhair_subs, MAX_SIMPLE_SUBS); }
+
+void skse_events_reg_actor_action(uint64_t handle, uint32_t action_type) {
+    if (!handle) return;
+    pthread_mutex_lock(&g_events_lock);
+    int free_idx = -1;
+    for (int i = 0; i < MAX_ACTION_SUBS; i++) {
+        if (g_action_subs[i].used) {
+            if (g_action_subs[i].handle == handle && g_action_subs[i].action_type == action_type) {
+                pthread_mutex_unlock(&g_events_lock);
+                return;
+            }
+        } else if (free_idx < 0) {
+            free_idx = i;
+        }
+    }
+    if (free_idx >= 0) {
+        g_action_subs[free_idx].used = 1;
+        g_action_subs[free_idx].handle = handle;
+        g_action_subs[free_idx].action_type = action_type;
+    }
+    pthread_mutex_unlock(&g_events_lock);
+}
+
+void skse_events_unreg_actor_action(uint64_t handle, uint32_t action_type) {
+    if (!handle) return;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < MAX_ACTION_SUBS; i++) {
+        if (g_action_subs[i].used && g_action_subs[i].handle == handle &&
+            g_action_subs[i].action_type == action_type) {
+            g_action_subs[i].used = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_events_lock);
+}
+
+int skse_events_has_actor_action_subs(void) {
+    int found = 0;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < MAX_ACTION_SUBS; i++) {
+        if (g_action_subs[i].used) { found = 1; break; }
+    }
+    pthread_mutex_unlock(&g_events_lock);
+    return found;
+}
+
 uint32_t skse_events_mod_sub_count(const char *event_name) {
     uint32_t n = 0;
     pthread_mutex_lock(&g_events_lock);
@@ -498,9 +598,15 @@ void skse_events_fnargs_copy_thunk(CPU *c) {
                 skse_vm_value_destroy(c, tmp_val);
                 break;
             case SKSE_ARG_FORM: {
-                uint32_t form = skse_lookup_form_by_id(c, a->form_id);
-                if (form && reg) {
-                    skse_pack_form_typed(c, reg, tmp_val, form, a->form_type);
+                uint32_t form = a->form_id ? skse_lookup_form_by_id(c, a->form_id) : 0u;
+                if (reg) {
+                    if (form) {
+                        skse_pack_form_typed(c, reg, tmp_val, form, a->form_type);
+                    } else {
+                        uint32_t ti = skse_get_form_type_info(c, reg, a->form_type);
+                        P32(tmp_val + 0u, (ti >= 0x10u && !(ti & 1u)) ? ti : 0u);
+                        P32(tmp_val + 4u, 0u);
+                    }
                     skse_vm_value_assign(c, dst_el, tmp_val);
                     skse_vm_value_destroy(c, tmp_val);
                 }
@@ -630,6 +736,80 @@ void skse_events_dispatch_ninode_update(CPU *c, uint32_t actor_ptr) {
     arg.form_type = 0x3Du; // Form/Alias/ActiveMagicEffect.OnNiNodeUpdate(ObjectReference akActor)
     for (int i = 0; i < ntargets; i++) {
         queue_papyrus_event(c, targets[i], "OnNiNodeUpdate", 1, &arg);
+    }
+}
+
+void skse_events_dispatch_camera_state(CPU *c, int32_t old_state, int32_t new_state) {
+    if (!c || !MEM) return;
+    uint64_t targets[MAX_SIMPLE_SUBS];
+    int ntargets = 0;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < MAX_SIMPLE_SUBS; i++) {
+        if (g_cam_subs[i]) targets[ntargets++] = g_cam_subs[i];
+    }
+    pthread_mutex_unlock(&g_events_lock);
+    if (!ntargets) return;
+
+    SKSEEventArg args[2];
+    memset(args, 0, sizeof(args));
+    args[0].kind = SKSE_ARG_INT;
+    args[0].i32 = old_state;
+    args[1].kind = SKSE_ARG_INT;
+    args[1].i32 = new_state;
+    for (int i = 0; i < ntargets; i++) {
+        queue_papyrus_event(c, targets[i], "OnPlayerCameraState", 2, args);
+    }
+}
+
+void skse_events_dispatch_crosshair_ref(CPU *c, uint32_t ref_ptr) {
+    if (!c || !MEM) return;
+    uint64_t targets[MAX_SIMPLE_SUBS];
+    int ntargets = 0;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < MAX_SIMPLE_SUBS; i++) {
+        if (g_xhair_subs[i]) targets[ntargets++] = g_xhair_subs[i];
+    }
+    pthread_mutex_unlock(&g_events_lock);
+    if (!ntargets) return;
+
+    SKSEEventArg arg;
+    memset(&arg, 0, sizeof(arg));
+    arg.kind = SKSE_ARG_FORM;
+    arg.form_id = (ref_ptr > 0x10000u && ref_ptr < 0xF0000000u) ? G32(ref_ptr + 0x0Cu) : 0u;
+    arg.form_type = 0x3Du; // ObjectReference
+    for (int i = 0; i < ntargets; i++) {
+        queue_papyrus_event(c, targets[i], "OnCrosshairRefChange", 1, &arg);
+    }
+}
+
+void skse_events_dispatch_actor_action(CPU *c, uint32_t action_type, uint32_t actor_ptr,
+                                       uint32_t source_ptr, uint32_t slot) {
+    if (!c || !MEM || actor_ptr <= 0x10000u || actor_ptr >= 0xF0000000u) return;
+    uint64_t targets[MAX_ACTION_SUBS];
+    int ntargets = 0;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < MAX_ACTION_SUBS; i++) {
+        if (g_action_subs[i].used && g_action_subs[i].action_type == action_type) {
+            targets[ntargets++] = g_action_subs[i].handle;
+        }
+    }
+    pthread_mutex_unlock(&g_events_lock);
+    if (!ntargets) return;
+
+    SKSEEventArg args[4];
+    memset(args, 0, sizeof(args));
+    args[0].kind = SKSE_ARG_INT;
+    args[0].i32 = (int32_t)action_type;
+    args[1].kind = SKSE_ARG_FORM;
+    args[1].form_id = G32(actor_ptr + 0x0Cu);
+    args[1].form_type = 0x3Eu; // Actor
+    args[2].kind = SKSE_ARG_FORM;
+    args[2].form_id = (source_ptr > 0x10000u && source_ptr < 0xF0000000u) ? G32(source_ptr + 0x0Cu) : 0u;
+    args[2].form_type = 0u; // Form
+    args[3].kind = SKSE_ARG_INT;
+    args[3].i32 = (int32_t)slot;
+    for (int i = 0; i < ntargets; i++) {
+        queue_papyrus_event(c, targets[i], "OnActorAction", 4, args);
     }
 }
 

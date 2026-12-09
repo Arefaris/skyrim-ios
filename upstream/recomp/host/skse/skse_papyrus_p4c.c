@@ -1177,8 +1177,55 @@ static void fn_NetImmerse_SetNodeScale(PapyrusCtx *ctx) {
     wr_f32(node + NIAV_LOCAL_TRANSFORM + NITRANSFORM_SCALE, p_flt(ctx, 2, 1.0f));
     ni_update_node(ctx->c, node);
 }
+static void ni_apply_texture_set_geom(CPU *c, uint32_t geom, uint32_t tset) {
+    if (!valid_ptr(geom)) return;
+    uint32_t sp = G32(geom + 0xACu);
+    if (!valid_ptr(sp)) return;
+    uint32_t r1[2] = { 0x01BA82E0u, sp };
+    uint32_t r2[2] = { 0x01BA8304u, sp };
+    if (!(skse_call_cdecl(c, 0x0042A940u, 2, r1) & 1u) &&
+        !(skse_call_cdecl(c, 0x0042A940u, 2, r2) & 1u)) {
+        return;
+    }
+    uint32_t bs_ts = skse_call_thiscall(c, 0x00502460u, tset, 0, NULL);
+    if (!valid_ptr(bs_ts)) return;
+    skse_call_thiscall(c, 0x00454EB0u, sp, 0, NULL);
+    uint32_t mat = G32(sp + 0x3Cu);
+    if (valid_ptr(mat)) {
+        skse_call_thiscall(c, 0x004B7A20u, mat + 0x50u, 1, &bs_ts);
+        skse_call_vtable(c, mat, 0x24u, 0, NULL);
+        uint32_t z = 0u;
+        skse_call_thiscall(c, 0x00C89810u, sp, 1, &z);
+        uint32_t gdata = skse_call_vtable(c, geom, 0x1Cu, 0, NULL);
+        skse_call_thiscall(c, 0x00C89DD0u, sp, 1, &gdata);
+    }
+}
+
+static void ni_apply_texture_set_rec(CPU *c, uint32_t obj, uint32_t tset, int depth) {
+    if (!valid_ptr(obj) || depth > 32) return;
+    uint32_t geom = skse_call_vtable(c, obj, 0x20u, 0, NULL);
+    if (valid_ptr(geom)) {
+        ni_apply_texture_set_geom(c, geom, tset);
+        return;
+    }
+    uint32_t ninode = skse_call_vtable(c, obj, 0x0Cu, 0, NULL);
+    if (!valid_ptr(ninode)) return;
+    uint32_t arr = G32(ninode + 0xACu);
+    uint32_t cnt = (uint32_t)(MEM[ninode + 0xB2u] | ((uint32_t)MEM[ninode + 0xB3u] << 8));
+    if (!valid_ptr(arr) || cnt > 1024u) return;
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint32_t child = G32(arr + i * 4u);
+        if (valid_ptr(child)) ni_apply_texture_set_rec(c, child, tset, depth + 1);
+    }
+}
+
 // global None SetNodeTextureSet(ObjectReference ref, String node, TextureSet tSet, Bool firstPerson)
-static void fn_NetImmerse_SetNodeTextureSet(PapyrusCtx *ctx) { (void)ctx; }  // TODO(phase4)
+static void fn_NetImmerse_SetNodeTextureSet(PapyrusCtx *ctx) {
+    uint32_t node = ni_resolve(ctx, 0, 1, 3);
+    uint32_t tset = p_form(ctx, 2);
+    if (!node || !valid_ptr(tset) || MEM[tset + 0x12u] != 0x07u) return;
+    ni_apply_texture_set_rec(ctx->c, node, tset, 0);
+}
 void skse_register_phase4c_papyrus(CPU *c, uint32_t reg) {
     { // ---- ActorValueInfo (22) ----
         uint32_t a_f[] = { SKSE_VM_FLOAT };

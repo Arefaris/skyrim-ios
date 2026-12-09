@@ -149,10 +149,50 @@ static uint32_t g_mock_handle_target_va = 0;
 static double   g_mock_magicka_cost = 42.5;
 static uint32_t g_mock_savegame_count = 0;
 static char     g_mock_savegame_last[64] = "";
+static uint32_t g_mock_loadgame_count = 0;
+static char     g_mock_loadgame_last[64] = "";
 
-#define MOCK_DELETE_THIS_VA 0x00F11004u
-#define MOCK_NI_UPDATE_VA   0x00F11010u
-#define MOCK_GET_NI_ROOT_VA 0x00F11014u
+/* Mock counters / targets for remaining Phase 4B/4C + CustomMenu/Event tests */
+static uint32_t g_mock_custom_menu_reg_count = 0;
+static uint32_t g_mock_menu_creator_va = 0;
+static uint32_t g_mock_uimsg_count = 0;
+static uint32_t g_mock_uimsg_last_type = 0;
+static int      g_mock_custom_menu_open = 0;
+static char     g_mock_loadmovie_last[128] = "";
+static uint32_t g_mock_tint_update_count = 0;
+static uint32_t g_mock_ov_hp_arr = 0;
+static uint32_t g_mock_ov_hp_cnt = 0;
+static uint32_t g_mock_fg_headpart_count = 0;
+static uint32_t g_mock_fg_last_old_hp = 0;
+static uint32_t g_mock_fg_last_new_hp = 0;
+static uint32_t g_mock_fg_weight_count = 0;
+static float    g_mock_fg_weight_delta = 0.0f;
+static uint32_t g_mock_fg_regen_count = 0;
+static uint32_t g_mock_thirdperson_count = 0;
+static uint32_t g_mock_fg_reset_expr_count = 0;
+static uint32_t g_mock_hair_update_count = 0;
+static float    g_mock_hair_rgb[3] = { 0.0f, 0.0f, 0.0f };
+static uint32_t g_mock_created_ench_va = 0;
+static uint32_t g_mock_created_ench_fn = 0;
+static uint32_t g_mock_ench_eff_cnt = 0;
+static uint32_t g_mock_ench_mgef0 = 0;
+static float    g_mock_ench_mag0 = 0.0f;
+static uint32_t g_mock_ench_area0 = 0;
+static uint32_t g_mock_ench_dur0 = 0;
+static uint32_t g_mock_texset_calls = 0;
+static uint32_t g_mock_texset_last_bs = 0;
+
+#define MOCK_DELETE_THIS_VA   0x00F11004u
+#define MOCK_NI_UPDATE_VA     0x00F11010u
+#define MOCK_GET_NI_ROOT_VA   0x00F11014u
+#define MOCK_GHEAP_ALLOC_VA   0x00F11020u
+#define MOCK_GET_FG_NINODE_VA 0x00F11024u
+#define MOCK_GET_FG_ANIM_VA   0x00F11028u
+#define MOCK_NI_AS_GEOM_VA    0x00F11030u
+#define MOCK_NI_GET_GDATA_VA  0x00F11034u
+#define MOCK_MAT_UPDATE_VA    0x00F11038u
+#define MOCK_FG_ANIM_DATA_VA  0x01840100u
+#define MOCK_FG_NINODE_VA     0x01840200u
 
 static MockGFxObj *find_gfx_obj(uint32_t data_id) {
     for (int i = 0; i < g_gfx_obj_count; i++) {
@@ -480,7 +520,8 @@ void rt_fallback(CPU *c, uint32_t a) {
                     to_rtti == TESV_RTTI_TESLeveledList || to_rtti == TESV_RTTI_TESAttackDamageForm ||
                     to_rtti == TESV_RTTI_TESFullName || to_rtti == TESV_RTTI_TESModel ||
                     to_rtti == TESV_RTTI_TESEnchantableForm ||
-                    to_rtti == TESV_RTTI_BGSBipedObjectForm)) {
+                    to_rtti == TESV_RTTI_BGSBipedObjectForm ||
+                    to_rtti == TESV_RTTI_TESContainer)) {
             out = ptr + 0x200u; /* Mock subobject stored alongside form */
         }
         SETREG(c, R_EAX, out);
@@ -520,6 +561,8 @@ void rt_fallback(CPU *c, uint32_t a) {
             else if (vt == 0x010791F8u) t = 0x25u;
             else if (vt == 0x01079228u) t = 0x28u;
             else if (vt == 0x01079308u) t = 0x3Eu;
+            else if (vt == 0x01079928u) t = 0x36u;
+            else if (vt == 0x01079328u) t = 0x4Au;
             else if (vt == 0x01079AB8u) t = 0x88u;
             else if (vt == 0x01079528u) t = 0x99u;
             else if (vt == 0x01079318u) t = 0x9Bu;
@@ -573,6 +616,125 @@ void rt_fallback(CPU *c, uint32_t a) {
         g_mock_savegame_count++;
         snprintf(g_mock_savegame_last, sizeof(g_mock_savegame_last), "%s", nm_va ? GSTR(nm_va) : "");
         RET(c, 1u, 3);
+    } else if (a == 0x006821C0u) {
+        uint32_t nm_va = ARG(c, 0);
+        g_mock_loadgame_count++;
+        snprintf(g_mock_loadgame_last, sizeof(g_mock_loadgame_last), "%s", nm_va ? GSTR(nm_va) : "");
+        RET(c, 1u, 4);
+    } else if (a == TESV_MENUMANAGER_REGISTER) {
+        g_mock_custom_menu_reg_count++;
+        g_mock_menu_creator_va = ARG(c, 1);
+        RET(c, 0u, 2);
+    } else if (a == MOCK_GHEAP_ALLOC_VA) {
+        RET(c, gmalloc(ARG(c, 0)), 2);
+    } else if (a == TESV_IMENU_CTOR) {
+        uint32_t im = REG(c, R_ECX);
+        if (im) P32(im + 0x14u, 0x12u);
+        RET(c, im, 0);
+    } else if (a == TESV_SCALEFORM_LOADMOVIE) {
+        uint32_t pview  = ARG(c, 1);
+        uint32_t swf_va = ARG(c, 2);
+        snprintf(g_mock_loadmovie_last, sizeof(g_mock_loadmovie_last), "%s", swf_va ? GSTR(swf_va) : "");
+        if (pview) P32(pview, MOCK_MOVIE_VA);
+        RET(c, 1u, 5);
+    } else if (a == TESV_UIMESSAGE_ADD) {
+        uint32_t fs = ARG(c, 0);
+        uint32_t tp = ARG(c, 1);
+        const char *nm = (fs && G32(fs)) ? GSTR(G32(fs)) : "";
+        g_mock_uimsg_count++;
+        g_mock_uimsg_last_type = tp;
+        if (strcasecmp(nm, "CustomMenu") == 0) g_mock_custom_menu_open = (tp == 1u);
+        RET(c, 0u, 3);
+    } else if (a == TESV_MENUMANAGER_IS_OPEN) {
+        uint32_t fs = ARG(c, 0);
+        const char *nm = (fs && G32(fs)) ? GSTR(G32(fs)) : "";
+        RET(c, (strcasecmp(nm, "CustomMenu") == 0 && g_mock_custom_menu_open) ? 1u : 0u, 1);
+    } else if (a == 0x0087EE70u) {
+        g_mock_tint_update_count++;
+        SETREG(c, R_EAX, 0u);
+    } else if (a == 0x005682F0u) {
+        SETREG(c, R_EAX, g_mock_ov_hp_cnt);
+    } else if (a == 0x00568280u) {
+        SETREG(c, R_EAX, g_mock_ov_hp_arr);
+    } else if (a == 0x005AA4E0u) {
+        g_mock_fg_headpart_count++;
+        g_mock_fg_last_old_hp = ARG(c, 1);
+        g_mock_fg_last_new_hp = ARG(c, 2);
+        SETREG(c, R_EAX, 0u);
+    } else if (a == MOCK_GET_FG_NINODE_VA) {
+        RET(c, MOCK_FG_NINODE_VA, 0);
+    } else if (a == MOCK_GET_FG_ANIM_VA) {
+        RET(c, MOCK_FG_ANIM_DATA_VA, 0);
+    } else if (a == 0x005A8270u) {
+        uint32_t db = ARG(c, 2);
+        memcpy(&g_mock_fg_weight_delta, &db, 4);
+        g_mock_fg_weight_count++;
+        RET(c, 0u, 3);
+    } else if (a == 0x005AA210u) {
+        g_mock_fg_regen_count++;
+        SETREG(c, R_EAX, 0u);
+    } else if (a == 0x00730EE0u) {
+        g_mock_thirdperson_count++;
+        RET(c, 0u, 1);
+    } else if (a == 0x0059DB90u) {
+        g_mock_fg_reset_expr_count++;
+        RET(c, 0u, 2);
+    } else if (a == 0x005A9A60u) {
+        uint32_t rgb_va = ARG(c, 1);
+        if (rgb_va) memcpy(g_mock_hair_rgb, MEM + rgb_va, 12u);
+        g_mock_hair_update_count++;
+        SETREG(c, R_EAX, 0u);
+    } else if (a == 0x00689D30u || a == 0x00689D80u) {
+        uint32_t arr = ARG(c, 0);
+        g_mock_created_ench_fn = a;
+        g_mock_ench_eff_cnt = arr ? G32(arr + 0x08u) : 0u;
+        uint32_t items = arr ? G32(arr + 0x00u) : 0u;
+        if (items && g_mock_ench_eff_cnt > 0u) {
+            uint32_t m = G32(items + 0x00u);
+            memcpy(&g_mock_ench_mag0, &m, 4);
+            g_mock_ench_area0 = G32(items + 0x04u);
+            g_mock_ench_dur0  = G32(items + 0x08u);
+            g_mock_ench_mgef0 = G32(items + 0x0Cu);
+        }
+        RET(c, g_mock_created_ench_va, 1);
+    } else if (a == 0x00413220u) {
+        /* BaseExtraList::SetExtraEnchantment(EnchantmentItem*, uint16 maxCharge, uint8 flag) RET 0xC */
+        uint32_t list = REG(c, R_ECX);
+        uint32_t ench = ARG(c, 0);
+        uint32_t mc   = ARG(c, 1);
+        uint32_t fl   = ARG(c, 2);
+        if (list) {
+            uint32_t ex = gmalloc(0x10u);
+            P32(ex + 0x00u, 0x01079318u);
+            P32(ex + 0x08u, ench);
+            MEM[ex + 0x0Cu] = (uint8_t)(mc & 0xFFu);
+            MEM[ex + 0x0Du] = (uint8_t)((mc >> 8) & 0xFFu);
+            MEM[ex + 0x0Eu] = (uint8_t)(fl & 0xFFu);
+            P32(ex + 0x04u, G32(list));
+            P32(list, ex);
+        }
+        RET(c, 1u, 3);
+    } else if (a == MOCK_NI_AS_GEOM_VA) {
+        RET(c, REG(c, R_ECX), 0);
+    } else if (a == MOCK_NI_GET_GDATA_VA) {
+        RET(c, 0x01841000u, 0);
+    } else if (a == 0x0042A940u) {
+        SETREG(c, R_EAX, 1u);
+    } else if (a == 0x00502460u) {
+        RET(c, 0x01842000u, 0);
+    } else if (a == 0x00454EB0u) {
+        RET(c, 1u, 0);
+    } else if (a == 0x004B7A20u) {
+        g_mock_texset_last_bs = ARG(c, 0);
+        RET(c, REG(c, R_ECX), 1);
+    } else if (a == MOCK_MAT_UPDATE_VA) {
+        g_mock_texset_calls++;
+        RET(c, 0u, 0);
+    } else if (a == 0x00C89810u) {
+        RET(c, 0u, 1);
+    } else if (a == 0x00C89DD0u) {
+        g_mock_texset_calls++;
+        RET(c, 0u, 1);
     } else {
         fprintf(stderr, "Unexpected guest call %#x\n", a);
         abort();
@@ -1496,6 +1658,14 @@ int main(void) {
     skse_process_deferred_tasks(&cpu);
     assert(g_mock_savegame_count == 1u);
 
+    g_mock_loadgame_count = 0;
+    call_papyrus(&cpu, "Game", "LoadGame", 0, 1, (uint32_t[1]){ make_vm_val_str("SKSETestSave") }, res);
+    assert(g_mock_loadgame_count == 0u);
+    skse_process_deferred_tasks(&cpu);
+    assert(g_mock_loadgame_count == 1u && strcmp(g_mock_loadgame_last, "SKSETestSave") == 0);
+    skse_process_deferred_tasks(&cpu);
+    assert(g_mock_loadgame_count == 1u);
+
     /* 10. GameData.GetAllAmmo (bit 1 kNonPlayable vs bit 2 Non-Bolt),
            ObjectReference aliases (+0x04), Actor.IsSwimming (+0x68) */
     uint32_t ammo_arr = gmalloc(8u), ammo_ok = gmalloc(0xA0u), ammo_np = gmalloc(0xA0u);
@@ -1537,6 +1707,276 @@ int main(void) {
     call_papyrus(&cpu, "Actor", "IsSwimming", act_v, 0, NULL, res);
     assert(G32(res + 4u) == 1u);
     P32(MOCK_PLAYER_FORM_VA + 0x68u, 0u);
+
+    /* 11. All remaining stubs (Groups A-I) */
+    /* Group A: Game.GetModAuthor / GetModDescription / GetModDependencyCount / GetNthModDependency */
+    {
+        uint32_t mf0 = gmalloc(0x430u), mf1 = gmalloc(0x430u), mp_arr = gmalloc(8u);
+        uint32_t mn0 = gmalloc(8u), mn1 = gmalloc(8u);
+        P32(mf0 + 0x20u, 0); memcpy(MEM + mf0 + 0x20u, "Skyrim.esm", 11);
+        MEM[mf0 + 0x40Cu] = 0u;
+        P32(mf1 + 0x20u, 0); memcpy(MEM + mf1 + 0x20u, "TestMod.esp", 12);
+        MEM[mf1 + 0x40Cu] = 1u;
+        P32(mf1 + 0x410u, skse_guest_cstr("ModAuthor"));
+        P32(mf1 + 0x418u, skse_guest_cstr("ModDescription"));
+        P32(mp_arr + 0u, mf0);
+        P32(mf1 + 0x3FCu, 1u);
+        P32(mf1 + 0x400u, mp_arr);
+        P32(mn0, mf0); P32(mn0 + 4u, mn1);
+        P32(mn1, mf1); P32(mn1 + 4u, 0u);
+        P32(dh + 0x694u, mf0); P32(dh + 0x698u, mn1);
+        call_papyrus(&cpu, "Game", "GetModAuthor", 0, 1, (uint32_t[1]){ make_vm_val_int(1) }, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "ModAuthor") == 0);
+        call_papyrus(&cpu, "Game", "GetModDescription", 0, 1, (uint32_t[1]){ make_vm_val_int(1) }, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "ModDescription") == 0);
+        call_papyrus(&cpu, "Game", "GetModDependencyCount", 0, 1, (uint32_t[1]){ make_vm_val_int(1) }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "Game", "GetNthModDependency", 0, 2, (uint32_t[2]){ make_vm_val_int(1), make_vm_val_int(0) }, res);
+        assert(G32(res + 4u) == 0u);
+    }
+
+    /* Group B: GetCameraState / IsObjectFavorited / GetEnableParent */
+    {
+        uint32_t cam = gmalloc(0x40u), cst = gmalloc(0x20u);
+        P32(cst + 0x0Cu, 9u);
+        P32(cam + 0x20u, cst);
+        P32(TESV_PLAYERCAMERA_PTR, cam);
+        call_papyrus(&cpu, "Game", "GetCameraState", 0, 0, NULL, res);
+        assert(G32(res + 4u) == 9u);
+        P32(cam + 0x20u, 0u);
+        call_papyrus(&cpu, "Game", "GetCameraState", 0, 0, NULL, res);
+        assert((int32_t)G32(res + 4u) == -1);
+        P32(cam + 0x20u, cst);
+
+        uint32_t mfav = gmalloc(0x30u), fsp = gmalloc(4u);
+        P32(fsp, spl);
+        P32(mfav + 0x08u, fsp); P32(mfav + 0x10u, 1u);
+        P32(TESV_MAGICFAVORITES_PTR, mfav);
+        call_papyrus(&cpu, "Game", "IsObjectFavorited", 0, 1, &spl_v, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "Game", "IsObjectFavorited", 0, 1, &armo_v, res);
+        assert(G32(res + 4u) == 0u);
+
+        uint32_t ep_ex = gmalloc(0x18u);
+        P32(ep_ex + 0x00u, 0x01079928u); /* ExtraEnableStateParent */
+        P32(ep_ex + 0x0Cu, 0x00100001u);
+        P32(ep_ex + 0x04u, G32(tref + 0x48u));
+        P32(tref + 0x48u, ep_ex);
+        g_mock_handle_target_va = tref;
+        P32(tref + 0x18u, 1u);
+        call_papyrus(&cpu, "ObjectReference", "GetEnableParent", tref_v, 0, NULL, res);
+        assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == tref);
+    }
+
+    /* Group C: ObjectReference.GetTotalArmorWeight (ignores weapons, combines base + delta) */
+    {
+        uint32_t box = gmalloc(0x300u), box_base = gmalloc(0x300u), box_cntr = box_base + 0x200u;
+        uint32_t w_arm = gmalloc(0x300u), w_weap = gmalloc(0x300u);
+        float aw = 12.5f, ww = 99.0f;
+        uint32_t aw_b = 0, ww_b = 0; memcpy(&aw_b, &aw, 4); memcpy(&ww_b, &ww, 4);
+        MEM[w_arm + 0x12u] = 0x1Au; P32(w_arm + 0x200u + 0x04u, aw_b);
+        MEM[w_weap + 0x12u] = 0x29u; P32(w_weap + 0x200u + 0x04u, ww_b);
+        MEM[box + 0x12u] = 0x3Du;
+        P32(box + 0x24u, box_base);
+        uint32_t c_ents = gmalloc(8u), ce0 = gmalloc(8u), ce1 = gmalloc(8u);
+        P32(ce0 + 0u, 1u); P32(ce0 + 4u, w_arm);
+        P32(ce1 + 0u, 2u); P32(ce1 + 4u, w_weap);
+        P32(c_ents + 0u, ce0); P32(c_ents + 4u, ce1);
+        P32(box_cntr + 4u, c_ents); P32(box_cntr + 8u, 2u);
+        /* Add +1 armor via ExtraContainerChanges delta => net 2 * 12.5 = 25.0 */
+        uint32_t cc = gmalloc(0x10u), cc_dat = gmalloc(8u), node0 = gmalloc(8u), ient = gmalloc(12u);
+        P32(cc + 0x00u, 0x01079D4Cu);
+        P32(cc + 0x08u, cc_dat);
+        P32(cc_dat + 0x00u, node0);
+        P32(node0 + 0x00u, ient);
+        P32(ient + 0x00u, w_arm);
+        P32(ient + 0x08u, 1u);
+        P32(box + 0x48u, cc);
+        call_papyrus(&cpu, "ObjectReference", "GetTotalArmorWeight", make_vm_val_obj_handle(0x4010ULL, box), 0, NULL, res);
+        float tot_aw = 0.0f; memcpy(&tot_aw, MEM + res + 4u, 4);
+        assert(fabsf(tot_aw - 25.0f) < 0.01f);
+    }
+
+    /* Group D: Player TintMasks (12 functions) */
+    {
+        uint32_t tm_arr = gmalloc(8u), tm0 = gmalloc(0x10u), tm1 = gmalloc(0x10u);
+        uint32_t tx0 = gmalloc(8u), tx1 = gmalloc(8u);
+        P32(tx0 + 4u, skse_guest_cstr("tint0.dds"));
+        P32(tx1 + 4u, skse_guest_cstr("tint1.dds"));
+        P32(tm0 + 0x00u, tx0); P32(tm0 + 0x04u, 0x80332211u);
+        { float a = 128.0f / 255.0f; uint32_t ab = 0; memcpy(&ab, &a, 4); P32(tm0 + 0x08u, ab); }
+        P32(tm0 + 0x0Cu, 1u);
+        P32(tm1 + 0x00u, tx1); P32(tm1 + 0x04u, 0xFF665544u);
+        { float a = 1.0f; uint32_t ab = 0; memcpy(&ab, &a, 4); P32(tm1 + 0x08u, ab); }
+        P32(tm1 + 0x0Cu, 6u);
+        P32(tm_arr + 0u, tm0); P32(tm_arr + 4u, tm1);
+        P32(MOCK_PLAYER_FORM_VA + 0x6E8u, tm_arr);
+        P32(MOCK_PLAYER_FORM_VA + 0x6F0u, 2u);
+        P32(MOCK_PLAYER_FORM_VA + 0x6F4u, 0u);
+
+        call_papyrus(&cpu, "Game", "GetNumTintMasks", 0, 0, NULL, res);
+        assert(G32(res + 4u) == 2u);
+        call_papyrus(&cpu, "Game", "GetNumTintsByType", 0, 1, (uint32_t[1]){ make_vm_val_int(6) }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "Game", "GetNthTintMaskType", 0, 1, (uint32_t[1]){ make_vm_val_int(1) }, res);
+        assert(G32(res + 4u) == 6u);
+        call_papyrus(&cpu, "Game", "GetNthTintMaskColor", 0, 1, (uint32_t[1]){ make_vm_val_int(0) }, res);
+        assert(G32(res + 4u) == 0x80112233u);
+        call_papyrus(&cpu, "Game", "SetTintMaskColor", 0, 3,
+                     (uint32_t[3]){ make_vm_val_int((int32_t)0xFF123456u), make_vm_val_int(6), make_vm_val_int(0) }, res);
+        call_papyrus(&cpu, "Game", "GetTintMaskColor", 0, 2,
+                     (uint32_t[2]){ make_vm_val_int(6), make_vm_val_int(0) }, res);
+        assert(G32(res + 4u) == 0xFF123456u);
+        call_papyrus(&cpu, "Game", "SetNthTintMaskTexturePath", 0, 2,
+                     (uint32_t[2]){ make_vm_val_str("new_tint.dds"), make_vm_val_int(0) }, res);
+        call_papyrus(&cpu, "Game", "GetNthTintMaskTexturePath", 0, 1, (uint32_t[1]){ make_vm_val_int(0) }, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "new_tint.dds") == 0);
+        call_papyrus(&cpu, "Game", "UpdateTintMaskColors", 0, 0, NULL, res);
+        assert(g_mock_tint_update_count == 1u);
+    }
+
+    /* Group E: HeadParts, OverlayHeadParts, FaceGen, Weight, HairColor, ThirdPerson */
+    {
+        uint32_t hp0 = gmalloc(0x50u), hp1 = gmalloc(0x50u), hp_arr = gmalloc(4u);
+        MEM[hp0 + 0x12u] = 0x0Cu; P32(hp0 + 0x3Cu, 2u);
+        MEM[hp1 + 0x12u] = 0x0Cu; P32(hp1 + 0x3Cu, 2u);
+        P32(hp_arr + 0u, hp0);
+        P32(npc + 0x14Cu, hp_arr); MEM[npc + 0x150u] = 1u;
+        P32(MOCK_PLAYER_FORM_VA + 0x24u, npc);
+        P32(actor_vt + 0x184u, MOCK_GET_FG_NINODE_VA);
+        P32(actor_vt + 0x18Cu, MOCK_GET_FG_ANIM_VA);
+
+        g_mock_ov_hp_arr = gmalloc(4u); P32(g_mock_ov_hp_arr, hp1); g_mock_ov_hp_cnt = 1u;
+        call_papyrus(&cpu, "ActorBase", "GetNumOverlayHeadParts", npc_v, 0, NULL, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "ActorBase", "GetNthOverlayHeadPart", npc_v, 1, &zero_idx, res);
+        assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == hp1);
+        call_papyrus(&cpu, "ActorBase", "GetIndexOfOverlayHeadPartByType", npc_v, 1,
+                     (uint32_t[1]){ make_vm_val_int(2) }, res);
+        assert(G32(res + 4u) == 0u);
+
+        call_papyrus(&cpu, "Actor", "ChangeHeadPart", act_v, 1,
+                     (uint32_t[1]){ make_vm_val_obj_handle(0x4011ULL, hp1) }, res);
+        assert(G32(G32(npc + 0x14Cu)) == hp1 && g_mock_fg_headpart_count == 1u);
+        assert(g_mock_fg_last_old_hp == hp0 && g_mock_fg_last_new_hp == hp1);
+
+        call_papyrus(&cpu, "Actor", "UpdateWeight", act_v, 1, (uint32_t[1]){ make_vm_val_float(0.5f) }, res);
+        assert(g_mock_fg_weight_count == 1u && fabsf(g_mock_fg_weight_delta - 0.5f) < 0.001f);
+        assert(g_mock_fg_regen_count == 1u && g_mock_thirdperson_count == 1u);
+
+        call_papyrus(&cpu, "Actor", "RegenerateHead", act_v, 0, NULL, res);
+        assert(g_mock_fg_regen_count == 2u);
+        MEM[MOCK_FG_ANIM_DATA_VA + 0x1A6u] = 1u;
+        call_papyrus(&cpu, "Actor", "ResetExpressionOverrides", act_v, 0, NULL, res);
+        assert(MEM[MOCK_FG_ANIM_DATA_VA + 0x1A6u] == 0u && g_mock_fg_reset_expr_count == 1u);
+
+        uint32_t hd = gmalloc(8u);
+        P32(hd + 0u, cf); P32(npc + 0x110u, hd);
+        call_papyrus(&cpu, "Game", "UpdateHairColor", 0, 0, NULL, res);
+        assert(g_mock_hair_update_count == 1u);
+        assert(fabsf(g_mock_hair_rgb[0] - (0x44 / 255.0f)) < 0.01f);
+        call_papyrus(&cpu, "Game", "UpdateThirdPerson", 0, 0, NULL, res);
+        assert(g_mock_thirdperson_count == 2u);
+    }
+
+    /* Group F: CreateEnchantment (ObjectReference & WornObject) */
+    {
+        P32(TESV_CREATEDOBJMGR_PTR, gmalloc(0x90u));
+        g_mock_created_ench_va = ench_a;
+        uint32_t sw_ref = gmalloc(0x80u), sw_base = gmalloc(0x40u);
+        MEM[sw_ref + 0x12u] = 0x3Du; P32(sw_ref + 0x24u, sw_base);
+        MEM[sw_base + 0x12u] = 0x29u; /* kWeapon */
+        MEM[mgef + 0x12u] = 0x12u;     /* kMagicEffect */
+
+        uint32_t e_arr = gmalloc(0x1C), m_arr = gmalloc(0x1C), a_arr = gmalloc(0x1C), d_arr = gmalloc(0x1C);
+        P32(e_arr + 8u, 1u); P32(m_arr + 8u, 1u); P32(a_arr + 8u, 1u); P32(d_arr + 8u, 1u);
+        P32(e_arr + 0x14u, SKSE_VM_IDENT); P32(e_arr + 0x18u, G32(mgef_v + 4u));
+        uint32_t mg_b = 0; float mg_f = 25.0f; memcpy(&mg_b, &mg_f, 4);
+        P32(m_arr + 0x14u, SKSE_VM_FLOAT); P32(m_arr + 0x18u, mg_b);
+        P32(a_arr + 0x14u, SKSE_VM_INT);   P32(a_arr + 0x18u, 5u);
+        P32(d_arr + 0x14u, SKSE_VM_INT);   P32(d_arr + 0x18u, 10u);
+        uint32_t e_v = gmalloc(8), m_v = gmalloc(8), a_v = gmalloc(8), d_v = gmalloc(8);
+        P32(e_v, SKSE_VM_VAR_ARR); P32(e_v + 4, e_arr);
+        P32(m_v, SKSE_VM_FLOAT_ARR); P32(m_v + 4, m_arr);
+        P32(a_v, SKSE_VM_INT_ARR); P32(a_v + 4, a_arr);
+        P32(d_v, SKSE_VM_INT_ARR); P32(d_v + 4, d_arr);
+
+        uint32_t sw_v = make_vm_val_obj_handle(0x4012ULL, sw_ref);
+        call_papyrus(&cpu, "ObjectReference", "CreateEnchantment", sw_v, 5,
+                     (uint32_t[5]){ make_vm_val_float(500.0f), e_v, m_v, a_v, d_v }, res);
+        assert(g_mock_created_ench_fn == 0x00689D30u && g_mock_ench_eff_cnt == 1u);
+        assert(g_mock_ench_mgef0 == mgef && fabsf(g_mock_ench_mag0 - 25.0f) < 0.01f);
+        call_papyrus(&cpu, "ObjectReference", "GetEnchantment", sw_v, 0, NULL, res);
+        assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == ench_a);
+    }
+
+    /* Group G: NetImmerse.SetNodeTextureSet */
+    {
+        uint32_t ts = gmalloc(0x40u), sp = gmalloc(0x60u), mat = gmalloc(0x80u), mat_vt = gmalloc(0x40u);
+        MEM[ts + 0x12u] = 0x07u;
+        P32(ni_vt + 0x20u, MOCK_NI_AS_GEOM_VA);
+        P32(ni_vt + 0x1Cu, MOCK_NI_GET_GDATA_VA);
+        P32(root_ni + 0xACu, sp);
+        P32(sp + 0x3Cu, mat);
+        P32(mat + 0x00u, mat_vt);
+        P32(mat_vt + 0x24u, MOCK_MAT_UPDATE_VA);
+        g_mock_texset_calls = 0u; g_mock_texset_last_bs = 0u;
+        call_papyrus(&cpu, "NetImmerse", "SetNodeTextureSet", 0, 4,
+                     (uint32_t[4]){ actor_ni_v, make_vm_val_str(""), make_vm_val_obj_handle(0x4013ULL, ts), make_vm_val_bool(0) }, res);
+        assert(g_mock_texset_last_bs == 0x01842000u && g_mock_texset_calls == 2u);
+    }
+
+    /* Group H: UI.OpenCustomMenu / CloseCustomMenu + thunk */
+    {
+        uint32_t gh = gmalloc(0x10u), gh_vt = gmalloc(0x40u);
+        P32(gh, gh_vt); P32(gh_vt + 0x28u, MOCK_GHEAP_ALLOC_VA);
+        P32(TESV_GHEAP_PTR, gh);
+        P32(TESV_UIMESSAGEQUEUE_PTR, gmalloc(0x20u));
+        P32(TESV_SCALEFORMMGR_PTR, gmalloc(0x20u));
+        call_papyrus(&cpu, "UI", "OpenCustomMenu", 0, 2,
+                     (uint32_t[2]){ make_vm_val_str("Interface/FaderMenu.swf"), make_vm_val_int(0x12) }, res);
+        assert(g_mock_custom_menu_reg_count == 1u && g_mock_custom_menu_open == 1);
+        assert(g_mock_menu_creator_va == SKSE_THUNK_CUSTOMMENU_CREATE);
+        uint32_t created_menu = skse_call_cdecl(&cpu, g_mock_menu_creator_va, 0, NULL);
+        assert(created_menu != 0u && strcmp(g_mock_loadmovie_last, "FaderMenu") == 0);
+        assert(G32(created_menu + 0x08u) == MOCK_MOVIE_VA && G32(created_menu + 0x10u) == 0x12u);
+        call_papyrus(&cpu, "UI", "CloseCustomMenu", 0, 0, NULL, res);
+        assert(g_mock_custom_menu_open == 0 && g_mock_uimsg_last_type == 3u);
+    }
+
+    /* Group I: Input.TapKey + CameraState / CrosshairRef / ActorAction events */
+    {
+        g_queued_count = 0;
+        call_papyrus(&cpu, "Form", "RegisterForKey", ring_self, 1, (uint32_t[1]){ make_vm_val_int(57) }, res);
+        call_papyrus(&cpu, "Input", "TapKey", 0, 1, (uint32_t[1]){ make_vm_val_int(57) }, res);
+        assert(g_queued_count == 2 &&
+               strcmp(g_queued[0].name, "OnKeyDown") == 0 &&
+               strcmp(g_queued[1].name, "OnKeyUp") == 0);
+
+        g_queued_count = 0;
+        call_papyrus(&cpu, "Form", "RegisterForCameraState", ring_self, 0, NULL, res);
+        call_papyrus(&cpu, "Form", "RegisterForCrosshairRef", ring_self, 0, NULL, res);
+        call_papyrus(&cpu, "Form", "RegisterForActorAction", ring_self, 1, (uint32_t[1]){ make_vm_val_int(7) }, res);
+        uint32_t cpd = gmalloc(0x18u);
+        P32(cpd + 0x04u, 0u); P32(cpd + 0x0Cu, 0u);
+        P32(0x01B115D8u, cpd);
+        P32(G32(TESV_PLAYERCAMERA_PTR) + 0x20u, gmalloc(0x20u));
+        P32(G32(G32(TESV_PLAYERCAMERA_PTR) + 0x20u) + 0x0Cu, 0u);
+        P32(MOCK_PLAYER_FORM_VA + 0x6Cu, 0u);
+        skse_process_deferred_tasks(&cpu); /* primes baselines without spurious change events */
+        assert(g_queued_count == 0);
+
+        P32(G32(G32(TESV_PLAYERCAMERA_PTR) + 0x20u) + 0x0Cu, 9u);
+        P32(cpd + 0x04u, 0x00100001u);
+        g_mock_handle_target_va = tref;
+        P32(tref + 0x18u, 1u);
+        P32(MOCK_PLAYER_FORM_VA + 0x6Cu, (3u << 5));
+        skse_process_deferred_tasks(&cpu);
+        assert(g_queued_count == 3);
+        assert(strcmp(g_queued[0].name, "OnPlayerCameraState") == 0 && g_queued[0].ints[0] == 0 && g_queued[0].ints[1] == 9);
+        assert(strcmp(g_queued[1].name, "OnCrosshairRefChange") == 0);
+        assert(strcmp(g_queued[2].name, "OnActorAction") == 0 && g_queued[2].ints[0] == 7);
+    }
 
     /* papyrus_error hook */
     uint32_t err_sp = 0x01F00000u - 16u;
