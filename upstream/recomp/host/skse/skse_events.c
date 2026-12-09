@@ -7,10 +7,11 @@
 #include <string.h>
 #include <strings.h>
 
-#define MAX_MOD_SUBS     256
-#define MAX_MENU_SUBS    256
-#define MAX_KEY_SUBS     256
-#define MAX_CTRL_SUBS    128
+#define MAX_MOD_SUBS      256
+#define MAX_MENU_SUBS     256
+#define MAX_KEY_SUBS      256
+#define MAX_CTRL_SUBS     128
+#define MAX_NINODE_SUBS   128
 #define MAX_EVENT_HANDLES 64
 
 typedef struct {
@@ -46,13 +47,23 @@ typedef struct {
     SKSEEventArg args[SKSE_MAX_EVENT_ARGS];
 } EventHandleSlot;
 
+typedef struct {
+    int used;
+    char name[64];
+    char target[128];
+    int argc;
+    int cap;
+    SKSEEventArg *args;
+} UICallbackSlot;
+
 static pthread_mutex_t g_events_lock = PTHREAD_MUTEX_INITIALIZER;
 static ModEventSub     g_mod_subs[MAX_MOD_SUBS];
 static MenuSub         g_menu_subs[MAX_MENU_SUBS];
 static KeySub          g_key_subs[MAX_KEY_SUBS];
 static ControlSub      g_ctrl_subs[MAX_CTRL_SUBS];
+static uint64_t        g_ninode_subs[MAX_NINODE_SUBS];
 static EventHandleSlot g_mod_handles[MAX_EVENT_HANDLES];
-static EventHandleSlot g_ui_handles[MAX_EVENT_HANDLES];
+static UICallbackSlot  g_ui_handles[MAX_EVENT_HANDLES];
 
 static int                  g_active_argc;
 static const SKSEEventArg  *g_active_args;
@@ -69,7 +80,12 @@ void skse_events_reset(void) {
     memset(g_menu_subs, 0, sizeof(g_menu_subs));
     memset(g_key_subs, 0, sizeof(g_key_subs));
     memset(g_ctrl_subs, 0, sizeof(g_ctrl_subs));
+    memset(g_ninode_subs, 0, sizeof(g_ninode_subs));
     memset(g_mod_handles, 0, sizeof(g_mod_handles));
+    for (int i = 0; i < MAX_EVENT_HANDLES; i++) {
+        free(g_ui_handles[i].args);
+        g_ui_handles[i].args = NULL;
+    }
     memset(g_ui_handles, 0, sizeof(g_ui_handles));
     g_active_argc = 0;
     g_active_args = NULL;
@@ -260,6 +276,30 @@ void skse_events_unreg_all_controls(uint64_t handle) {
     pthread_mutex_unlock(&g_events_lock);
 }
 
+void skse_events_reg_ninode_update(uint64_t handle) {
+    if (!handle) return;
+    pthread_mutex_lock(&g_events_lock);
+    int free_idx = -1;
+    for (int i = 0; i < MAX_NINODE_SUBS; i++) {
+        if (g_ninode_subs[i] == handle) {
+            pthread_mutex_unlock(&g_events_lock);
+            return;
+        }
+        if (g_ninode_subs[i] == 0 && free_idx < 0) free_idx = i;
+    }
+    if (free_idx >= 0) g_ninode_subs[free_idx] = handle;
+    pthread_mutex_unlock(&g_events_lock);
+}
+
+void skse_events_unreg_ninode_update(uint64_t handle) {
+    if (!handle) return;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < MAX_NINODE_SUBS; i++) {
+        if (g_ninode_subs[i] == handle) g_ninode_subs[i] = 0;
+    }
+    pthread_mutex_unlock(&g_events_lock);
+}
+
 uint32_t skse_events_mod_sub_count(const char *event_name) {
     uint32_t n = 0;
     pthread_mutex_lock(&g_events_lock);
@@ -342,15 +382,58 @@ void skse_mod_event_release(int32_t handle) {
 }
 
 int32_t skse_ui_callback_create(const char *menu_name, const char *target_path) {
-    return alloc_handle_slot(g_ui_handles, menu_name, target_path);
+    if (!menu_name || !menu_name[0]) return 0;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < MAX_EVENT_HANDLES; i++) {
+        if (!g_ui_handles[i].used) {
+            free(g_ui_handles[i].args);
+            memset(&g_ui_handles[i], 0, sizeof(g_ui_handles[i]));
+            g_ui_handles[i].used = 1;
+            snprintf(g_ui_handles[i].name, sizeof(g_ui_handles[i].name), "%s", menu_name);
+            if (target_path) {
+                snprintf(g_ui_handles[i].target, sizeof(g_ui_handles[i].target), "%s", target_path);
+            }
+            pthread_mutex_unlock(&g_events_lock);
+            return i + 1;
+        }
+    }
+    pthread_mutex_unlock(&g_events_lock);
+    return 0;
 }
 
 int skse_ui_callback_push(int32_t handle, const SKSEEventArg *arg) {
-    return push_handle_arg(g_ui_handles, handle, arg);
+    if (handle <= 0 || handle > MAX_EVENT_HANDLES || !arg) return 0;
+    pthread_mutex_lock(&g_events_lock);
+    UICallbackSlot *s = &g_ui_handles[handle - 1];
+    if (!s->used || s->argc >= SKSE_MAX_UI_CALLBACK_ARGS) {
+        pthread_mutex_unlock(&g_events_lock);
+        return 0;
+    }
+    if (s->argc >= s->cap) {
+        int new_cap = s->cap ? s->cap * 2 : 16;
+        if (new_cap > SKSE_MAX_UI_CALLBACK_ARGS) new_cap = SKSE_MAX_UI_CALLBACK_ARGS;
+        SKSEEventArg *p = (SKSEEventArg *)realloc(s->args, sizeof(SKSEEventArg) * (size_t)new_cap);
+        if (!p) {
+            pthread_mutex_unlock(&g_events_lock);
+            return 0;
+        }
+        s->args = p;
+        s->cap = new_cap;
+    }
+    s->args[s->argc++] = *arg;
+    pthread_mutex_unlock(&g_events_lock);
+    return 1;
 }
 
 void skse_ui_callback_release(int32_t handle) {
-    release_handle_slot(g_ui_handles, handle);
+    if (handle <= 0 || handle > MAX_EVENT_HANDLES) return;
+    pthread_mutex_lock(&g_events_lock);
+    g_ui_handles[handle - 1].used = 0;
+    g_ui_handles[handle - 1].argc = 0;
+    free(g_ui_handles[handle - 1].args);
+    g_ui_handles[handle - 1].args = NULL;
+    g_ui_handles[handle - 1].cap = 0;
+    pthread_mutex_unlock(&g_events_lock);
 }
 
 // ---- Guest IFunctionArguments::Copy & QueueEvent ----
@@ -502,11 +585,11 @@ int skse_ui_callback_send(CPU *c, int32_t handle) {
     if (!c || handle <= 0 || handle > MAX_EVENT_HANDLES) return 0;
     char menu_name[64] = "";
     char target[128] = "";
-    SKSEEventArg copy_args[SKSE_MAX_EVENT_ARGS];
+    SKSEEventArg *copy_args = NULL;
     int argc = 0;
 
     pthread_mutex_lock(&g_events_lock);
-    EventHandleSlot *s = &g_ui_handles[handle - 1];
+    UICallbackSlot *s = &g_ui_handles[handle - 1];
     if (!s->used) {
         pthread_mutex_unlock(&g_events_lock);
         return 0;
@@ -514,11 +597,39 @@ int skse_ui_callback_send(CPU *c, int32_t handle) {
     snprintf(menu_name, sizeof(menu_name), "%s", s->name);
     snprintf(target, sizeof(target), "%s", s->target);
     argc = s->argc;
-    if (argc > 0) memcpy(copy_args, s->args, sizeof(SKSEEventArg) * (size_t)argc);
+    copy_args = s->args;
+    s->args = NULL;
+    s->argc = 0;
+    s->cap = 0;
     s->used = 0;
     pthread_mutex_unlock(&g_events_lock);
 
-    return skse_scaleform_invoke_from_events(c, menu_name, target, argc, copy_args);
+    int ok = skse_scaleform_invoke_from_events(c, menu_name, target, argc, copy_args);
+    free(copy_args);
+    return ok;
+}
+
+void skse_events_dispatch_ninode_update(CPU *c, uint32_t actor_ptr) {
+    if (!c || !MEM || !actor_ptr || actor_ptr <= 0x10000u || actor_ptr >= 0xF0000000u) return;
+    uint32_t form_id = G32(actor_ptr + 0x0Cu);
+    if (!form_id) return;
+
+    uint64_t targets[MAX_NINODE_SUBS];
+    int ntargets = 0;
+    pthread_mutex_lock(&g_events_lock);
+    for (int i = 0; i < MAX_NINODE_SUBS; i++) {
+        if (g_ninode_subs[i]) targets[ntargets++] = g_ninode_subs[i];
+    }
+    pthread_mutex_unlock(&g_events_lock);
+    if (!ntargets) return;
+
+    SKSEEventArg arg;
+    memset(&arg, 0, sizeof(arg));
+    arg.kind = SKSE_ARG_FORM;
+    arg.form_id = form_id;
+    for (int i = 0; i < ntargets; i++) {
+        queue_papyrus_event(c, targets[i], "OnNiNodeUpdate", 1, &arg);
+    }
 }
 
 void skse_events_send_mod_event(CPU *c, const char *event_name, const char *str_arg,

@@ -31,6 +31,9 @@
 
 #define TESV_PLAYER_PTR            0x01B2E8E4u  // *(PlayerCharacter**)
 #define TESV_DATAHANDLER_PTR       0x012E2CB8u  // *(TESDataHandler**)
+// *(ActorValueList**): 164 ActorValueInfo* slots at +0x04 + 4*avId. The engine reads
+// it this way at 0x529331: mov ecx,[0x12e2bdc]; mov ecx,[ecx+edx*4+4].
+#define TESV_ACTORVALUELIST_PTR    0x012E2BDCu
 #define TESV_MENUMANAGER_PTR       0x012E3548u  // *(MenuManager**)
 #define TESV_UIMESSAGEQUEUE_PTR    0x012E35E4u  // *(UIMessageQueue**)
 #define TESV_INPUTMANAGER_PTR      0x012E7458u  // *(InputManager**)
@@ -55,6 +58,7 @@
 #define TESV_VMVALUE_DESTROY       0x00C328E0u  // __thiscall () RET 0
 #define TESV_VMUNPACK_FORM         0x008D90E0u  // __cdecl (VMValue*, VMClassRegistry*)
 #define TESV_VMPACK_FORM           0x008C31B0u  // EAX=registry, __cdecl (VMValue *out, TESForm *form)
+#define TESV_VMPACK_ALIAS          0x00917010u  // EAX=registry, __cdecl (VMValue *out, BGSBaseAlias *alias)
 #define TESV_VMGET_FORM_TYPEINFO   0x008C1B40u  // __cdecl (VMTypeInfo **out, VMClassRegistry*)
 #define TESV_BSSCRA_RESIZE_VMVAL   0x008C2A70u  // __thiscall BSScrapArray<VMValue> (uint32_t count) RET 0x4
 
@@ -95,6 +99,9 @@
 #define TESV_RTTI_TESSpellList     0x0123F0C4u
 #define TESV_RTTI_TESEnchantableForm 0x0123BABCu
 #define TESV_RTTI_TESBipedModelForm 0x0123DEECu
+// TESBipedModelForm is the male/female MODEL block (ARMO+0x60); the slot mask and
+// armor type live in BGSBipedObjectForm instead (ARMO+0xE0, ARMA+0x1C).
+#define TESV_RTTI_BGSBipedObjectForm 0x0123ED40u
 #define TESV_RTTI_MagicItem        0x0123B088u
 #define TESV_RTTI_TESLeveledList   0x0123F13Cu
 #define TESV_RTTI_TESModel         0x0123B138u
@@ -144,6 +151,10 @@ uint32_t skse_call_cdecl(CPU *c, uint32_t fn_va, int nargs, const uint32_t *args
 uint32_t skse_call_thiscall(CPU *c, uint32_t fn_va, uint32_t this_ptr, int nargs, const uint32_t *args);
 uint32_t skse_call_thiscall_eax(CPU *c, uint32_t fn_va, uint32_t this_ptr, uint32_t eax_arg, int nargs, const uint32_t *args);
 uint32_t skse_call_vtable(CPU *c, uint32_t obj_ptr, uint32_t vtbl_off, int nargs, const uint32_t *args);
+uint32_t skse_call_thiscall_st0(CPU *c, uint32_t fn_va, uint32_t this_ptr, int nargs,
+                                const uint32_t *args, double *out_st0);
+uint32_t skse_call_vtable_st0(CPU *c, uint32_t obj_ptr, uint32_t vtbl_off, int nargs,
+                              const uint32_t *args, double *out_st0);
 double   skse_read_st0(CPU *c);
 
 // Guest memory & VM helpers
@@ -157,7 +168,9 @@ uint32_t skse_get_registry(void);
 uint32_t skse_lookup_form_by_id(CPU *c, uint32_t form_id);
 uint32_t skse_unpack_form(CPU *c, uint32_t vm_val_ptr, uint32_t registry);
 void     skse_pack_form(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t form_ptr);
+void     skse_pack_alias(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t alias_ptr);
 uint32_t skse_get_form_type_info(CPU *c, uint32_t registry, uint32_t form_type);
+uint32_t skse_get_class_type_info(CPU *c, uint32_t registry, const char *class_name);
 uint32_t skse_vm_create_array(CPU *c, uint32_t elem_type, uint32_t len);
 void     skse_vm_value_assign(CPU *c, uint32_t dst_vm_val, uint32_t src_vm_val);
 void     skse_vm_value_destroy(CPU *c, uint32_t vm_val);

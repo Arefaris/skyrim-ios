@@ -84,6 +84,27 @@ uint32_t skse_call_vtable(CPU *c, uint32_t obj_ptr, uint32_t vtbl_off, int nargs
     return skse_call_thiscall(c, fn_va, obj_ptr, nargs, args);
 }
 
+// Guest functions that return a float or a double hand it back in ST0, which
+// save/restore wipes - skse_call_raw already snapshots it first, so these wrappers
+// are the only way to see it. skse_read_st0 reads the register after restore and so
+// cannot be used for this. *out_st0 is always written, 0.0 when the call is skipped.
+uint32_t skse_call_thiscall_st0(CPU *c, uint32_t fn_va, uint32_t this_ptr, int nargs,
+                                const uint32_t *args, double *out_st0) {
+    if (out_st0) *out_st0 = 0.0;
+    return skse_call_raw(c, fn_va, 1, this_ptr, 0, 0, nargs, args, out_st0);
+}
+
+uint32_t skse_call_vtable_st0(CPU *c, uint32_t obj_ptr, uint32_t vtbl_off, int nargs,
+                              const uint32_t *args, double *out_st0) {
+    if (out_st0) *out_st0 = 0.0;
+    if (!obj_ptr || !MEM) return 0;
+    uint32_t vtbl = G32(obj_ptr);
+    if (!vtbl) return 0;
+    uint32_t fn_va = G32(vtbl + vtbl_off);
+    if (!fn_va) return 0;
+    return skse_call_thiscall_st0(c, fn_va, obj_ptr, nargs, args, out_st0);
+}
+
 double skse_read_st0(CPU *c) {
     double d = 0.0;
     if (c) memcpy(&d, c->r + 4352, sizeof(d));
@@ -183,6 +204,29 @@ uint32_t skse_unpack_form(CPU *c, uint32_t vm_val_ptr, uint32_t registry) {
 void skse_pack_form(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t form_ptr) {
     uint32_t args[2] = { out_vm_val_ptr, form_ptr };
     skse_call_raw(c, TESV_VMPACK_FORM, 0, 0, 1, registry, 2, args, NULL);
+}
+
+// Papyrus classes that are not TESForm subclasses still get their VMTypeInfo out of
+// the registry's form-type slot (+0x28), under their own VM type ids: the engine asks
+// for 0x88 (Alias / BGSBaseAlias) at 0x00915F27 and for 0x89 (ReferenceAlias /
+// BGSRefAlias) at 0x008C7DB7. Returns 0 for a class we have no verified id for, so
+// callers fall back to the plain Form type rather than inventing one.
+uint32_t skse_get_class_type_info(CPU *c, uint32_t registry, const char *class_name) {
+    if (!class_name || !class_name[0]) return 0;
+    uint32_t id = 0;
+    if (strcasecmp(class_name, "Alias") == 0)               id = 0x88u;
+    else if (strcasecmp(class_name, "ReferenceAlias") == 0) id = 0x89u;
+    else return 0;
+    return skse_get_form_type_info(c, registry, id);
+}
+
+// BGSBaseAlias is not a TESForm, so it has its own packer. Same shape as
+// TESV_VMPACK_FORM: EAX carries the registry, the two stack arguments are the output
+// VMValue and the object. Verified at 0x00917010, which is what the vanilla
+// Quest.GetAlias implementation (0x009152C0) calls.
+void skse_pack_alias(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t alias_ptr) {
+    uint32_t args[2] = { out_vm_val_ptr, alias_ptr };
+    skse_call_raw(c, TESV_VMPACK_ALIAS, 0, 0, 1, registry, 2, args, NULL);
 }
 
 uint32_t skse_get_form_type_info(CPU *c, uint32_t registry, uint32_t form_type) {

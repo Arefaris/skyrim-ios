@@ -2,8 +2,9 @@
 #include <stdint.h>
 #include "host.h"
 
-#define SKSE_MAX_EVENT_ARGS 8
-#define SKSE_MAX_STR_LEN    256
+#define SKSE_MAX_EVENT_ARGS       8
+#define SKSE_MAX_UI_CALLBACK_ARGS 128
+#define SKSE_MAX_STR_LEN          256
 
 typedef enum {
     SKSE_ARG_NONE = 0,
@@ -41,6 +42,10 @@ void skse_events_unreg_all_keys(uint64_t handle);
 void skse_events_reg_control(uint64_t handle, const char *control_name);
 void skse_events_unreg_control(uint64_t handle, const char *control_name);
 void skse_events_unreg_all_controls(uint64_t handle);
+
+void skse_events_reg_ninode_update(uint64_t handle);
+void skse_events_unreg_ninode_update(uint64_t handle);
+void skse_events_dispatch_ninode_update(CPU *c, uint32_t actor_ptr);
 
 // ModEvent / UICallback handle pools
 int32_t skse_mod_event_create(const char *event_name);

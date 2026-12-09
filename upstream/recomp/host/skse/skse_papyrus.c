@@ -10,7 +10,7 @@
 #include <string.h>
 #include <strings.h>
 
-#define MAX_PAPYRUS_FNS 512
+#define MAX_PAPYRUS_FNS 1024
 
 typedef struct {
     const char *cls;
@@ -179,13 +179,192 @@ static void ctx_ret_array(PapyrusCtx *ctx, uint32_t arr_type, uint32_t arr_ptr) 
     gfree(tmp);
 }
 
+// ---- Shared array helpers (used by the phase 3/4 class files) ----
+
+static uint32_t ctx_arr(PapyrusCtx *ctx, int idx, uint32_t *out_len) {
+    if (out_len) *out_len = 0;
+    uint32_t v = ctx_raw_arg(ctx, idx);
+    if (!v) return 0;
+    uint32_t t = G32(v);
+    int is_arr = (t >= 0x0bu && t <= 0x0fu) || (t >= 0x10u && (t & 1u));
+    if (!is_arr) return 0;
+    uint32_t arr = G32(v + 4u);
+    if (!skse_valid_ptr(arr)) return 0;
+    uint32_t len = G32(arr + 0x08u);
+    if (len > 0x10000u) return 0;
+    if (out_len) *out_len = len;
+    return arr;
+}
+
+static uint32_t arr_elem(uint32_t arr, uint32_t idx) {
+    if (!skse_valid_ptr(arr)) return 0;
+    if (idx >= G32(arr + 0x08u)) return 0;
+    return arr + 0x14u + idx * 8u;
+}
+
+static uint32_t build_array(PapyrusCtx *ctx, uint32_t elem_type, uint32_t n) {
+    if (n > 4096u) n = 4096u;
+    return skse_vm_create_array(ctx->c, elem_type, n);
+}
+
+static void ret_scalar_array(PapyrusCtx *ctx, uint32_t elem_type, const void *vals, uint32_t n,
+                             uint32_t stride) {
+    if (n > 4096u) n = 4096u;
+    uint32_t arr = build_array(ctx, elem_type, n);
+    if (!arr) return;
+    uint32_t tmp = gmalloc(8);
+    if (tmp) {
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t bits = 0;
+            memcpy(&bits, (const uint8_t *)vals + (size_t)i * stride, stride);
+            if (stride == 1) bits = bits ? 1u : 0u;
+            P32(tmp, elem_type);
+            P32(tmp + 4u, bits);
+            skse_vm_value_assign(ctx->c, arr + 0x14u + i * 8u, tmp);
+        }
+        gfree(tmp);
+    }
+    ctx_ret_array(ctx, elem_type + 10u, arr);
+}
+
+uint32_t skse_ctx_arr(PapyrusCtx *ctx, int idx, uint32_t *out_len) { return ctx_arr(ctx, idx, out_len); }
+uint32_t skse_arr_elem(uint32_t arr, uint32_t idx)                 { return arr_elem(arr, idx); }
+
+int32_t skse_arr_int(uint32_t arr, uint32_t idx, int32_t def) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!e) return def;
+    uint32_t t = normalize_vm_type(G32(e));
+    if (t == SKSE_VM_INT || t == SKSE_VM_BOOL) return (int32_t)G32(e + 4u);
+    if (t == SKSE_VM_FLOAT) {
+        float f = 0.0f; uint32_t bits = G32(e + 4u);
+        memcpy(&f, &bits, 4);
+        return (int32_t)f;
+    }
+    return def;
+}
+
+float skse_arr_float(uint32_t arr, uint32_t idx, float def) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!e) return def;
+    uint32_t t = normalize_vm_type(G32(e));
+    if (t == SKSE_VM_FLOAT) {
+        float f = 0.0f; uint32_t bits = G32(e + 4u);
+        memcpy(&f, &bits, 4);
+        return f;
+    }
+    if (t == SKSE_VM_INT || t == SKSE_VM_BOOL) return (float)(int32_t)G32(e + 4u);
+    return def;
+}
+
+uint32_t skse_arr_form(PapyrusCtx *ctx, uint32_t arr, uint32_t idx) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!e || !ctx->reg) return 0;
+    return skse_unpack_form(ctx->c, e, ctx->reg);
+}
+
+void skse_ctx_ret_form_arr(PapyrusCtx *ctx, uint32_t form_type, const uint32_t *forms, uint32_t n) {
+    uint32_t ti = skse_get_form_type_info(ctx->c, ctx->reg, form_type);
+    if (!ti) ti = skse_get_form_type_info(ctx->c, ctx->reg, 0);
+    if (!ti) return;
+    if (n > 4096u) n = 4096u;
+    if (!forms) n = 0;
+    uint32_t arr = skse_vm_create_array(ctx->c, ti, n);
+    if (!arr) return;
+    uint32_t tmp = gmalloc(8);
+    if (tmp) {
+        for (uint32_t i = 0; i < n; i++) {
+            P32(tmp, 0);
+            P32(tmp + 4u, 0);
+            if (forms[i]) skse_pack_form(ctx->c, ctx->reg, tmp, forms[i]);
+            skse_vm_value_assign(ctx->c, arr + 0x14u + i * 8u, tmp);
+            skse_vm_value_destroy(ctx->c, tmp);
+        }
+        gfree(tmp);
+    }
+    ctx_ret_array(ctx, ti | 1u, arr);
+}
+
+// VM type ids for the Papyrus classes that are not TESForm subclasses. The registry
+// hands these out through the same vtable slot (+0x28) as the form types, so they go
+// through skse_get_form_type_info: the engine itself asks for 0x88 at 0x00915F27 and
+// for 0x89 at 0x008C7DB7.
+static const uint32_t g_class_type_ids[SKSE_CLS_COUNT] = {
+    0x88u,   // SKSE_CLS_ALIAS          (BGSBaseAlias)
+    0x89u,   // SKSE_CLS_REFERENCEALIAS (BGSRefAlias)
+};
+
+void skse_ctx_ret_alias(PapyrusCtx *ctx, uint32_t alias_ptr) {
+    uint32_t tmp = gmalloc(8);
+    if (!tmp) return;
+    P32(tmp, 0);
+    P32(tmp + 4u, 0);
+    if (alias_ptr && ctx->reg) {
+        skse_pack_alias(ctx->c, ctx->reg, tmp, alias_ptr);
+    }
+    skse_vm_value_assign(ctx->c, ctx->res_val, tmp);
+    skse_vm_value_destroy(ctx->c, tmp);
+    gfree(tmp);
+}
+
+void skse_ctx_ret_alias_arr(PapyrusCtx *ctx, uint32_t cls_idx, const uint32_t *aliases, uint32_t n) {
+    uint32_t ti = (cls_idx < SKSE_CLS_COUNT)
+                ? skse_get_form_type_info(ctx->c, ctx->reg, g_class_type_ids[cls_idx]) : 0u;
+    if (!ti) ti = skse_get_form_type_info(ctx->c, ctx->reg, 0);
+    if (!ti) return;
+    if (n > 4096u) n = 4096u;
+    if (!aliases) n = 0;
+    uint32_t arr = skse_vm_create_array(ctx->c, ti, n);
+    if (!arr) return;
+    uint32_t tmp = gmalloc(8);
+    if (tmp) {
+        for (uint32_t i = 0; i < n; i++) {
+            P32(tmp, 0);
+            P32(tmp + 4u, 0);
+            if (aliases[i]) skse_pack_alias(ctx->c, ctx->reg, tmp, aliases[i]);
+            skse_vm_value_assign(ctx->c, arr + 0x14u + i * 8u, tmp);
+            skse_vm_value_destroy(ctx->c, tmp);
+        }
+        gfree(tmp);
+    }
+    ctx_ret_array(ctx, ti | 1u, arr);
+}
+
+void skse_ctx_ret_int_arr(PapyrusCtx *ctx, const int32_t *vals, uint32_t n) {
+    ret_scalar_array(ctx, SKSE_VM_INT, vals, vals ? n : 0u, 4);
+}
+
+void skse_ctx_ret_flt_arr(PapyrusCtx *ctx, const float *vals, uint32_t n) {
+    ret_scalar_array(ctx, SKSE_VM_FLOAT, vals, vals ? n : 0u, 4);
+}
+
+void skse_ctx_ret_bool_arr(PapyrusCtx *ctx, const uint8_t *vals, uint32_t n) {
+    ret_scalar_array(ctx, SKSE_VM_BOOL, vals, vals ? n : 0u, 1);
+}
+
+void skse_ctx_ret_str_arr(PapyrusCtx *ctx, const char *const *vals, uint32_t n) {
+    if (!vals) n = 0;
+    if (n > 4096u) n = 4096u;
+    uint32_t arr = skse_vm_create_array(ctx->c, SKSE_VM_STRING, n);
+    if (!arr) return;
+    uint32_t tmp = gmalloc(8);
+    if (tmp) {
+        for (uint32_t i = 0; i < n; i++) {
+            P32(tmp, SKSE_VM_STRING);
+            skse_fixed_string_init(ctx->c, tmp + 4u, vals[i] ? vals[i] : "");
+            skse_vm_value_assign(ctx->c, arr + 0x14u + i * 8u, tmp);
+            skse_vm_value_destroy(ctx->c, tmp);
+        }
+        gfree(tmp);
+    }
+    ctx_ret_array(ctx, SKSE_VM_STRING_ARR, arr);
+}
+
 // ---- SKSE Script ----
 
 static void fn_SKSE_GetVersion(PapyrusCtx *ctx)              { ctx_ret_int(ctx, SKSE_VERSION_MAJOR); }
 static void fn_SKSE_GetVersionMinor(PapyrusCtx *ctx)         { ctx_ret_int(ctx, SKSE_VERSION_MINOR); }
 static void fn_SKSE_GetVersionBeta(PapyrusCtx *ctx)          { ctx_ret_int(ctx, SKSE_VERSION_BETA); }
 static void fn_SKSE_GetVersionRelease(PapyrusCtx *ctx)       { ctx_ret_int(ctx, SKSE_VERSION_RELEASE_IDX); }
-static void fn_SKSE_GetScriptVersionRelease(PapyrusCtx *ctx) { ctx_ret_int(ctx, SKSE_VERSION_RELEASE_IDX); }
 static void fn_SKSE_GetPluginVersion(PapyrusCtx *ctx)        { (void)ctx_str(ctx, 0); ctx_ret_int(ctx, -1); }
 
 // ---- StringUtil Script ----
@@ -905,7 +1084,6 @@ static void ui_invoke_single(PapyrusCtx *ctx, int arg_kind) {
     gfree(tmp);
 }
 
-static void fn_UI_Invoke(PapyrusCtx *ctx)        { ui_invoke_single(ctx, SKSE_VM_NONE); }
 static void fn_UI_InvokeBool(PapyrusCtx *ctx)    { ui_invoke_single(ctx, SKSE_VM_BOOL); }
 static void fn_UI_InvokeInt(PapyrusCtx *ctx)     { ui_invoke_single(ctx, SKSE_VM_INT); }
 static void fn_UI_InvokeFloat(PapyrusCtx *ctx)   { ui_invoke_single(ctx, SKSE_VM_FLOAT); }
@@ -999,7 +1177,7 @@ static void fn_Form_GetNthKeyword(PapyrusCtx *ctx) {
     uint32_t kwf = form_to_keyword_form(ctx->c, ctx_self_form(ctx));
     uint32_t cnt = kwf ? G32(kwf + 8u) : 0u;
     uint32_t arr = kwf ? G32(kwf + 4u) : 0u;
-    uint32_t kw = (kwf && arr && idx >= 0 && (uint32_t)idx < cnt) ? G32(arr + (uint32_t)idx * 4u) : 0u;
+    uint32_t kw = (kwf && skse_valid_ptr(arr) && idx >= 0 && (uint32_t)idx < cnt) ? G32(arr + (uint32_t)idx * 4u) : 0u;
     ctx_ret_form(ctx, kw);
 }
 static void fn_Form_GetKeywords(PapyrusCtx *ctx) {
@@ -1010,7 +1188,7 @@ static void fn_Form_GetKeywords(PapyrusCtx *ctx) {
     uint32_t cnt = kwf ? G32(kwf + 8u) : 0u;
     if (cnt > 256u) cnt = 256u;
     uint32_t src = kwf ? G32(kwf + 4u) : 0u;
-    if (!src) cnt = 0;
+    if (!skse_valid_ptr(src)) cnt = 0;
     uint32_t out = skse_vm_create_array(ctx->c, ti, cnt);
     if (!out) return;
     if (cnt > 0) {
@@ -1184,6 +1362,17 @@ static uint32_t resolve_type(CPU *c, uint32_t reg, uint32_t marker) {
         if (!ti) ti = skse_get_form_type_info(c, reg, 0);
         return ti ? (ti | 1u) : SKSE_VM_VAR_ARR;
     }
+    if ((marker & 0xFFFF0000u) == 0xFFFC0000u) {
+        uint32_t idx = marker & 0xFFu;
+        uint32_t ti = idx < SKSE_CLS_COUNT ? skse_get_form_type_info(c, reg, g_class_type_ids[idx]) : 0u;
+        return ti ? ti : skse_get_form_type_info(c, reg, 0);
+    }
+    if ((marker & 0xFFFF0000u) == 0xFFFB0000u) {
+        uint32_t idx = marker & 0xFFu;
+        uint32_t ti = idx < SKSE_CLS_COUNT ? skse_get_form_type_info(c, reg, g_class_type_ids[idx]) : 0u;
+        if (!ti) ti = skse_get_form_type_info(c, reg, 0);
+        return ti ? (ti | 1u) : SKSE_VM_VAR_ARR;
+    }
     return marker;
 }
 
@@ -1264,6 +1453,26 @@ void skse_hook_register_papyrus(CPU *c) {
     if (!reg) return;
     g_papyrus_registered = 1;
 
+    // Vanilla Skyrim's SkyrimVM only registers 72 built-in form types via
+    // VMClassRegistry::RegisterForm (vtable +0x20). Register the 10 SKSE-added Form
+    // subclasses here before resolving any SKSE_TYPE_TYPED_MARKERs.
+    static const struct { uint32_t ft; const char *cls; } kSkseFormTypes[] = {
+        { 0x0Cu, "HeadPart" },
+        { 0x26u, "TreeObject" },
+        { 0x50u, "CombatStyle" },
+        { 0x5Fu, "ActorValueInfo" },
+        { 0x66u, "ArmorAddon" },
+        { 0x6Bu, "DefaultObjectManager" },
+        { 0x78u, "EquipSlot" },
+        { 0x7Du, "Art" },
+        { 0x80u, "SoundDescriptor" },
+        { 0x85u, "ColorForm" },
+    };
+    for (size_t i = 0; i < sizeof(kSkseFormTypes) / sizeof(kSkseFormTypes[0]); i++) {
+        uint32_t ft_args[2] = { kSkseFormTypes[i].ft, skse_guest_cstr(kSkseFormTypes[i].cls) };
+        skse_call_vtable(c, reg, 0x20u, 2, ft_args);
+    }
+
     uint32_t a_s[]   = { SKSE_VM_STRING };
     uint32_t a_sb[]  = { SKSE_VM_STRING, SKSE_VM_BOOL };
     uint32_t a_sf[]  = { SKSE_VM_STRING, SKSE_VM_FLOAT };
@@ -1298,7 +1507,6 @@ void skse_hook_register_papyrus(CPU *c) {
     reg_fn(c, reg, "SKSE", "GetVersionMinor",         1, SKSE_VM_INT, 0, NULL, fn_SKSE_GetVersionMinor);
     reg_fn(c, reg, "SKSE", "GetVersionBeta",          1, SKSE_VM_INT, 0, NULL, fn_SKSE_GetVersionBeta);
     reg_fn(c, reg, "SKSE", "GetVersionRelease",       1, SKSE_VM_INT, 0, NULL, fn_SKSE_GetVersionRelease);
-    reg_fn(c, reg, "SKSE", "GetScriptVersionRelease", 1, SKSE_VM_INT, 0, NULL, fn_SKSE_GetScriptVersionRelease);
     reg_fn(c, reg, "SKSE", "GetPluginVersion",        1, SKSE_VM_INT, 1, a_s,  fn_SKSE_GetPluginVersion);
 
     // StringUtil
@@ -1355,7 +1563,7 @@ void skse_hook_register_papyrus(CPU *c) {
     reg_fn(c, reg, "Game", "SetGameSettingBool",         1, SKSE_VM_NONE,          2, a_sb,   fn_Game_SetGameSettingBool);
     reg_fn(c, reg, "Game", "SetGameSettingString",       1, SKSE_VM_NONE,          2, a_ss,   fn_Game_SetGameSettingString);
     reg_fn(c, reg, "Game", "GetCameraState",             1, SKSE_VM_INT,           0, NULL,   fn_Game_GetCameraState);
-    reg_fn(c, reg, "Game", "GetPlayerMovementControls",  1, SKSE_VM_BOOL,          0, NULL,   fn_Game_GetPlayerMoveCtrl);
+    reg_fn(c, reg, "Game", "GetPlayerMovementMode",      1, SKSE_VM_BOOL,          0, NULL,   fn_Game_GetPlayerMoveCtrl);
     reg_fn(c, reg, "Game", "GetPerkPoints",              1, SKSE_VM_INT,           0, NULL,   fn_Game_GetPerkPoints);
     reg_fn(c, reg, "Game", "SetPerkPoints",              1, SKSE_VM_NONE,          1, a_i,    fn_Game_SetPerkPoints);
     reg_fn(c, reg, "Game", "ModPerkPoints",              1, SKSE_VM_NONE,          1, a_i,    fn_Game_ModPerkPoints);
@@ -1385,7 +1593,6 @@ void skse_hook_register_papyrus(CPU *c) {
     reg_fn(c, reg, "UI", "SetFloat",           1, SKSE_VM_NONE,   3, a_ssf,    fn_UI_SetFloat);
     reg_fn(c, reg, "UI", "SetBool",            1, SKSE_VM_NONE,   3, a_ssb,    fn_UI_SetBool);
     reg_fn(c, reg, "UI", "SetString",          1, SKSE_VM_NONE,   3, a_sss,    fn_UI_SetString);
-    reg_fn(c, reg, "UI", "Invoke",             1, SKSE_VM_NONE,   2, a_ss,     fn_UI_Invoke);
     reg_fn(c, reg, "UI", "InvokeBool",         1, SKSE_VM_NONE,   3, a_ssb,    fn_UI_InvokeBool);
     reg_fn(c, reg, "UI", "InvokeInt",          1, SKSE_VM_NONE,   3, a_ssi,    fn_UI_InvokeInt);
     reg_fn(c, reg, "UI", "InvokeFloat",        1, SKSE_VM_NONE,   3, a_ssf,    fn_UI_InvokeFloat);
@@ -1441,12 +1648,16 @@ void skse_hook_register_papyrus(CPU *c) {
     reg_fn(c, reg, "UICallback", "Release",    1, SKSE_VM_NONE, 1, a_i,  fn_UICallback_Release);
 
     skse_register_phase3_papyrus(c, reg);
+    skse_register_phase4a_papyrus(c, reg);
+    skse_register_phase4b_papyrus(c, reg);
+    skse_register_phase4c_papyrus(c, reg);
 
     fprintf(stderr, "[skse] registered %u native Papyrus functions (v%d.%d.%d.%d)\n",
             g_papyrus_count, SKSE_VERSION_MAJOR, SKSE_VERSION_MINOR,
             SKSE_VERSION_BETA, SKSE_VERSION_RELEASE_IDX);
 }
 
+int         skse_valid_ptr(uint32_t p)                                { return MEM != NULL && p > 0x10000u && p < 0xF0000000u; }
 uint32_t    skse_ctx_raw_arg(PapyrusCtx *ctx, int idx)                { return ctx_raw_arg(ctx, idx); }
 int32_t     skse_ctx_int(PapyrusCtx *ctx, int idx, int32_t def)       { return ctx_int(ctx, idx, def); }
 float       skse_ctx_float(PapyrusCtx *ctx, int idx, float def)       { return ctx_float(ctx, idx, def); }
@@ -1454,6 +1665,7 @@ int         skse_ctx_bool(PapyrusCtx *ctx, int idx, int def)          { return c
 const char *skse_ctx_str(PapyrusCtx *ctx, int idx)                    { return ctx_str(ctx, idx); }
 uint32_t    skse_ctx_form(PapyrusCtx *ctx, int idx)                   { return ctx_form(ctx, idx); }
 uint32_t    skse_ctx_self_form(PapyrusCtx *ctx)                       { return ctx_self_form(ctx); }
+uint64_t    skse_ctx_self_handle(PapyrusCtx *ctx)                     { return ctx_self_handle(ctx); }
 void skse_ctx_ret_bool(PapyrusCtx *ctx, int b)                        { ctx_ret_bool(ctx, b); }
 void skse_ctx_ret_int(PapyrusCtx *ctx, int32_t val)                   { ctx_ret_int(ctx, val); }
 void skse_ctx_ret_float(PapyrusCtx *ctx, float val)                   { ctx_ret_float(ctx, val); }

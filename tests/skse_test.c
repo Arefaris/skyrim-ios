@@ -11,6 +11,7 @@
 #include "skse_guest.h"
 #include "skse_events.h"
 #include "skse_papyrus.h"
+#include "skse_papyrus_internal.h"
 #include "skse_scaleform.h"
 
 int mod_vfs_is_active(void) { return 0; }
@@ -56,6 +57,7 @@ void rt_trap(CPU *c, int code, uint32_t addr) {
 #define MOCK_VM_VA            0x01800000u
 #define MOCK_REG_VA           0x01801000u
 #define MOCK_REG_VTBL_VA      0x01802000u
+#define MOCK_REG_REGFORM_VA   0x00F10020u
 #define MOCK_REG_GETCLS_VA    0x00F10028u
 #define MOCK_REG_CREATEARR_VA 0x00F10054u
 #define MOCK_REG_REGFN_VA     0x00F1005Cu
@@ -75,7 +77,7 @@ void rt_trap(CPU *c, int code, uint32_t addr) {
 #define MOCK_RING_FORM_VA     0x01820100u
 
 /* Recorded Mock State */
-#define TEST_MAX_FNS 600
+#define TEST_MAX_FNS 1024
 typedef struct {
     char cls[64];
     char name[64];
@@ -125,6 +127,20 @@ typedef struct {
 
 static MockTransEntry g_trans[32];
 static int            g_trans_count = 0;
+
+static uint32_t g_pack_form_count = 0;
+static uint32_t g_pack_alias_count = 0;
+static uint32_t g_mock_deletethis_count = 0;
+static uint32_t g_mock_resetai_count = 0;
+static uint32_t g_mock_ni_update_count = 0;
+static uint32_t g_mock_ni_root_va = 0;
+static uint32_t g_mock_reg_form_count = 0;
+static uint32_t g_mock_handle_target_va = 0;
+static double   g_mock_magicka_cost = 42.5;
+
+#define MOCK_DELETE_THIS_VA 0x00F11004u
+#define MOCK_NI_UPDATE_VA   0x00F11010u
+#define MOCK_GET_NI_ROOT_VA 0x00F11014u
 
 static MockGFxObj *find_gfx_obj(uint32_t data_id) {
     for (int i = 0; i < g_gfx_obj_count; i++) {
@@ -214,7 +230,9 @@ void rt_fallback(CPU *c, uint32_t a) {
         /* Mock VM object at +0x18 holds TESForm* */
         uint32_t form = obj ? G32(obj + 0x18u) : 0u;
         SETREG(c, R_EAX, form);
-    } else if (a == TESV_VMPACK_FORM) {
+    } else if (a == TESV_VMPACK_FORM || a == TESV_VMPACK_ALIAS) {
+        if (a == TESV_VMPACK_ALIAS) g_pack_alias_count++;
+        else g_pack_form_count++;
         uint32_t out_val = ARG(c, 0);
         uint32_t form    = ARG(c, 1);
         uint32_t obj     = gmalloc(0x20u);
@@ -224,6 +242,9 @@ void rt_fallback(CPU *c, uint32_t a) {
             P32(out_val + 4u, obj);
         }
         SETREG(c, R_EAX, 1u);
+    } else if (a == MOCK_REG_REGFORM_VA) {
+        g_mock_reg_form_count++;
+        RET(c, 0u, 2);
     } else if (a == MOCK_REG_GETCLS_VA) {
         uint32_t out = ARG(c, 1);
         if (out) P32(out, 0x00002000u);
@@ -402,7 +423,9 @@ void rt_fallback(CPU *c, uint32_t a) {
         uint32_t out = 0u;
         if (ptr && (to_rtti == TESV_RTTI_TESWeightForm || to_rtti == TESV_RTTI_MagicItem ||
                     to_rtti == TESV_RTTI_TESLeveledList || to_rtti == TESV_RTTI_TESAttackDamageForm ||
-                    to_rtti == TESV_RTTI_TESFullName || to_rtti == TESV_RTTI_TESModel)) {
+                    to_rtti == TESV_RTTI_TESFullName || to_rtti == TESV_RTTI_TESModel ||
+                    to_rtti == TESV_RTTI_TESEnchantableForm ||
+                    to_rtti == TESV_RTTI_BGSBipedObjectForm)) {
             out = ptr + 0x200u; /* Mock subobject stored alongside form */
         }
         SETREG(c, R_EAX, out);
@@ -417,6 +440,79 @@ void rt_fallback(CPU *c, uint32_t a) {
         RET(c, (entries && aid < cnt) ? G32(entries + aid * 4u) : 0u, 1);
     } else if (a == TESV_OBJREF_GETDISPLAYNAME) {
         RET(c, skse_guest_cstr("Mock Display Name"), 0);
+    } else if (a == 0x00406EF0u) {
+        /* MagicItem::CalculateMagickaCost returns float in ST0 (__thiscall RET 4) */
+        memcpy(c->r + 4352, &g_mock_magicka_cost, sizeof(g_mock_magicka_cost));
+        RET(c, 0u, 1);
+    } else if (a == 0x00451980u) {
+        /* TESForm::TempClone (__thiscall (unk0, unk1) RET 8) */
+        uint32_t src = REG(c, R_ECX);
+        uint32_t clone = src ? gmalloc(0x80u) : 0u;
+        if (clone) memcpy(MEM + clone, MEM + src, 0x80u);
+        RET(c, clone, 2);
+    } else if (a == 0x0040A8A0u) {
+        /* BaseExtraList::GetByType(uint8 type) RET 4 */
+        uint32_t list = REG(c, R_ECX);
+        uint8_t want = (uint8_t)ARG(c, 0);
+        uint32_t node = list ? G32(list) : 0u;
+        uint32_t hit = 0u;
+        while (node > 0x10000u && node < 0xF0000000u) {
+            uint32_t vt = G32(node);
+            uint8_t t = 0u;
+            if (vt == 0x01079D4Cu) t = 0x15u;
+            else if (vt == 0x010791C8u) t = 0x16u;
+            else if (vt == 0x010791D8u) t = 0x17u;
+            else if (vt == 0x010791F8u) t = 0x25u;
+            else if (vt == 0x01079228u) t = 0x28u;
+            else if (vt == 0x01079308u) t = 0x3Eu;
+            else if (vt == 0x01079AB8u) t = 0x88u;
+            else if (vt == 0x01079528u) t = 0x99u;
+            else if (vt == 0x01079318u) t = 0x9Bu;
+            if (t == want) { hit = node; break; }
+            node = G32(node + 4u);
+        }
+        RET(c, hit, 1);
+    } else if (a == 0x0040A790u) {
+        /* BaseExtraList::Add(BSExtraData*) RET 4 */
+        uint32_t list = REG(c, R_ECX);
+        uint32_t node = ARG(c, 0);
+        if (list && node) {
+            P32(node + 4u, G32(list));
+            P32(list, node);
+        }
+        RET(c, 1u, 1);
+    } else if (a == 0x00A48D60u) {
+        uint32_t sz = ARG(c, 0);
+        RET(c, gmalloc(sz), 3);
+    } else if (a == 0x004951F0u) {
+        /* LookupReferenceByHandle(uint32 *handle, TESObjectREFR **out) cdecl */
+        uint32_t hptr = ARG(c, 0);
+        uint32_t outp = ARG(c, 1);
+        uint32_t h = hptr ? G32(hptr) : 0u;
+        uint32_t ok = 0u;
+        if (h == 0x00100001u && g_mock_handle_target_va) {
+            uint32_t rc = G32(g_mock_handle_target_va + 0x18u);
+            P32(g_mock_handle_target_va + 0x18u, rc + 1u);
+            if (outp) P32(outp, g_mock_handle_target_va);
+            ok = 1u;
+        }
+        SETREG(c, R_EAX, ok);
+    } else if (a == MOCK_DELETE_THIS_VA) {
+        g_mock_deletethis_count++;
+        RET(c, 0u, 0);
+    } else if (a == 0x006BE790u) {
+        g_mock_resetai_count++;
+        RET(c, 0u, 2);
+    } else if (a == 0x004DA760u) {
+        RET(c, 1u, 0);
+    } else if (a == 0x006AA190u) {
+        uint32_t perk = ARG(c, 0);
+        RET(c, (perk && G32(perk + 0x08u) == 0x1111u) ? 1u : 0u, 1);
+    } else if (a == MOCK_NI_UPDATE_VA) {
+        g_mock_ni_update_count++;
+        RET(c, 0u, 2);
+    } else if (a == MOCK_GET_NI_ROOT_VA) {
+        RET(c, g_mock_ni_root_va, 1);
     } else {
         fprintf(stderr, "Unexpected guest call %#x\n", a);
         abort();
@@ -430,6 +526,7 @@ static void init_mock_guest(CPU *c) {
     P32(TESV_SKYRIMVM_PTR, MOCK_VM_VA);
     P32(MOCK_VM_VA + TESV_SKYRIMVM_REG_OFF, MOCK_REG_VA);
     P32(MOCK_REG_VA + 0x00u, MOCK_REG_VTBL_VA);
+    P32(MOCK_REG_VTBL_VA + 0x20u, MOCK_REG_REGFORM_VA);
     P32(MOCK_REG_VTBL_VA + 0x28u, MOCK_REG_GETCLS_VA);
     P32(MOCK_REG_VTBL_VA + 0x54u, MOCK_REG_CREATEARR_VA);
     P32(MOCK_REG_VTBL_VA + 0x5Cu, MOCK_REG_REGFN_VA);
@@ -508,6 +605,22 @@ static uint32_t make_vm_val_int(int32_t v) {
     return p;
 }
 
+static uint32_t make_vm_val_float(float v) {
+    uint32_t p = gmalloc(8u);
+    uint32_t bits = 0u;
+    memcpy(&bits, &v, 4);
+    P32(p + 0u, SKSE_VM_FLOAT);
+    P32(p + 4u, bits);
+    return p;
+}
+
+static uint32_t make_vm_val_bool(int v) {
+    uint32_t p = gmalloc(8u);
+    P32(p + 0u, SKSE_VM_BOOL);
+    P32(p + 4u, v ? 1u : 0u);
+    return p;
+}
+
 static uint32_t make_vm_val_str(const char *s) {
     uint32_t p = gmalloc(8u);
     P32(p + 0u, SKSE_VM_STRING);
@@ -562,12 +675,31 @@ int main(void) {
     P32(reg_ptr_slot, MOCK_REG_VA);
     SETREG(&cpu, 24 /* R_ESI */, reg_ptr_slot);
     skse_hook_register_papyrus(&cpu);
+    assert(g_mock_reg_form_count == 10u);
     uint32_t fn_count = skse_papyrus_registered_count();
     printf("Registered %u Papyrus native functions\n", fn_count);
+    /* SKSE_DUMP_REGISTRATIONS=<path> writes "Class<TAB>Function<TAB>isStatic<TAB>argc"
+       for every binding, so tools can diff the registered surface against the
+       signatures declared by the shipped .pex scripts. */
+    const char *dump_path = getenv("SKSE_DUMP_REGISTRATIONS");
+    if (dump_path && dump_path[0]) {
+        FILE *df = fopen(dump_path, "w");
+        if (df) {
+            for (int i = 0; i < g_mock_fn_count; i++) {
+                fprintf(df, "%s\t%s\t%u\t%u\n", g_mock_fns[i].cls, g_mock_fns[i].name,
+                        g_mock_fns[i].is_static, g_mock_fns[i].nargs);
+            }
+            fclose(df);
+        }
+    }
     assert(fn_count >= 165u);
     assert(find_reg_fn("UICallback", "Send") != NULL);
     assert(find_reg_fn("ModEvent", "Send") != NULL);
-    assert(find_reg_fn("UI", "Invoke") != NULL);
+    assert(find_reg_fn("UI", "InvokeString") != NULL);
+    /* UI.Invoke and SKSE.GetScriptVersionRelease are Papyrus-implemented in the
+       shipped SKSE 1.7.3 scripts, so no native binding may be registered. */
+    assert(find_reg_fn("UI", "Invoke") == NULL);
+    assert(find_reg_fn("SKSE", "GetScriptVersionRelease") == NULL);
 
     /* Verify CPU state untouched */
     assert(REG(&cpu, 12 /* R_EBX */) == 0x12345678u);
@@ -783,8 +915,25 @@ int main(void) {
     assert(G32(dst_arr_buf + 0u) == MOCK_PLAYER_FORM_VA);
     assert(G32(dst_arr_buf + 4u) == MOCK_RING_FORM_VA);
 
-    /* 9. Phase 3: registered count >= 300, GameSetting, Form weight/keywords, Keyword, Armor, Weapon, Spell, Quest, Cell, LeveledItem */
-    assert(skse_papyrus_registered_count() >= 300u);
+    /* 9. Phase 3 + 4: full SKSE 1.7.3 native surface (789 SKSE-only + a few that
+       also exist in vanilla scripts), GameSetting, Form weight/keywords, Keyword,
+       Armor, Weapon, Spell, Quest, Cell, LeveledItem */
+    assert(skse_papyrus_registered_count() >= 794u);
+    assert(skse_papyrus_registered_count() < 1024u);
+    /* Phase 4 spot checks: one class per generated file */
+    assert(find_reg_fn("Weapon", "GetCritMultiplier") != NULL);
+    assert(find_reg_fn("Perk", "GetNumEntries") != NULL);
+    assert(find_reg_fn("CombatStyle", "GetOffensiveMult") != NULL);
+    /* Enchantment has no GetMagicEffects/GetEffect*s in SKSE 1.7.3 and LeveledActor
+       has no ChanceNone accessors; registering them breaks the script link. */
+    assert(find_reg_fn("Enchantment", "GetMagicEffects") == NULL);
+    assert(find_reg_fn("LeveledActor", "GetChanceNone") == NULL);
+    assert(find_reg_fn("LeveledSpell", "GetNthCount") == NULL);
+    assert(find_reg_fn("Quest", "GetName") == NULL);
+    assert(find_reg_fn("Race", "IsPlayable") == NULL);
+    assert(find_reg_fn("Actor", "GetWornFormId") == NULL);
+    assert(find_reg_fn("Actor", "GetWornItemId") != NULL);
+    assert(find_reg_fn("Game", "GetPlayerMovementMode") != NULL);
 
     /* Mock GameSettingCollection NiTMap */
     uint32_t gsc = gmalloc(0x130u), bkts = gmalloc(4u * 4u), gnode = gmalloc(12u), gset = gmalloc(12u);
@@ -824,6 +973,65 @@ int main(void) {
     call_papyrus(&cpu, "Keyword", "GetString", kw_val, 0, NULL, res);
     assert(strcmp(GSTR(G32(res + 4)), "ArmorHeavy") == 0);
 
+    /* TESRace: the DATA block is at +0x80, so the playable flag is +0xA0 bit 0; the
+       skin is +0x34 and the default voice types +0x18C male / +0x190 female. This code
+       used +0x38 for the flags, which is the BGSBipedObjectForm vtable pointer inside
+       TESRace - always even, so no race was ever reported playable. */
+    uint32_t race_arr = gmalloc(8u), race1 = gmalloc(0x200u), race2 = gmalloc(0x200u);
+    uint32_t r_skin = gmalloc(0x20u), r_voice = gmalloc(0x20u);
+    MEM[race1 + 0x12u] = 0x0Eu; MEM[race2 + 0x12u] = 0x0Eu;
+    MEM[r_skin + 0x12u] = 0x1Au;    /* kArmor */
+    MEM[r_voice + 0x12u] = 0x62u;   /* kVoiceType */
+    P32(race1 + 0xA0u, 1u);         /* playable */
+    P32(race2 + 0xA0u, 0u);
+    P32(race1 + 0x38u, 0x010A62B4u);/* vtable pointer the old code mistook for flags */
+    P32(race1 + 0x34u, r_skin);
+    P32(race1 + 0x18Cu, r_voice);
+    P32(race_arr + 0u, race1); P32(race_arr + 4u, race2);
+    P32(dh + 0x08u + 0x0Eu * 12u + 0u, race_arr);
+    P32(dh + 0x08u + 0x0Eu * 12u + 8u, 2u);
+    call_papyrus(&cpu, "Race", "GetNumPlayableRaces", 0, 0, NULL, res);
+    assert(G32(res + 4) == 1u);
+    uint32_t zero_idx = make_vm_val_int(0);
+    call_papyrus(&cpu, "Race", "GetNthPlayableRace", 0, 1, &zero_idx, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == race1);
+    uint32_t race1_v = make_vm_val_obj_handle(0x300BULL, race1);
+    call_papyrus(&cpu, "Race", "GetSkin", race1_v, 0, NULL, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == r_skin);
+    uint32_t female_f = make_vm_val_int(0);
+    call_papyrus(&cpu, "Race", "GetDefaultVoiceType", race1_v, 1, &female_f, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == r_voice);
+
+    /* TESNPC: skin +0x9C, combat style +0x118, outfits +0x13C default / +0x140 sleep.
+       +0x138 is the far skin, which the old code returned as the default outfit. */
+    uint32_t npc = gmalloc(0x200u), n_skin = gmalloc(0x20u), n_cs = gmalloc(0x20u);
+    uint32_t n_out = gmalloc(0x20u), n_sleep = gmalloc(0x20u), n_far = gmalloc(0x20u);
+    MEM[npc + 0x12u] = 0x2Bu;
+    MEM[n_skin + 0x12u] = 0x1Au;  MEM[n_cs + 0x12u] = 0x50u;
+    MEM[n_out + 0x12u] = 0x7Cu;   MEM[n_sleep + 0x12u] = 0x7Cu;
+    MEM[n_far + 0x12u] = 0x1Au;   /* far skin: an Armor, not an Outfit */
+    P32(npc + 0x9Cu, n_skin);
+    P32(npc + 0x118u, n_cs);
+    P32(npc + 0x138u, n_far);
+    P32(npc + 0x13Cu, n_out);
+    P32(npc + 0x140u, n_sleep);
+    uint32_t npc_v = make_vm_val_obj_handle(0x300CULL, npc);
+    call_papyrus(&cpu, "ActorBase", "GetSkin", npc_v, 0, NULL, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == n_skin);
+    call_papyrus(&cpu, "ActorBase", "GetCombatStyle", npc_v, 0, NULL, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == n_cs);
+    uint32_t sleep_f = make_vm_val_int(0);
+    call_papyrus(&cpu, "ActorBase", "GetOutfit", npc_v, 1, &sleep_f, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == n_out);
+    uint32_t sleep_t = make_vm_val_int(1);
+    call_papyrus(&cpu, "ActorBase", "GetOutfit", npc_v, 1, &sleep_t, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == n_sleep);
+    /* a wrongly typed slot reads as None instead of leaking the wrong object */
+    P32(npc + 0x13Cu, n_far);
+    call_papyrus(&cpu, "ActorBase", "GetOutfit", npc_v, 1, &sleep_f, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == 0u);
+    P32(npc + 0x13Cu, n_out);
+
     uint32_t ring_kwf = MOCK_RING_FORM_VA + 0x240u;
     P32(ring_kwf + 4u, kw_arr);
     P32(ring_kwf + 8u, 1u);
@@ -851,7 +1059,11 @@ int main(void) {
     uint32_t weap_ad = weap + 0x200u;
     P32(weap_ad + 4u, 22u);
     MEM[weap + 0xF1u] = 1u; /* Sword */
-    float spd = 1.25f; uint32_t sbits = 0; memcpy(&sbits, &spd, 4); P32(weap + 0xD4u, sbits);
+    /* DNAM begins at weapon+0xC0, so speed is +0xC4 and reach +0xC8. */
+    float spd = 1.25f; uint32_t sbits = 0; memcpy(&sbits, &spd, 4); P32(weap + 0xC4u, sbits);
+    float rch = 0.7f;  uint32_t rbits = 0; memcpy(&rbits, &rch, 4); P32(weap + 0xC8u, rbits);
+    P32(weap + 0xFCu, 9u);              /* CRDT crit damage u16 at +0xFC */
+    P32(weap + 0xF8u, 0xDEADBEEFu);     /* CRDT crit effect SpellItem*, must survive */
     uint32_t weap_v = make_vm_val_obj_handle(0x3003ULL, weap);
     call_papyrus(&cpu, "Weapon", "GetBaseDamage", weap_v, 0, NULL, res);
     assert(G32(res + 4) == 22u);
@@ -860,8 +1072,83 @@ int main(void) {
     call_papyrus(&cpu, "Weapon", "GetSpeed", weap_v, 0, NULL, res);
     float got_s = 0.0f; memcpy(&got_s, MEM + res + 4, 4);
     assert(fabsf(got_s - 1.25f) < 1e-4f);
+    call_papyrus(&cpu, "Weapon", "GetReach", weap_v, 0, NULL, res);
+    float got_r = 0.0f; memcpy(&got_r, MEM + res + 4, 4);
+    assert(fabsf(got_r - 0.7f) < 1e-4f);
+    /* Crit damage is the UInt16 at +0xFC. Writing it must leave the crit effect
+       pointer at +0xF8 alone - this code used to write the damage over that pointer,
+       which the engine dereferences on a critical hit. */
+    call_papyrus(&cpu, "Weapon", "GetCritDamage", weap_v, 0, NULL, res);
+    assert(G32(res + 4) == 9u);
+    uint32_t crit_v = make_vm_val_int(13);
+    call_papyrus(&cpu, "Weapon", "SetCritDamage", weap_v, 1, &crit_v, gmalloc(8u));
+    assert((G32(weap + 0xFCu) & 0xFFFFu) == 13u);
+    assert(G32(weap + 0xF8u) == 0xDEADBEEFu);
+
+    /* The slot mask and armor type live in BGSBipedObjectForm, not in the MODEL block
+       that TESBipedModelForm points at. The mock RTTI cast puts every subobject at
+       +0x200, so a write landing there and leaving +0x204/+0x208 of the model block
+       alone is what distinguishes the two. */
+    uint32_t arm_biped = arm + 0x200u;
+    P32(arm_biped + 0x04u, 0x4u);       /* slot 32 */
+    P32(arm_biped + 0x08u, 1u);         /* light armor */
+    call_papyrus(&cpu, "Armor", "GetSlotMask", arm_v, 0, NULL, res);
+    assert(G32(res + 4) == 0x4u);
+    call_papyrus(&cpu, "Armor", "GetWeightClass", arm_v, 0, NULL, res);
+    assert(G32(res + 4) == 1u);
+    uint32_t slot_v = make_vm_val_int(0x8);
+    call_papyrus(&cpu, "Armor", "AddSlotToMask", arm_v, 1, &slot_v, res);
+    assert(G32(res + 4) == 0xCu && G32(arm_biped + 0x04u) == 0xCu);
+    call_papyrus(&cpu, "Armor", "RemoveSlotFromMask", arm_v, 1, &slot_v, res);
+    assert(G32(res + 4) == 0x4u && G32(arm_biped + 0x04u) == 0x4u);
+
+    /* TESEnchantableForm is { +0x00 vtable, +0x04 EnchantmentItem*, +0x08 ?,
+       +0x0A UInt16 maxCharge }, verified against TESV.exe 1.9.32.0.8: the subobject
+       sits at +0x30 in TESObjectARMO and +0x4C in TESObjectWEAP, and their loaders
+       store EITM to form+0x34 and form+0x50 respectively. Writing the pointer to
+       +0x08, as this code used to, destroyed both the field at +0x08 and maxCharge. */
+    uint32_t armo = gmalloc(0x300u), esub = armo + 0x200u;
+    uint32_t ench_a = gmalloc(0x20u), ench_b = gmalloc(0x20u), not_ench = gmalloc(0x20u);
+    MEM[ench_a + 0x12u] = 0x15u;    /* kEnchantment */
+    MEM[ench_b + 0x12u] = 0x15u;
+    MEM[not_ench + 0x12u] = 0x1Au;  /* kArmor */
+    P32(esub + 0x04u, ench_a);
+    P32(esub + 0x08u, 0xA5A5A5A5u); /* sentinel across +0x08 and maxCharge */
+    uint32_t armo_v = make_vm_val_obj_handle(0x3007ULL, armo);
+    call_papyrus(&cpu, "Armor", "GetEnchantment", armo_v, 0, NULL, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == ench_a);
+    uint32_t ench_b_v = make_vm_val_obj_handle(0x3008ULL, ench_b);
+    call_papyrus(&cpu, "Armor", "SetEnchantment", armo_v, 1, &ench_b_v, res);
+    assert(G32(esub + 0x04u) == ench_b);
+    assert(G32(esub + 0x08u) == 0xA5A5A5A5u);
+    /* a form that is not an Enchantment is refused */
+    uint32_t not_ench_v = make_vm_val_obj_handle(0x3009ULL, not_ench);
+    call_papyrus(&cpu, "Armor", "SetEnchantment", armo_v, 1, &not_ench_v, res);
+    assert(G32(esub + 0x04u) == ench_b);
+    /* an empty slot reads as None rather than as a bogus form */
+    P32(esub + 0x04u, 0u);
+    call_papyrus(&cpu, "Armor", "GetEnchantment", armo_v, 0, NULL, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == 0u);
+
+    /* MagicEffect.GetAssociatedSkill resolves the actor value at properties+0x0C
+       (form+0x44) through the engine's own ActorValueList names, so it agrees with
+       SetAssociatedSkill for every skill and not just the six magic schools. */
+    assert(strcmp(skse_av_name(20), "Destruction") == 0);
+    assert(strcmp(skse_av_name(6), "OneHanded") == 0);
+    assert(skse_av_name(-1)[0] == '\0' && skse_av_name(9999)[0] == '\0');
+    assert(skse_av_id("destruction") == 20 && skse_av_id("OneHanded") == 6);
+    assert(skse_av_id("None") == -1 && skse_av_id("") == -1 && skse_av_id(NULL) == -1);
+    uint32_t mgef = gmalloc(0x80u);
+    uint32_t mgef_v = make_vm_val_obj_handle(0x300AULL, mgef);
+    P32(mgef + 0x44u, 6u);       /* OneHanded: unreachable before the table was shared */
+    call_papyrus(&cpu, "MagicEffect", "GetAssociatedSkill", mgef_v, 0, NULL, res);
+    assert(strcmp(GSTR(G32(res + 4)), "OneHanded") == 0);
+    P32(mgef + 0x44u, 0xFFFFFFFFu);
+    call_papyrus(&cpu, "MagicEffect", "GetAssociatedSkill", mgef_v, 0, NULL, res);
+    assert(GSTR(G32(res + 4))[0] == '\0');
 
     uint32_t spl = gmalloc(0x300u), mi = spl + 0x200u, effs = gmalloc(8u), eff0 = gmalloc(0x20u), eff1 = gmalloc(0x20u);
+    MEM[spl + 0x12u] = 0x16u; /* kSpell */
     float mag0 = 15.0f, mag1 = 40.0f;
     memcpy(MEM + eff0, &mag0, 4); memcpy(MEM + eff1, &mag1, 4);
     P32(effs + 0, eff0); P32(effs + 4, eff1);
@@ -873,14 +1160,200 @@ int main(void) {
     assert(G32(res + 4) == 1u);
 
     uint32_t qst = gmalloc(0x100u), al_arr = gmalloc(4u), al0 = gmalloc(0x20u);
+    MEM[qst + 0x12u] = 0x4Du; /* kQuest */
     P32(al0 + 4u, skse_guest_cstr("PlayerAlias"));
     P32(al_arr, al0); P32(qst + 0x30u, al_arr); P32(qst + 0x38u, 1u);
     uint32_t qst_v = make_vm_val_obj_handle(0x3005ULL, qst);
     call_papyrus(&cpu, "Quest", "GetNumAliases", qst_v, 0, NULL, res);
     assert(G32(res + 4) == 1u);
+    /* A BGSBaseAlias is not a TESForm, so it goes through the engine's own alias
+       packer (TESV_VMPACK_ALIAS) rather than skse_pack_form, which would build a
+       handle through the form handle policy and resolve to nothing or to an
+       unrelated form. A miss still yields None. */
+    uint32_t pf_before = g_pack_form_count, pa_before = g_pack_alias_count;
     uint32_t al_nm = make_vm_val_str("PlayerAlias");
     call_papyrus(&cpu, "Quest", "GetAliasByName", qst_v, 1, &al_nm, res);
     assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == al0);
+    assert(g_pack_alias_count == pa_before + 1u && g_pack_form_count == pf_before);
+    call_papyrus(&cpu, "Quest", "GetAliases", qst_v, 0, NULL, res);
+    uint32_t q_al_arr = G32(res + 4u);
+    assert(q_al_arr && G32(q_al_arr + 0x08u) == 1u);
+    uint32_t al_miss = make_vm_val_str("NoSuchAlias");
+    call_papyrus(&cpu, "Quest", "GetAliasByName", qst_v, 1, &al_miss, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == 0u);
+
+    /* Phase 4 audit fixes & newly pinned implementations */
+    /* 1. UICallback > 8 args dynamic storage (20 ints) */
+    call_papyrus(&cpu, "UICallback", "Create", 0, 2,
+                 (uint32_t[2]){ make_vm_val_str("HUD Menu"), make_vm_val_str("_root.cb") }, res);
+    int32_t cb_h = (int32_t)G32(res + 4u);
+    assert(cb_h > 0);
+    uint32_t big_iarr_ptr = gmalloc(0x14u + 20u * 8u);
+    P32(big_iarr_ptr + 0x08u, 20u);
+    for (uint32_t i = 0; i < 20u; i++) {
+        P32(big_iarr_ptr + 0x14u + i * 8u, SKSE_VM_INT);
+        P32(big_iarr_ptr + 0x14u + i * 8u + 4u, i + 100u);
+    }
+    uint32_t big_iarr_v = gmalloc(8u);
+    P32(big_iarr_v, SKSE_VM_INT_ARR); P32(big_iarr_v + 4u, big_iarr_ptr);
+    call_papyrus(&cpu, "UICallback", "PushIntA", 0, 2,
+                 (uint32_t[2]){ make_vm_val_int(cb_h), big_iarr_v }, res);
+    call_papyrus(&cpu, "UICallback", "Release", 0, 1, (uint32_t[1]){ make_vm_val_int(cb_h) }, res);
+
+    /* 2. ColorForm / Weather / Book.GetSkill(16,17) / SoundDescriptor / Weapon Skill+Resist / Spell MagickaCost / TempClone */
+    uint32_t cf = gmalloc(0x40u);
+    MEM[cf + 0x12u] = 0x85u;
+    MEM[cf + 0x1Cu] = 0x11u; MEM[cf + 0x1Du] = 0x22u; MEM[cf + 0x1Eu] = 0x33u; MEM[cf + 0x1Fu] = 0u;
+    uint32_t cf_v = make_vm_val_obj_handle(0x4001ULL, cf);
+    call_papyrus(&cpu, "ColorForm", "GetColor", cf_v, 0, NULL, res);
+    assert(G32(res + 4u) == 0x00112233u);
+    uint32_t cf_new = make_vm_val_int(0x00445566);
+    call_papyrus(&cpu, "ColorForm", "SetColor", cf_v, 1, &cf_new, res);
+    assert(MEM[cf + 0x1Cu] == 0x44u && MEM[cf + 0x1Du] == 0x55u && MEM[cf + 0x1Eu] == 0x66u);
+
+    uint32_t wth = gmalloc(0x600u);
+    MEM[wth + 0x12u] = 0x36u;
+    MEM[wth + 0x55Cu] = 128u;
+    MEM[wth + 0x55Du] = 255u;
+    uint32_t wth_v = make_vm_val_obj_handle(0x4002ULL, wth);
+    call_papyrus(&cpu, "Weather", "GetSunGlare", wth_v, 0, NULL, res);
+    float f_out = 0.0f; memcpy(&f_out, MEM + res + 4u, 4);
+    assert(fabsf(f_out - (128.0f / 255.0f)) < 0.002f);
+    call_papyrus(&cpu, "Weather", "GetSunDamage", wth_v, 0, NULL, res);
+    memcpy(&f_out, MEM + res + 4u, 4);
+    assert(fabsf(f_out - 1.0f) < 0.002f);
+
+    uint32_t bk = gmalloc(0xB0u), bk_vt = gmalloc(0x30u);
+    P32(bk + 0x00u, bk_vt);
+    P32(bk_vt + 0x24u, 0x00451980u);
+    MEM[bk + 0x12u] = 0x1Bu;
+    MEM[bk + 0x94u] = 0x01u;
+    P32(bk + 0x98u, 17u); /* Speechcraft (23 >= 17) */
+    uint32_t bk_v = make_vm_val_obj_handle(0x4003ULL, bk);
+    call_papyrus(&cpu, "Book", "GetSkill", bk_v, 0, NULL, res);
+    assert(G32(res + 4u) == 17u);
+
+    uint32_t sd = gmalloc(0x40u), sd_sub = gmalloc(0x30u);
+    MEM[sd + 0x12u] = 0x80u; P32(sd + 0x18u, sd_sub);
+    P32(sd_sub + 0x00u, 0x0108E46Cu); /* BGSStandardSoundDef vtbl */
+    MEM[sd_sub + 0x1Du] = 42u;
+    uint32_t sd_v = make_vm_val_obj_handle(0x4004ULL, sd);
+    call_papyrus(&cpu, "SoundDescriptor", "GetFrequencyVariance", sd_v, 0, NULL, res);
+    assert(G32(res + 4u) == 42u);
+    uint32_t fv_arg = make_vm_val_int(99);
+    call_papyrus(&cpu, "SoundDescriptor", "SetFrequencyVariance", sd_v, 1, &fv_arg, res);
+    assert(MEM[sd_sub + 0x1Du] == 99u);
+
+    uint32_t wp = gmalloc(0x140u);
+    MEM[wp + 0x12u] = 0x29u;
+    P32(wp + 0xE4u, 0xFFFFFFFFu); P32(wp + 0xE8u, 0xFFFFFFFFu);
+    uint32_t wp_v = make_vm_val_obj_handle(0x4005ULL, wp);
+    uint32_t s_onehanded = make_vm_val_str("OneHanded"), s_none = make_vm_val_str("None");
+    call_papyrus(&cpu, "Weapon", "SetSkill", wp_v, 1, &s_onehanded, res);
+    assert(G32(wp + 0xE4u) == 6u);
+    call_papyrus(&cpu, "Weapon", "SetSkill", wp_v, 1, &s_none, res);
+    assert(G32(wp + 0xE4u) == 0xFFFFFFFFu);
+
+    call_papyrus(&cpu, "Spell", "GetMagickaCost", spl_v, 0, NULL, res);
+    assert(G32(res + 4u) == 42u);
+
+    call_papyrus(&cpu, "Form", "TempClone", bk_v, 0, NULL, res);
+    uint32_t bk_clone = skse_unpack_form(&cpu, res, MOCK_REG_VA);
+    assert(bk_clone != 0u && bk_clone != bk && MEM[bk_clone + 0x12u] == 0x1Bu);
+
+    /* 3. NiNodeUpdate event + Actor.QueueNiNodeUpdate */
+    uint32_t q_before = (uint32_t)g_queued_count;
+    call_papyrus(&cpu, "Form", "RegisterForNiNodeUpdate", cf_v, 0, NULL, res);
+    call_papyrus(&cpu, "Actor", "QueueNiNodeUpdate", make_vm_val_obj_handle(0x14ULL, MOCK_PLAYER_FORM_VA), 0, NULL, res);
+    assert((uint32_t)g_queued_count == q_before + 1u);
+    assert(strcmp(g_queued[q_before].name, "OnNiNodeUpdate") == 0);
+    call_papyrus(&cpu, "Form", "UnregisterForNiNodeUpdate", cf_v, 0, NULL, res);
+
+    /* 4. ActorValueInfo.GetPerks */
+    uint32_t avi = gmalloc(0xD0u), tree_root = gmalloc(0x40u), tree_ch = gmalloc(0x40u);
+    uint32_t perk1 = gmalloc(0x60u), perk2 = gmalloc(0x60u), tree_ch_arr = gmalloc(4u);
+    MEM[avi + 0x12u] = 0x5Fu; /* kActorValueInfo */
+    MEM[perk1 + 0x12u] = 0x5Cu; P32(perk1 + 0x08u, 0x1111u);
+    MEM[perk2 + 0x12u] = 0x5Cu;
+    P32(perk1 + 0x48u, perk2);
+    P32(tree_root + 0x20u, perk1);
+    P32(tree_ch_arr, tree_ch);
+    P32(tree_root + 0x08u, tree_ch_arr); P32(tree_root + 0x10u, 1u);
+    P32(avi + 0xBCu, tree_root);
+    uint32_t avi_v = make_vm_val_obj_handle(0x4006ULL, avi);
+    uint32_t act_v = make_vm_val_obj_handle(0x14ULL, MOCK_PLAYER_FORM_VA);
+    call_papyrus(&cpu, "ActorValueInfo", "GetPerks", avi_v, 3,
+                 (uint32_t[3]){ act_v, make_vm_val_bool(0), make_vm_val_bool(1) }, res);
+    uint32_t perk_arr = G32(res + 4u);
+    assert(perk_arr && G32(perk_arr + 0x08u) == 1u); /* owned-only sees perk1, not unowned perk2 */
+
+    /* 5. ref_from_handle atomic drop + BSHandleRefObject DeleteThis */
+    uint32_t tref = gmalloc(0x60u), tref_vt = gmalloc(0x20u);
+    MEM[tref + 0x12u] = 0x3Du;
+    P32(tref + 0x14u, tref_vt);
+    P32(tref_vt + 4u, MOCK_DELETE_THIS_VA);
+    P32(tref + 0x18u, 1u);
+    g_mock_handle_target_va = tref;
+    P32(0x01B3E6ECu, 0x00100001u);
+    uint32_t dt_before = g_mock_deletethis_count;
+    call_papyrus(&cpu, "Game", "GetCurrentConsoleRef", 0, 0, NULL, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == tref && g_mock_deletethis_count == dt_before);
+    assert(G32(tref + 0x18u) == 1u);
+    P32(tref + 0x18u, 0u); /* Lookup bumps 0->1, drop brings 1->0 => DeleteThis + None */
+    call_papyrus(&cpu, "Game", "GetCurrentConsoleRef", 0, 0, NULL, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == 0u && g_mock_deletethis_count == dt_before + 1u);
+
+    /* 6. ObjectReference.SetDisplayName + ExtraData + Perk.SetNthEntryStage + DefaultObjectManager */
+    P32(0x01245C60u + 8u, 0x444C4F47u); /* 'GOLD' */
+    uint32_t dom_v = make_vm_val_obj_handle(0x4007ULL, gmalloc(0x20u));
+    call_papyrus(&cpu, "DefaultObjectManager", "SetForm", dom_v, 2,
+                 (uint32_t[2]){ make_vm_val_str("GOLD"), make_vm_val_obj_handle(0x12345ULL, MOCK_RING_FORM_VA) }, res);
+    call_papyrus(&cpu, "DefaultObjectManager", "GetForm", dom_v, 1, (uint32_t[1]){ make_vm_val_str("gold") }, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == MOCK_RING_FORM_VA);
+
+    uint32_t pk_stage = gmalloc(0x50u), pk_ent_arr = gmalloc(4u), pk_ent = gmalloc(0x20u);
+    MEM[pk_stage + 0x12u] = 0x5Cu;
+    P32(pk_ent + 0x00u, 0x010A368Cu); /* QuestPerkEntry */
+    P32(pk_ent + 0x0Cu, 0xBEEF0001u); /* +0x0E..+0x0F = 0xBEEF sentinel */
+    P32(pk_ent_arr, pk_ent); P32(pk_stage + 0x3Cu, pk_ent_arr); P32(pk_stage + 0x44u, 1u);
+    call_papyrus(&cpu, "Perk", "SetNthEntryStage", make_vm_val_obj_handle(0x4008ULL, pk_stage), 2,
+                 (uint32_t[2]){ make_vm_val_int(0), make_vm_val_int(42) }, res);
+    assert(G32(res + 4u) == 1u && G32(pk_ent + 0x0Cu) == 0xBEEF002Au);
+
+    uint32_t tref_v = make_vm_val_obj_handle(0x4009ULL, tref);
+    call_papyrus(&cpu, "ObjectReference", "SetDisplayName", tref_v, 2,
+                 (uint32_t[2]){ make_vm_val_str("Custom Chest"), make_vm_val_bool(1) }, res);
+    assert(G32(res + 4u) == 1u && G32(tref + 0x48u) != 0u);
+    uint32_t td = G32(tref + 0x48u);
+    assert(strcmp(GSTR(G32(td + 0x08u)), "Custom Chest") == 0);
+
+    /* 7. NetImmerse "" root + SetNodeLocalPositionX + SetNodeLocalRotationEuler + Update */
+    uint32_t root_ni = gmalloc(0xB8u), ni_vt = gmalloc(0xB0u), actor_vt = gmalloc(0x1C8u);
+    P32(root_ni + 0x00u, ni_vt); P32(ni_vt + 0xA4u, MOCK_NI_UPDATE_VA);
+    P32(MOCK_PLAYER_FORM_VA + 0x00u, actor_vt);
+    P32(actor_vt + 0x1BCu, MOCK_GET_NI_ROOT_VA);
+    g_mock_ni_root_va = root_ni;
+    uint32_t actor_ni_v = make_vm_val_obj_handle(0x14ULL, MOCK_PLAYER_FORM_VA);
+    uint32_t ni_up_before = g_mock_ni_update_count;
+    call_papyrus(&cpu, "NetImmerse", "SetNodeLocalPositionX", 0, 4,
+                 (uint32_t[4]){ actor_ni_v, make_vm_val_str(""), make_vm_val_float(7.5f), make_vm_val_bool(0) }, res);
+    float nx = 0.0f; memcpy(&nx, MEM + root_ni + 0x20u + 0x24u, 4);
+    assert(fabsf(nx - 7.5f) < 0.001f && g_mock_ni_update_count == ni_up_before + 1u);
+    uint32_t rot_arr = gmalloc(0x14u + 3u * 8u);
+    P32(rot_arr + 0x08u, 3u);
+    P32(rot_arr + 0x14u + 0u, SKSE_VM_FLOAT); P32(rot_arr + 0x14u + 4u, 0u);
+    P32(rot_arr + 0x14u + 8u, SKSE_VM_FLOAT); P32(rot_arr + 0x14u + 12u, 0u);
+    P32(rot_arr + 0x14u + 16u, SKSE_VM_FLOAT);
+    { float rz = 90.0f; uint32_t b = 0u; memcpy(&b, &rz, 4); P32(rot_arr + 0x14u + 20u, b); }
+    uint32_t rot_v = gmalloc(8u);
+    P32(rot_v, SKSE_VM_FLOAT_ARR); P32(rot_v + 4u, rot_arr);
+    call_papyrus(&cpu, "NetImmerse", "SetNodeLocalRotationEuler", 0, 4,
+                 (uint32_t[4]){ actor_ni_v, make_vm_val_str(""), rot_v, make_vm_val_bool(0) }, res);
+    assert(G32(res + 4u) == 1u && g_mock_ni_update_count == ni_up_before + 2u);
+    float m00 = 0.0f, m01 = 0.0f;
+    memcpy(&m00, MEM + root_ni + 0x20u + 0u, 4);
+    memcpy(&m01, MEM + root_ni + 0x20u + 4u, 4);
+    assert(fabsf(m00) < 0.01f && fabsf(fabsf(m01) - 1.0f) < 0.01f);
 
     uint32_t ll_f = gmalloc(0x300u), ll = ll_f + 0x200u, ll_e = gmalloc(12u);
     P32(ll_e + 0u, MOCK_RING_FORM_VA);

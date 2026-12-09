@@ -1,4 +1,5 @@
 #include "skse_papyrus_internal.h"
+#include "skse_events.h"
 #include "skse_guest.h"
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +26,7 @@ static int valid_ptr(uint32_t p) {
 static uint32_t dh_array_base(uint32_t form_type, uint32_t *out_count) {
     if (out_count) *out_count = 0;
     uint32_t dh = G32(TESV_DATAHANDLER_PTR);
-    if (!valid_ptr(dh) || form_type >= 134u) return 0;
+    if (!valid_ptr(dh) || form_type > 134u) return 0;
     uint32_t arr_base = dh + 0x08u + form_type * 12u;
     uint32_t entries = G32(arr_base + 0x00u);
     uint32_t count = G32(arr_base + 0x08u);
@@ -80,12 +81,31 @@ static void fn_Race_GetRace(PapyrusCtx *ctx) {
     r_form(ctx, 0);
 }
 
+// TESRace, from TESRace::Load (0x5786B0): the 0xA4-byte DATA block is copied to +0x80
+// ("lea ecx, [esi+0x80]; push 0xA4" at 0x578881), which puts the DATA flags word at
+// +0xA0; the skin is stored at +0x34 (0x578CFB) and the default voice types at +0x18C
+// male / +0x190 female (0x578C16 / 0x578C22).
+//
+// This code used +0x38 for the flags, which is the BGSBipedObjectForm vtable pointer
+// inside TESRace. A vtable address is even, so bit 0 was always clear and
+// GetNumPlayableRaces always returned 0 - no playable race was ever reported.
+#define TESV_RACE_FLAGS         0xA0u
+#define TESV_RACE_FLAG_PLAYABLE 0x01u
+#define TESV_RACE_SKIN          0x34u
+#define TESV_RACE_VOICE_MALE    0x18Cu
+#define TESV_RACE_VOICE_FEMALE  0x190u
+
+static int race_is_playable(uint32_t race) {
+    return valid_ptr(race) && MEM[race + 0x12u] == 0x0Eu &&
+           (G32(race + TESV_RACE_FLAGS) & TESV_RACE_FLAG_PLAYABLE) != 0;
+}
+
 static void fn_Race_GetNumPlayableRaces(PapyrusCtx *ctx) {
     uint32_t cnt = 0, play = 0;
     uint32_t entries = dh_array_base(0x0Eu, &cnt);
     for (uint32_t i = 0; i < cnt; i++) {
         uint32_t race = G32(entries + i * 4u);
-        if (valid_ptr(race) && MEM[race + 0x12u] == 0x0Eu && (G32(race + 0x38u) & 1u)) {
+        if (race_is_playable(race)) {
             play++;
         }
     }
@@ -99,7 +119,7 @@ static void fn_Race_GetNthPlayableRace(PapyrusCtx *ctx) {
     uint32_t entries = dh_array_base(0x0Eu, &cnt);
     for (uint32_t i = 0; i < cnt && target >= 0; i++) {
         uint32_t race = G32(entries + i * 4u);
-        if (valid_ptr(race) && MEM[race + 0x12u] == 0x0Eu && (G32(race + 0x38u) & 1u)) {
+        if (race_is_playable(race)) {
             if (play == target) { r_form(ctx, race); return; }
             play++;
         }
@@ -107,20 +127,18 @@ static void fn_Race_GetNthPlayableRace(PapyrusCtx *ctx) {
     r_form(ctx, 0);
 }
 
-static void fn_Race_IsPlayable(PapyrusCtx *ctx) {
-    uint32_t race = p_self(ctx);
-    r_bool(ctx, valid_ptr(race) ? ((G32(race + 0x38u) & 1u) != 0) : 0);
-}
-
 static void fn_Race_GetSkin(PapyrusCtx *ctx) {
     uint32_t race = p_self(ctx);
-    r_form(ctx, valid_ptr(race) ? G32(race + 0xE0u) : 0u);
+    uint32_t skin = valid_ptr(race) ? G32(race + TESV_RACE_SKIN) : 0u;
+    r_form(ctx, (valid_ptr(skin) && MEM[skin + 0x12u] == 0x1Au) ? skin : 0u);   /* kArmor */
 }
 
 static void fn_Race_GetDefaultVoiceType(PapyrusCtx *ctx) {
     uint32_t race = p_self(ctx);
     int female = p_bool(ctx, 0, 0);
-    r_form(ctx, valid_ptr(race) ? G32(race + (female ? 0xD8u : 0xD4u)) : 0u);
+    uint32_t vt = valid_ptr(race)
+                ? G32(race + (female ? TESV_RACE_VOICE_FEMALE : TESV_RACE_VOICE_MALE)) : 0u;
+    r_form(ctx, (valid_ptr(vt) && MEM[vt + 0x12u] == 0x62u) ? vt : 0u);         /* kVoiceType */
 }
 
 // ---- TESSpellList shared (Race / ActorBase) ----
@@ -142,7 +160,17 @@ static void fn_SpellList_GetNthSpell(PapyrusCtx *ctx) {
     r_form(ctx, (valid_ptr(arr) && idx >= 0 && (uint32_t)idx < cnt) ? G32(arr + (uint32_t)idx * 4u) : 0u);
 }
 
-// ---- Armor (TESObjectARMO + TESBipedModelForm + TESEnchantableForm) ----
+// ---- Armor (TESObjectARMO + BGSBipedObjectForm + TESEnchantableForm) ----
+//
+// The slot mask and armor type belong to BGSBipedObjectForm, which RTTI places at
+// TESObjectARMO+0xE0 (and TESObjectARMA+0x1C): mask at +0x04, armor type at +0x08.
+// TESObjectARMO::Load confirms it, writing BOD2 to [form+0xE4] via
+// "lea eax, [ebp+0xE4]" at 0x4A235B.
+//
+// This code used TESBipedModelForm, which RTTI places at TESObjectARMO+0x60 and which
+// is the male/female MODEL block: its +0x04 is an embedded TESModelTextureSwap vtable
+// pointer and its +0x08 is the model path BSFixedString. So the setters were writing
+// a slot mask over a vtable pointer and a weight class over a string pointer.
 
 static void fn_Armor_GetArmorRating(PapyrusCtx *ctx) {
     uint32_t a = p_self(ctx);
@@ -161,47 +189,70 @@ static void fn_Armor_ModArmorRating(PapyrusCtx *ctx) {
         P32(a + 0x110u, (uint32_t)(cur < 0 ? 0 : cur));
     }
 }
+#define TESV_BIPEDOBJ_SLOT_MASK  0x04u
+#define TESV_BIPEDOBJ_ARMOR_TYPE 0x08u
+
+static uint32_t biped_object_form(PapyrusCtx *ctx) {
+    return skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_BGSBipedObjectForm);
+}
 static void fn_Armor_GetSlotMask(PapyrusCtx *ctx) {
-    uint32_t b = skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_TESBipedModelForm);
-    r_int(ctx, b ? (int32_t)G32(b + 0x04u) : 0);
+    uint32_t b = biped_object_form(ctx);
+    r_int(ctx, b ? (int32_t)G32(b + TESV_BIPEDOBJ_SLOT_MASK) : 0);
 }
 static void fn_Armor_SetSlotMask(PapyrusCtx *ctx) {
-    uint32_t b = skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_TESBipedModelForm);
-    if (b) P32(b + 0x04u, (uint32_t)p_int(ctx, 0, 0));
+    uint32_t b = biped_object_form(ctx);
+    if (b) P32(b + TESV_BIPEDOBJ_SLOT_MASK, (uint32_t)p_int(ctx, 0, 0));
 }
 static void fn_Armor_AddSlotToMask(PapyrusCtx *ctx) {
-    uint32_t b = skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_TESBipedModelForm);
-    uint32_t cur = b ? G32(b + 0x04u) : 0u;
+    uint32_t b = biped_object_form(ctx);
+    uint32_t cur = b ? G32(b + TESV_BIPEDOBJ_SLOT_MASK) : 0u;
     uint32_t m = (uint32_t)p_int(ctx, 0, 0);
-    if (b) { cur |= m; P32(b + 0x04u, cur); }
+    if (b) { cur |= m; P32(b + TESV_BIPEDOBJ_SLOT_MASK, cur); }
     r_int(ctx, (int32_t)cur);
 }
 static void fn_Armor_RemoveSlotFromMask(PapyrusCtx *ctx) {
-    uint32_t b = skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_TESBipedModelForm);
-    uint32_t cur = b ? G32(b + 0x04u) : 0u;
+    uint32_t b = biped_object_form(ctx);
+    uint32_t cur = b ? G32(b + TESV_BIPEDOBJ_SLOT_MASK) : 0u;
     uint32_t m = (uint32_t)p_int(ctx, 0, 0);
-    if (b) { cur &= ~m; P32(b + 0x04u, cur); }
+    if (b) { cur &= ~m; P32(b + TESV_BIPEDOBJ_SLOT_MASK, cur); }
     r_int(ctx, (int32_t)cur);
 }
 static void fn_Armor_GetWeightClass(PapyrusCtx *ctx) {
-    uint32_t b = skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_TESBipedModelForm);
-    r_int(ctx, b ? (int32_t)G32(b + 0x08u) : 0);
+    uint32_t b = biped_object_form(ctx);
+    r_int(ctx, b ? (int32_t)G32(b + TESV_BIPEDOBJ_ARMOR_TYPE) : 0);
 }
 static void fn_Armor_SetWeightClass(PapyrusCtx *ctx) {
-    uint32_t b = skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_TESBipedModelForm);
-    if (b) P32(b + 0x08u, (uint32_t)p_int(ctx, 0, 0));
+    uint32_t b = biped_object_form(ctx);
+    if (b) P32(b + TESV_BIPEDOBJ_ARMOR_TYPE, (uint32_t)p_int(ctx, 0, 0));
 }
 
 // ---- TESEnchantableForm shared (Armor / Weapon) ----
 
+// TESEnchantableForm: { +0x00 vtable, +0x04 EnchantmentItem*, +0x08 ?, +0x0A UInt16
+// maxCharge }. Verified against TESV.exe 1.9.32.0.8 (the image this recompilation was
+// generated from): RTTI puts the subobject at +0x30 inside TESObjectARMO and at +0x4C
+// inside TESObjectWEAP, and both loaders (vtable +0x18) store the subrecords at the
+// matching absolute offsets -- TESObjectARMO::Load writes EITM to [form+0x34] at
+// 0x4A2779 and EAMT to [form+0x3A] at 0x4A2613, TESObjectWEAP::Load writes EITM to
+// [form+0x50] at 0x4A9AEA. So the pointer is at +0x04 and the charge at +0x0A.
+//
+// This code used +0x08 for the pointer, which is neither field: reading it handed a
+// non-form word to skse_pack_form, and writing it clobbered both the unknown field at
+// +0x08 and maxCharge at +0x0A. The type check below also rejects an EnchantmentItem
+// whose FormID has not been resolved yet.
+#define TESV_ENCHANTABLE_ENCHANTMENT 0x04u
+
 static void fn_Enchantable_GetEnchantment(PapyrusCtx *ctx) {
     uint32_t e = skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_TESEnchantableForm);
-    r_form(ctx, e ? G32(e + 0x08u) : 0u);
+    uint32_t ench = valid_ptr(e) ? G32(e + TESV_ENCHANTABLE_ENCHANTMENT) : 0u;
+    r_form(ctx, (valid_ptr(ench) && MEM[ench + 0x12u] == 0x15u) ? ench : 0u);
 }
 static void fn_Enchantable_SetEnchantment(PapyrusCtx *ctx) {
     uint32_t e = skse_rtti_cast(ctx->c, p_self(ctx), TESV_RTTI_TESForm, TESV_RTTI_TESEnchantableForm);
     uint32_t ench = p_form(ctx, 0);
-    if (e) P32(e + 0x08u, ench);
+    if (!valid_ptr(e)) return;
+    if (ench && !(valid_ptr(ench) && MEM[ench + 0x12u] == 0x15u)) return;  // not an Enchantment
+    P32(e + TESV_ENCHANTABLE_ENCHANTMENT, ench);
 }
 
 // ---- Weapon (TESObjectWEAP) ----
@@ -219,16 +270,23 @@ static void fn_Weapon_SetBaseDamage(PapyrusCtx *ctx) {
         MEM[ad + 0x05u] = (uint8_t)((v >> 8) & 0xFF);
     }
 }
+// TESObjectWEAP's CRDT block, from the loader at 0x4A9CDA: crit multiplier float at
+// +0xF4 (0x4A9D15), crit effect SpellItem* at +0xF8 (0x4A9D0B), crit damage UInt16 at
+// +0xFC (0x4A9D1B) and the crit flags byte at +0xFE (0x4A9D22). This code used +0xF8,
+// which is the SpellItem pointer, so SetCritDamage wrote a damage number over a form
+// pointer that the engine dereferences on a critical hit.
+#define TESV_WEAP_CRIT_DAMAGE 0xFCu
+
 static void fn_Weapon_GetCritDamage(PapyrusCtx *ctx) {
     uint32_t w = p_self(ctx);
-    r_int(ctx, valid_ptr(w) ? (int32_t)(G32(w + 0xF8u) & 0xFFFFu) : 0);
+    r_int(ctx, valid_ptr(w) ? (int32_t)(G32(w + TESV_WEAP_CRIT_DAMAGE) & 0xFFFFu) : 0);
 }
 static void fn_Weapon_SetCritDamage(PapyrusCtx *ctx) {
     uint32_t w = p_self(ctx);
     int32_t v = p_int(ctx, 0, 0);
     if (valid_ptr(w) && v >= 0 && v <= 65535) {
-        MEM[w + 0xF8u] = (uint8_t)(v & 0xFF);
-        MEM[w + 0xF9u] = (uint8_t)((v >> 8) & 0xFF);
+        MEM[w + TESV_WEAP_CRIT_DAMAGE]      = (uint8_t)(v & 0xFF);
+        MEM[w + TESV_WEAP_CRIT_DAMAGE + 1u] = (uint8_t)((v >> 8) & 0xFF);
     }
 }
 static void fn_Weapon_GetWeaponType(PapyrusCtx *ctx) {
@@ -252,16 +310,27 @@ static void write_f32_off(uint32_t base, uint32_t off, float v) {
     uint32_t bits = 0; memcpy(&bits, &v, 4);
     P32(base + off, bits);
 }
-static void fn_Weapon_GetSpeed(PapyrusCtx *ctx)    { r_flt(ctx, read_f32_off(p_self(ctx), 0xD4u)); }
-static void fn_Weapon_SetSpeed(PapyrusCtx *ctx)    { write_f32_off(p_self(ctx), 0xD4u, p_flt(ctx, 0, 1.0f)); }
-static void fn_Weapon_GetReach(PapyrusCtx *ctx)    { r_flt(ctx, read_f32_off(p_self(ctx), 0xD8u)); }
-static void fn_Weapon_SetReach(PapyrusCtx *ctx)    { write_f32_off(p_self(ctx), 0xD8u, p_flt(ctx, 0, 1.0f)); }
-static void fn_Weapon_GetMinRange(PapyrusCtx *ctx) { r_flt(ctx, read_f32_off(p_self(ctx), 0xDCu)); }
-static void fn_Weapon_SetMinRange(PapyrusCtx *ctx) { write_f32_off(p_self(ctx), 0xDCu, p_flt(ctx, 0, 0.0f)); }
-static void fn_Weapon_GetMaxRange(PapyrusCtx *ctx) { r_flt(ctx, read_f32_off(p_self(ctx), 0xE0u)); }
-static void fn_Weapon_SetMaxRange(PapyrusCtx *ctx) { write_f32_off(p_self(ctx), 0xE0u, p_flt(ctx, 0, 0.0f)); }
-static void fn_Weapon_GetStagger(PapyrusCtx *ctx)  { r_flt(ctx, read_f32_off(p_self(ctx), 0xECu)); }
-static void fn_Weapon_SetStagger(PapyrusCtx *ctx)  { write_f32_off(p_self(ctx), 0xECu, p_flt(ctx, 0, 0.0f)); }
+// TESObjectWEAP's DNAM block starts at +0xC0, not +0xD0: the loader copies 0x34 bytes
+// there ("push 0x34; lea ebp, [esi+0xC0]" at 0x4A98F9). These five floats were each
+// 0x10 too high, so the getters read neighbouring fields and the setters wrote over
+// them; Skyrim.esm values land correctly at the offsets below (dagger speed 1.3 and
+// reach 0.7, bow min/max range 500/2000).
+#define TESV_WEAP_SPEED     0xC4u
+#define TESV_WEAP_REACH     0xC8u
+#define TESV_WEAP_MIN_RANGE 0xCCu
+#define TESV_WEAP_MAX_RANGE 0xD0u
+#define TESV_WEAP_STAGGER   0xDCu
+
+static void fn_Weapon_GetSpeed(PapyrusCtx *ctx)    { r_flt(ctx, read_f32_off(p_self(ctx), TESV_WEAP_SPEED)); }
+static void fn_Weapon_SetSpeed(PapyrusCtx *ctx)    { write_f32_off(p_self(ctx), TESV_WEAP_SPEED, p_flt(ctx, 0, 1.0f)); }
+static void fn_Weapon_GetReach(PapyrusCtx *ctx)    { r_flt(ctx, read_f32_off(p_self(ctx), TESV_WEAP_REACH)); }
+static void fn_Weapon_SetReach(PapyrusCtx *ctx)    { write_f32_off(p_self(ctx), TESV_WEAP_REACH, p_flt(ctx, 0, 1.0f)); }
+static void fn_Weapon_GetMinRange(PapyrusCtx *ctx) { r_flt(ctx, read_f32_off(p_self(ctx), TESV_WEAP_MIN_RANGE)); }
+static void fn_Weapon_SetMinRange(PapyrusCtx *ctx) { write_f32_off(p_self(ctx), TESV_WEAP_MIN_RANGE, p_flt(ctx, 0, 0.0f)); }
+static void fn_Weapon_GetMaxRange(PapyrusCtx *ctx) { r_flt(ctx, read_f32_off(p_self(ctx), TESV_WEAP_MAX_RANGE)); }
+static void fn_Weapon_SetMaxRange(PapyrusCtx *ctx) { write_f32_off(p_self(ctx), TESV_WEAP_MAX_RANGE, p_flt(ctx, 0, 0.0f)); }
+static void fn_Weapon_GetStagger(PapyrusCtx *ctx)  { r_flt(ctx, read_f32_off(p_self(ctx), TESV_WEAP_STAGGER)); }
+static void fn_Weapon_SetStagger(PapyrusCtx *ctx)  { write_f32_off(p_self(ctx), TESV_WEAP_STAGGER, p_flt(ctx, 0, 0.0f)); }
 
 // ---- MagicItem shared (Spell / Potion / Enchantment / Ingredient / Scroll) ----
 
@@ -390,17 +459,14 @@ static void fn_MGEF_SetBaseCost(PapyrusCtx *ctx)    { write_f32_off(p_self(ctx),
 static void fn_MGEF_GetCastingType(PapyrusCtx *ctx) { uint32_t m = p_self(ctx); r_int(ctx, valid_ptr(m) ? (int32_t)G32(m + 0x88u) : 0); }
 static void fn_MGEF_GetDeliveryType(PapyrusCtx *ctx){ uint32_t m = p_self(ctx); r_int(ctx, valid_ptr(m) ? (int32_t)G32(m + 0x8Cu) : 0); }
 static void fn_MGEF_GetSkillLevel(PapyrusCtx *ctx)  { uint32_t m = p_self(ctx); r_int(ctx, valid_ptr(m) ? (int32_t)G32(m + 0x60u) : 0); }
+// EffectSetting's associated skill is the actor value at properties+0x0C, i.e.
+// form+0x44 with the properties block at +0x38. This used to resolve only the six
+// magic schools, which disagreed with MagicEffect.SetAssociatedSkill for every other
+// actor value; both now go through the engine's own ActorValueList names.
 static void fn_MGEF_GetAssocSkill(PapyrusCtx *ctx) {
     uint32_t m = p_self(ctx);
     int32_t av = valid_ptr(m) ? (int32_t)G32(m + 0x44u) : -1;
-    static const struct { int32_t av; const char *name; } map[] = {
-        { 18, "Alteration" }, { 19, "Conjuration" }, { 20, "Destruction" },
-        { 21, "Illusion" },   { 22, "Restoration" }, { 23, "Enchanting" },
-    };
-    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-        if (map[i].av == av) { r_str(ctx, map[i].name); return; }
-    }
-    r_str(ctx, "");
+    r_str(ctx, skse_av_name(av));
 }
 
 // ---- ObjectReference ----
@@ -502,18 +568,35 @@ static void fn_ActorBase_GetWeight(PapyrusCtx *ctx) { r_flt(ctx, read_f32_off(p_
 static void fn_ActorBase_SetWeight(PapyrusCtx *ctx) { write_f32_off(p_self(ctx), 0x12Cu, p_flt(ctx, 0, 50.0f)); }
 static void fn_ActorBase_GetHeight(PapyrusCtx *ctx) { r_flt(ctx, read_f32_off(p_self(ctx), 0x128u)); }
 static void fn_ActorBase_SetHeight(PapyrusCtx *ctx) { write_f32_off(p_self(ctx), 0x128u, p_flt(ctx, 0, 1.0f)); }
-static void fn_ActorBase_GetCombatStyle(PapyrusCtx *ctx) {
+// TESNPC form pointers, from TESNPC::Load (0x565180) and TESNPC::InitItem (0x5689A0):
+//   skin           +0x9C   store at 0x565901
+//   combat style   +0x118  InitItem resolves it with __RTDynamicCast to TESCombatStyle
+//                          and stores the result at 0x568BB2
+//   default outfit +0x13C  the DOFT handler stores it at 0x565F29
+//   sleep outfit   +0x140  store at 0x565F67  (+0x138 is the far skin, an Armor)
+// This code used +0x100, +0x104 and +0x138/+0x13C, so GetSkin and GetCombatStyle read
+// unrelated words and GetOutfit returned the far skin for the default outfit and the
+// default outfit for the sleeping one. Each read is type-checked, so a stale or
+// unresolved value comes back as None rather than as a wrongly typed object.
+#define TESV_NPC_SKIN          0x9Cu
+#define TESV_NPC_COMBAT_STYLE  0x118u
+#define TESV_NPC_OUTFIT        0x13Cu
+#define TESV_NPC_SLEEP_OUTFIT  0x140u
+
+static void npc_ret_typed_form(PapyrusCtx *ctx, uint32_t off, uint8_t form_type) {
     uint32_t npc = p_self(ctx);
-    r_form(ctx, valid_ptr(npc) ? G32(npc + 0x104u) : 0u);
+    uint32_t f = valid_ptr(npc) ? G32(npc + off) : 0u;
+    r_form(ctx, (valid_ptr(f) && MEM[f + 0x12u] == form_type) ? f : 0u);
+}
+static void fn_ActorBase_GetCombatStyle(PapyrusCtx *ctx) {
+    npc_ret_typed_form(ctx, TESV_NPC_COMBAT_STYLE, 0x50u);   /* kCombatStyle */
 }
 static void fn_ActorBase_GetOutfit(PapyrusCtx *ctx) {
-    uint32_t npc = p_self(ctx);
     int sleep = p_bool(ctx, 0, 0);
-    r_form(ctx, valid_ptr(npc) ? G32(npc + (sleep ? 0x13Cu : 0x138u)) : 0u);
+    npc_ret_typed_form(ctx, sleep ? TESV_NPC_SLEEP_OUTFIT : TESV_NPC_OUTFIT, 0x7Cu); /* kOutfit */
 }
 static void fn_ActorBase_GetSkin(PapyrusCtx *ctx) {
-    uint32_t npc = p_self(ctx);
-    r_form(ctx, valid_ptr(npc) ? G32(npc + 0x100u) : 0u);
+    npc_ret_typed_form(ctx, TESV_NPC_SKIN, 0x1Au);           /* kArmor */
 }
 
 static void fn_Actor_GetSpellCount(PapyrusCtx *ctx) {
@@ -537,9 +620,14 @@ static void fn_Actor_IsSwimming(PapyrusCtx *ctx) {
     uint32_t actor = p_self(ctx);
     r_bool(ctx, valid_ptr(actor) ? ((G32(actor + 0x5Cu) & 0x0400u) != 0) : 0);
 }
-static void fn_Actor_GetWornForm(PapyrusCtx *ctx)   { (void)p_int(ctx, 0, 0); r_form(ctx, 0); }
-static void fn_Actor_GetWornFormId(PapyrusCtx *ctx) { (void)p_int(ctx, 0, 0); r_int(ctx, 0); }
-static void fn_Actor_VoidNoop(PapyrusCtx *ctx)      { (void)ctx; }
+static void fn_Actor_GetWornForm(PapyrusCtx *ctx) {
+    uint32_t slot_mask = (uint32_t)p_int(ctx, 0, 0);
+    r_form(ctx, skse_actor_get_worn_form(ctx->c, p_self(ctx), slot_mask));
+}
+static void fn_Actor_QueueNiNodeUpdate(PapyrusCtx *ctx) {
+    skse_events_dispatch_ninode_update(ctx->c, p_self(ctx));
+}
+static void fn_Actor_VoidNoop(PapyrusCtx *ctx) { (void)ctx; }
 
 // ---- Quest ----
 
@@ -548,19 +636,22 @@ static void fn_Quest_GetNumAliases(PapyrusCtx *ctx) {
     uint32_t cnt = valid_ptr(q) ? G32(q + 0x38u) : 0u;
     r_int(ctx, cnt <= 1024u ? (int32_t)cnt : 0);
 }
+// A BGSBaseAlias is not a TESForm, so skse_pack_form is the wrong packer for it: it
+// asks the registry for the *Form* VMTypeInfo and builds the handle through the form
+// handle policy. The engine has a parallel alias packer at 0x00917010, which is what
+// the vanilla Quest.GetAlias implementation uses; skse_pack_alias wraps it. A null or
+// bogus alias leaves the VMValue as None, which Papyrus handles.
 static void pack_alias(PapyrusCtx *ctx, uint32_t alias_ptr) {
-    if (!valid_ptr(alias_ptr)) {
-        uint32_t tmp = gmalloc(8u);
-        if (tmp) { P32(tmp, 0); P32(tmp + 4u, 0); skse_vm_value_assign(ctx->c, ctx->res_val, tmp); gfree(tmp); }
-        return;
-    }
     uint32_t tmp = gmalloc(8u);
-    if (tmp) {
-        skse_pack_form(ctx->c, ctx->reg, tmp, alias_ptr);
-        skse_vm_value_assign(ctx->c, ctx->res_val, tmp);
-        skse_vm_value_destroy(ctx->c, tmp);
-        gfree(tmp);
+    if (!tmp) return;
+    P32(tmp, 0);
+    P32(tmp + 4u, 0);
+    if (valid_ptr(alias_ptr) && ctx->reg) {
+        skse_pack_alias(ctx->c, ctx->reg, tmp, alias_ptr);
     }
+    skse_vm_value_assign(ctx->c, ctx->res_val, tmp);
+    skse_vm_value_destroy(ctx->c, tmp);
+    gfree(tmp);
 }
 static void fn_Quest_GetNthAlias(PapyrusCtx *ctx) {
     int32_t idx = p_int(ctx, 0, -1);
@@ -598,13 +689,6 @@ static void fn_Quest_GetPriority(PapyrusCtx *ctx) {
     uint32_t q = p_self(ctx);
     r_int(ctx, valid_ptr(q) ? (int32_t)MEM[q + 0x9Au] : 0);
 }
-static void fn_Quest_GetName(PapyrusCtx *ctx) {
-    uint32_t q = p_self(ctx);
-    uint32_t s_va = valid_ptr(q) ? G32(q + 0xDCu) : 0u;
-    if (valid_ptr(s_va)) { r_str(ctx, GSTR(s_va)); return; }
-    r_str(ctx, skse_form_get_name(q));
-}
-
 // ---- Cell ----
 
 static void fn_Cell_GetNumRefs(PapyrusCtx *ctx) {
@@ -676,7 +760,9 @@ static void fn_Leveled_GetNthLevel(PapyrusCtx *ctx) { uint32_t e = leveled_entry
 
 // ---- Bulk Registration ----
 
-static void register_magic_item_cls(CPU *c, uint32_t reg, const char *cls) {
+// Enchantment.pex declares the nine scalar effect accessors but none of the four
+// array ones, so with_arrays is 0 for it.
+static void register_magic_item_cls(CPU *c, uint32_t reg, const char *cls, int with_arrays) {
     uint32_t a_i[]   = { SKSE_VM_INT };
     uint32_t a_if[]  = { SKSE_VM_INT, SKSE_VM_FLOAT };
     uint32_t a_ii[]  = { SKSE_VM_INT, SKSE_VM_INT };
@@ -689,19 +775,29 @@ static void register_magic_item_cls(CPU *c, uint32_t reg, const char *cls) {
     reg_pfn(c, reg, cls, "SetNthEffectDuration",      0, SKSE_VM_NONE,                      2, a_ii, fn_Magic_SetNthEffectDur);
     reg_pfn(c, reg, cls, "GetNthEffectMagicEffect",   0, SKSE_TYPE_TYPED_MARKER(0x12),      1, a_i,  fn_Magic_GetNthEffectMGEF);
     reg_pfn(c, reg, cls, "GetCostliestEffectIndex",   0, SKSE_VM_INT,                       0, NULL, fn_Magic_GetCostliestIdx);
+    if (!with_arrays) return;
     reg_pfn(c, reg, cls, "GetEffectMagnitudes",       0, SKSE_VM_FLOAT_ARR,                 0, NULL, fn_Magic_GetEffectMags);
     reg_pfn(c, reg, cls, "GetEffectAreas",            0, SKSE_VM_INT_ARR,                   0, NULL, fn_Magic_GetEffectAreas);
     reg_pfn(c, reg, cls, "GetEffectDurations",        0, SKSE_VM_INT_ARR,                   0, NULL, fn_Magic_GetEffectDurs);
     reg_pfn(c, reg, cls, "GetMagicEffects",           0, SKSE_TYPE_TYPED_ARR_MARKER(0x12),  0, NULL, fn_Magic_GetMagicEffects);
 }
 
-static void register_leveled_cls(CPU *c, uint32_t reg, const char *cls) {
+// LeveledActor.pex has no ChanceNone accessors and LeveledSpell.pex has no
+// GetNthCount, so each subclass gets only what its own script declares.
+#define SKSE_LVL_CHANCE_NONE 1
+#define SKSE_LVL_NTH_COUNT   2
+
+static void register_leveled_cls(CPU *c, uint32_t reg, const char *cls, int have) {
     uint32_t a_i[] = { SKSE_VM_INT };
-    reg_pfn(c, reg, cls, "GetChanceNone", 0, SKSE_VM_INT,           0, NULL, fn_Leveled_GetChanceNone);
-    reg_pfn(c, reg, cls, "SetChanceNone", 0, SKSE_VM_NONE,          1, a_i,  fn_Leveled_SetChanceNone);
+    if (have & SKSE_LVL_CHANCE_NONE) {
+        reg_pfn(c, reg, cls, "GetChanceNone", 0, SKSE_VM_INT,       0, NULL, fn_Leveled_GetChanceNone);
+        reg_pfn(c, reg, cls, "SetChanceNone", 0, SKSE_VM_NONE,      1, a_i,  fn_Leveled_SetChanceNone);
+    }
     reg_pfn(c, reg, cls, "GetNumForms",   0, SKSE_VM_INT,           0, NULL, fn_Leveled_GetNumForms);
     reg_pfn(c, reg, cls, "GetNthForm",    0, SKSE_TYPE_FORM_MARKER, 1, a_i,  fn_Leveled_GetNthForm);
-    reg_pfn(c, reg, cls, "GetNthCount",   0, SKSE_VM_INT,           1, a_i,  fn_Leveled_GetNthCount);
+    if (have & SKSE_LVL_NTH_COUNT) {
+        reg_pfn(c, reg, cls, "GetNthCount", 0, SKSE_VM_INT,         1, a_i,  fn_Leveled_GetNthCount);
+    }
     reg_pfn(c, reg, cls, "GetNthLevel",   0, SKSE_VM_INT,           1, a_i,  fn_Leveled_GetNthLevel);
 }
 
@@ -721,7 +817,6 @@ void skse_register_phase3_papyrus(CPU *c, uint32_t reg) {
     reg_pfn(c, reg, "Race", "GetRace",             1, SKSE_TYPE_TYPED_MARKER(0x0E), 1, a_s,  fn_Race_GetRace);
     reg_pfn(c, reg, "Race", "GetNumPlayableRaces", 1, SKSE_VM_INT,                  0, NULL, fn_Race_GetNumPlayableRaces);
     reg_pfn(c, reg, "Race", "GetNthPlayableRace",  1, SKSE_TYPE_TYPED_MARKER(0x0E), 1, a_i,  fn_Race_GetNthPlayableRace);
-    reg_pfn(c, reg, "Race", "IsPlayable",          0, SKSE_VM_BOOL,                 0, NULL, fn_Race_IsPlayable);
     reg_pfn(c, reg, "Race", "GetSpellCount",       0, SKSE_VM_INT,                  0, NULL, fn_SpellList_GetSpellCount);
     reg_pfn(c, reg, "Race", "GetNthSpell",         0, SKSE_TYPE_TYPED_MARKER(0x16), 1, a_i,  fn_SpellList_GetNthSpell);
     reg_pfn(c, reg, "Race", "GetSkin",             0, SKSE_TYPE_TYPED_MARKER(0x1A), 0, NULL, fn_Race_GetSkin);
@@ -761,11 +856,11 @@ void skse_register_phase3_papyrus(CPU *c, uint32_t reg) {
     reg_pfn(c, reg, "Weapon", "SetEnchantment", 0, SKSE_VM_NONE,                 1, a_ench, fn_Enchantable_SetEnchantment);
 
     // MagicItem subclasses
-    register_magic_item_cls(c, reg, "Spell");
-    register_magic_item_cls(c, reg, "Potion");
-    register_magic_item_cls(c, reg, "Enchantment");
-    register_magic_item_cls(c, reg, "Ingredient");
-    register_magic_item_cls(c, reg, "Scroll");
+    register_magic_item_cls(c, reg, "Spell",       1);
+    register_magic_item_cls(c, reg, "Potion",      1);
+    register_magic_item_cls(c, reg, "Enchantment", 0);
+    register_magic_item_cls(c, reg, "Ingredient",  1);
+    register_magic_item_cls(c, reg, "Scroll",      1);
 
     // MagicEffect
     reg_pfn(c, reg, "MagicEffect", "GetBaseCost",        0, SKSE_VM_FLOAT,  0, NULL, fn_MGEF_GetBaseCost);
@@ -792,26 +887,24 @@ void skse_register_phase3_papyrus(CPU *c, uint32_t reg) {
     reg_pfn(c, reg, "ActorBase", "SetWeight",      0, SKSE_VM_NONE,                 1, a_f,  fn_ActorBase_SetWeight);
     reg_pfn(c, reg, "ActorBase", "GetHeight",      0, SKSE_VM_FLOAT,                0, NULL, fn_ActorBase_GetHeight);
     reg_pfn(c, reg, "ActorBase", "SetHeight",      0, SKSE_VM_NONE,                 1, a_f,  fn_ActorBase_SetHeight);
-    reg_pfn(c, reg, "ActorBase", "GetCombatStyle", 0, SKSE_TYPE_TYPED_MARKER(0x61), 0, NULL, fn_ActorBase_GetCombatStyle);
-    reg_pfn(c, reg, "ActorBase", "GetOutfit",      0, SKSE_TYPE_TYPED_MARKER(0x7D), 1, a_b,  fn_ActorBase_GetOutfit);
+    reg_pfn(c, reg, "ActorBase", "GetCombatStyle", 0, SKSE_TYPE_TYPED_MARKER(0x50), 0, NULL, fn_ActorBase_GetCombatStyle);
+    reg_pfn(c, reg, "ActorBase", "GetOutfit",      0, SKSE_TYPE_TYPED_MARKER(0x7C), 1, a_b,  fn_ActorBase_GetOutfit);
     reg_pfn(c, reg, "ActorBase", "GetSkin",        0, SKSE_TYPE_TYPED_MARKER(0x1A), 0, NULL, fn_ActorBase_GetSkin);
 
     reg_pfn(c, reg, "Actor", "GetSpellCount",            0, SKSE_VM_INT,                  0, NULL, fn_Actor_GetSpellCount);
     reg_pfn(c, reg, "Actor", "GetNthSpell",              0, SKSE_TYPE_TYPED_MARKER(0x16), 1, a_i,  fn_Actor_GetNthSpell);
     reg_pfn(c, reg, "Actor", "GetWornForm",              0, SKSE_TYPE_FORM_MARKER,        1, a_i,  fn_Actor_GetWornForm);
-    reg_pfn(c, reg, "Actor", "GetWornFormId",            0, SKSE_VM_INT,                  1, a_i,  fn_Actor_GetWornFormId);
     reg_pfn(c, reg, "Actor", "IsSwimming",               0, SKSE_VM_BOOL,                 0, NULL, fn_Actor_IsSwimming);
-    reg_pfn(c, reg, "Actor", "QueueNiNodeUpdate",        0, SKSE_VM_NONE,                 0, NULL, fn_Actor_VoidNoop);
+    reg_pfn(c, reg, "Actor", "QueueNiNodeUpdate",        0, SKSE_VM_NONE,                 0, NULL, fn_Actor_QueueNiNodeUpdate);
     reg_pfn(c, reg, "Actor", "RegenerateHead",           0, SKSE_VM_NONE,                 0, NULL, fn_Actor_VoidNoop);
     reg_pfn(c, reg, "Actor", "ResetExpressionOverrides", 0, SKSE_VM_NONE,                 0, NULL, fn_Actor_VoidNoop);
 
     // Quest
     reg_pfn(c, reg, "Quest", "GetNumAliases",  0, SKSE_VM_INT,                  0, NULL, fn_Quest_GetNumAliases);
-    reg_pfn(c, reg, "Quest", "GetNthAlias",    0, SKSE_TYPE_TYPED_MARKER(0x8B), 1, a_i,  fn_Quest_GetNthAlias);
-    reg_pfn(c, reg, "Quest", "GetAliasById",   0, SKSE_TYPE_TYPED_MARKER(0x8B), 1, a_i,  fn_Quest_GetAliasById);
-    reg_pfn(c, reg, "Quest", "GetAliasByName", 0, SKSE_TYPE_TYPED_MARKER(0x8B), 1, a_s,  fn_Quest_GetAliasByName);
+    reg_pfn(c, reg, "Quest", "GetNthAlias",    0, SKSE_TYPE_CLASS_MARKER(SKSE_CLS_ALIAS), 1, a_i,  fn_Quest_GetNthAlias);
+    reg_pfn(c, reg, "Quest", "GetAliasById",   0, SKSE_TYPE_CLASS_MARKER(SKSE_CLS_ALIAS), 1, a_i,  fn_Quest_GetAliasById);
+    reg_pfn(c, reg, "Quest", "GetAliasByName", 0, SKSE_TYPE_CLASS_MARKER(SKSE_CLS_ALIAS), 1, a_s,  fn_Quest_GetAliasByName);
     reg_pfn(c, reg, "Quest", "GetPriority",    0, SKSE_VM_INT,                  0, NULL, fn_Quest_GetPriority);
-    reg_pfn(c, reg, "Quest", "GetName",        0, SKSE_VM_STRING,               0, NULL, fn_Quest_GetName);
 
     // Cell
     reg_pfn(c, reg, "Cell", "GetNumRefs",    0, SKSE_VM_INT,                  1, a_i,  fn_Cell_GetNumRefs);
@@ -819,7 +912,7 @@ void skse_register_phase3_papyrus(CPU *c, uint32_t reg) {
     reg_pfn(c, reg, "Cell", "GetWaterLevel", 0, SKSE_VM_FLOAT,                0, NULL, fn_Cell_GetWaterLevel);
 
     // LeveledList subclasses
-    register_leveled_cls(c, reg, "LeveledItem");
-    register_leveled_cls(c, reg, "LeveledActor");
-    register_leveled_cls(c, reg, "LeveledSpell");
+    register_leveled_cls(c, reg, "LeveledItem",  SKSE_LVL_CHANCE_NONE | SKSE_LVL_NTH_COUNT);
+    register_leveled_cls(c, reg, "LeveledActor", SKSE_LVL_NTH_COUNT);
+    register_leveled_cls(c, reg, "LeveledSpell", SKSE_LVL_CHANCE_NONE);
 }
