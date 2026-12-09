@@ -20,6 +20,7 @@ typedef struct {
     int32_t i32;
     float f32;
     uint32_t form_id;
+    uint32_t form_type;  // 0 = Form (default), or explicit FormType id (e.g. 0x3D = ObjectReference)
     char str[SKSE_MAX_STR_LEN];
 } SKSEEventArg;
 

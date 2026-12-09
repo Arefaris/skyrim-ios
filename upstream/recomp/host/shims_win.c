@@ -7,6 +7,7 @@
 #include "shims.h"
 #include "FNVDisplay.h"
 #include "input.h"
+#include "skse/skse_guest.h"
 #include <time.h>
 
 #define FAKE_HWND 0x00010010u
@@ -108,7 +109,12 @@ SHIM(PeekMessageA) {
     host_pump_events();
     uint32_t m = ARG(c, 0), remove = ARG(c, 4) & 1;
     pthread_mutex_lock(&mq_lk);
-    if (mq_h == mq_t) { pthread_mutex_unlock(&mq_lk); RET(c, 0, 5); return; }
+    if (mq_h == mq_t) {
+        pthread_mutex_unlock(&mq_lk);
+        skse_process_deferred_tasks(c);
+        RET(c, 0, 5);
+        return;
+    }
     QMsg q = mq[mq_h];
     if (remove) mq_h = (mq_h + 1) % 512;
     pthread_mutex_unlock(&mq_lk);

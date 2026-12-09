@@ -70,7 +70,7 @@ static void fn_Race_GetRace(PapyrusCtx *ctx) {
     for (uint32_t i = 0; i < cnt; i++) {
         uint32_t race = G32(entries + i * 4u);
         if (!valid_ptr(race) || MEM[race + 0x12u] != 0x0Eu) continue;
-        uint32_t ed_va = G32(race + 0x1B8u);
+        uint32_t ed_va = G32(race + 0x1D0u); // TESRace::GetEditorID (0x57A950)
         uint32_t fn_va = G32(race + 0x18u);
         if ((valid_ptr(ed_va) && strcasecmp(GSTR(ed_va), edid) == 0) ||
             (valid_ptr(fn_va) && strcasecmp(GSTR(fn_va), edid) == 0)) {
@@ -442,7 +442,7 @@ static void fn_Magic_GetMagicEffects(PapyrusCtx *ctx) {
                 uint32_t eff = G32(entries + i * 4u);
                 uint32_t mg = valid_ptr(eff) ? G32(eff + 0x0Cu) : 0u;
                 P32(tmp, 0); P32(tmp + 4u, 0);
-                if (valid_ptr(mg)) skse_pack_form(ctx->c, ctx->reg, tmp, mg);
+                if (valid_ptr(mg)) skse_pack_form_typed(ctx->c, ctx->reg, tmp, mg, 0x12u);
                 skse_vm_value_assign(ctx->c, out + 0x14u + i * 8u, tmp);
                 skse_vm_value_destroy(ctx->c, tmp);
             }
@@ -618,7 +618,8 @@ static void fn_Actor_GetNthSpell(PapyrusCtx *ctx) {
 }
 static void fn_Actor_IsSwimming(PapyrusCtx *ctx) {
     uint32_t actor = p_self(ctx);
-    r_bool(ctx, valid_ptr(actor) ? ((G32(actor + 0x5Cu) & 0x0400u) != 0) : 0);
+    // Condition::IsSwimming (0x0050AAF0 -> 0x006F0F90): bit 0x0400 of ActorState::flags1 at +0x68.
+    r_bool(ctx, valid_ptr(actor) ? ((G32(actor + 0x68u) & 0x0400u) != 0) : 0);
 }
 static void fn_Actor_GetWornForm(PapyrusCtx *ctx) {
     uint32_t slot_mask = (uint32_t)p_int(ctx, 0, 0);
@@ -687,7 +688,7 @@ static void fn_Quest_GetAliasByName(PapyrusCtx *ctx) {
 }
 static void fn_Quest_GetPriority(PapyrusCtx *ctx) {
     uint32_t q = p_self(ctx);
-    r_int(ctx, valid_ptr(q) ? (int32_t)MEM[q + 0x9Au] : 0);
+    r_int(ctx, valid_ptr(q) ? (int32_t)MEM[q + 0x82u] : 0); // TESQuest::Load DNAM (0x56DD92)
 }
 // ---- Cell ----
 

@@ -59,9 +59,18 @@ void rt_trap(CPU *c, int code, uint32_t addr) {
 #define MOCK_REG_VTBL_VA      0x01802000u
 #define MOCK_REG_REGFORM_VA   0x00F10020u
 #define MOCK_REG_GETCLS_VA    0x00F10028u
+#define MOCK_REG_CREATEOBJ_VA 0x00F10050u
 #define MOCK_REG_CREATEARR_VA 0x00F10054u
 #define MOCK_REG_REGFN_VA     0x00F1005Cu
+#define MOCK_REG_RESOLVE_VA   0x00F1006Cu
 #define MOCK_REG_QUEUEEV_VA   0x00F1008Cu
+#define MOCK_REG_HANDLEPOL_VA 0x00F100B0u
+#define MOCK_REG_BINDPOL_VA   0x00F100B8u
+#define MOCK_POLICY_VA        0x01803000u
+#define MOCK_POLICY_VTBL_VA   0x01803100u
+#define MOCK_POLICY_GETH_VA   0x00F10110u
+#define MOCK_BINDPOL_VA       0x01803200u
+#define MOCK_TYPED_TI_BASE    0x01804000u
 
 #define MOCK_MOVIE_VA         0x01810000u
 #define MOCK_MOVIE_VTBL_VA    0x01810200u
@@ -130,6 +139,7 @@ static int            g_trans_count = 0;
 
 static uint32_t g_pack_form_count = 0;
 static uint32_t g_pack_alias_count = 0;
+static uint32_t g_pack_refalias_count = 0;
 static uint32_t g_mock_deletethis_count = 0;
 static uint32_t g_mock_resetai_count = 0;
 static uint32_t g_mock_ni_update_count = 0;
@@ -137,6 +147,8 @@ static uint32_t g_mock_ni_root_va = 0;
 static uint32_t g_mock_reg_form_count = 0;
 static uint32_t g_mock_handle_target_va = 0;
 static double   g_mock_magicka_cost = 42.5;
+static uint32_t g_mock_savegame_count = 0;
+static char     g_mock_savegame_last[64] = "";
 
 #define MOCK_DELETE_THIS_VA 0x00F11004u
 #define MOCK_NI_UPDATE_VA   0x00F11010u
@@ -230,15 +242,16 @@ void rt_fallback(CPU *c, uint32_t a) {
         /* Mock VM object at +0x18 holds TESForm* */
         uint32_t form = obj ? G32(obj + 0x18u) : 0u;
         SETREG(c, R_EAX, form);
-    } else if (a == TESV_VMPACK_FORM || a == TESV_VMPACK_ALIAS) {
-        if (a == TESV_VMPACK_ALIAS) g_pack_alias_count++;
+    } else if (a == TESV_VMPACK_FORM || a == TESV_VMPACK_ALIAS || a == TESV_VMPACK_REFALIAS) {
+        if (a == TESV_VMPACK_REFALIAS) g_pack_refalias_count++;
+        else if (a == TESV_VMPACK_ALIAS) g_pack_alias_count++;
         else g_pack_form_count++;
         uint32_t out_val = ARG(c, 0);
         uint32_t form    = ARG(c, 1);
         uint32_t obj     = gmalloc(0x20u);
         P32(obj + 0x18u, form);
         if (out_val) {
-            P32(out_val + 0u, 0x00001000u);
+            P32(out_val + 0u, (a == TESV_VMPACK_REFALIAS) ? (MOCK_TYPED_TI_BASE + 0x89u * 8u) : 0x00001000u);
             P32(out_val + 4u, obj);
         }
         SETREG(c, R_EAX, 1u);
@@ -246,9 +259,51 @@ void rt_fallback(CPU *c, uint32_t a) {
         g_mock_reg_form_count++;
         RET(c, 0u, 2);
     } else if (a == MOCK_REG_GETCLS_VA) {
+        uint32_t ft  = ARG(c, 0);
         uint32_t out = ARG(c, 1);
-        if (out) P32(out, 0x00002000u);
+        uint32_t ti  = MOCK_TYPED_TI_BASE + (ft & 0xFFu) * 8u;
+        P32(ti + 4u, skse_guest_cstr("MockFormType"));
+        if (out) P32(out, ti);
         RET(c, 1u, 2);
+    } else if (a == MOCK_REG_HANDLEPOL_VA) {
+        RET(c, MOCK_POLICY_VA, 0);
+    } else if (a == MOCK_REG_BINDPOL_VA) {
+        RET(c, MOCK_BINDPOL_VA, 0);
+    } else if (a == MOCK_POLICY_GETH_VA) {
+        uint32_t form_type = ARG(c, 0);
+        uint32_t form_ptr  = ARG(c, 1);
+        SETREG(c, R_EDX, form_type);
+        RET(c, form_ptr, 2);
+    } else if (a == MOCK_REG_RESOLVE_VA) {
+        uint32_t out_obj = ARG(c, 3);
+        if (out_obj) P32(out_obj, 0u);
+        RET(c, 0u, 4);
+    } else if (a == MOCK_REG_CREATEOBJ_VA) {
+        uint32_t out_obj = ARG(c, 1);
+        uint32_t obj = gmalloc(0x20u);
+        P32(obj + 0x04u, 1u);
+        if (out_obj) P32(out_obj, obj);
+        RET(c, 1u, 2);
+    } else if (a == TESV_OBJBIND_BINDOBJECT) {
+        uint32_t p_obj     = ARG(c, 0);
+        uint32_t obj       = p_obj ? G32(p_obj) : 0u;
+        uint32_t handle_lo = ARG(c, 1);
+        if (obj) P32(obj + 0x18u, handle_lo);
+        RET(c, 1u, 3);
+    } else if (a == TESV_VMVALUE_SETIDENT) {
+        uint32_t val = REG(c, R_ECX);
+        uint32_t p_obj = ARG(c, 0);
+        uint32_t obj = p_obj ? G32(p_obj) : 0u;
+        if (val) P32(val + 4u, obj);
+        if (obj) P32(obj + 0x04u, G32(obj + 0x04u) + 1u);
+        RET(c, 1u, 1);
+    } else if (a == TESV_VMIDENT_DECREF) {
+        uint32_t obj = REG(c, R_ECX);
+        uint32_t rc = obj ? G32(obj + 0x04u) : 0u;
+        if (rc > 0u) { rc--; P32(obj + 0x04u, rc); }
+        RET(c, rc, 0);
+    } else if (a == TESV_VMIDENT_DTOR) {
+        RET(c, 0u, 0);
     } else if (a == MOCK_REG_CREATEARR_VA) {
         uint32_t len = ARG(c, 1);
         uint32_t out = ARG(c, 2);
@@ -513,6 +568,11 @@ void rt_fallback(CPU *c, uint32_t a) {
         RET(c, 0u, 2);
     } else if (a == MOCK_GET_NI_ROOT_VA) {
         RET(c, g_mock_ni_root_va, 1);
+    } else if (a == 0x006814D0u) {
+        uint32_t nm_va = ARG(c, 0);
+        g_mock_savegame_count++;
+        snprintf(g_mock_savegame_last, sizeof(g_mock_savegame_last), "%s", nm_va ? GSTR(nm_va) : "");
+        RET(c, 1u, 3);
     } else {
         fprintf(stderr, "Unexpected guest call %#x\n", a);
         abort();
@@ -528,9 +588,15 @@ static void init_mock_guest(CPU *c) {
     P32(MOCK_REG_VA + 0x00u, MOCK_REG_VTBL_VA);
     P32(MOCK_REG_VTBL_VA + 0x20u, MOCK_REG_REGFORM_VA);
     P32(MOCK_REG_VTBL_VA + 0x28u, MOCK_REG_GETCLS_VA);
+    P32(MOCK_REG_VTBL_VA + 0x50u, MOCK_REG_CREATEOBJ_VA);
     P32(MOCK_REG_VTBL_VA + 0x54u, MOCK_REG_CREATEARR_VA);
     P32(MOCK_REG_VTBL_VA + 0x5Cu, MOCK_REG_REGFN_VA);
+    P32(MOCK_REG_VTBL_VA + 0x6Cu, MOCK_REG_RESOLVE_VA);
     P32(MOCK_REG_VTBL_VA + 0x8Cu, MOCK_REG_QUEUEEV_VA);
+    P32(MOCK_REG_VTBL_VA + 0xB0u, MOCK_REG_HANDLEPOL_VA);
+    P32(MOCK_REG_VTBL_VA + 0xB8u, MOCK_REG_BINDPOL_VA);
+    P32(MOCK_POLICY_VA + 0x00u, MOCK_POLICY_VTBL_VA);
+    P32(MOCK_POLICY_VTBL_VA + 0x10u, MOCK_POLICY_GETH_VA);
 
     /* Movie vtable */
     P32(MOCK_MOVIE_VA + 0x00u, MOCK_MOVIE_VTBL_VA);
@@ -987,9 +1053,13 @@ int main(void) {
     P32(race1 + 0x38u, 0x010A62B4u);/* vtable pointer the old code mistook for flags */
     P32(race1 + 0x34u, r_skin);
     P32(race1 + 0x18Cu, r_voice);
+    P32(race1 + 0x1D0u, skse_guest_cstr("NordRace")); /* TESRace::GetEditorID (0x57A950) */
+    P32(race2 + 0x1B8u, skse_guest_cstr("NordRace")); /* wrong offset must NOT match */
     P32(race_arr + 0u, race1); P32(race_arr + 4u, race2);
     P32(dh + 0x08u + 0x0Eu * 12u + 0u, race_arr);
     P32(dh + 0x08u + 0x0Eu * 12u + 8u, 2u);
+    call_papyrus(&cpu, "Race", "GetRace", 0, 1, (uint32_t[1]){ make_vm_val_str("NordRace") }, res);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == race1);
     call_papyrus(&cpu, "Race", "GetNumPlayableRaces", 0, 0, NULL, res);
     assert(G32(res + 4) == 1u);
     uint32_t zero_idx = make_vm_val_int(0);
@@ -1161,11 +1231,14 @@ int main(void) {
 
     uint32_t qst = gmalloc(0x100u), al_arr = gmalloc(4u), al0 = gmalloc(0x20u);
     MEM[qst + 0x12u] = 0x4Du; /* kQuest */
+    MEM[qst + 0x82u] = 50u;   /* TESQuest::Load DNAM priority (0x56DD92) */
     P32(al0 + 4u, skse_guest_cstr("PlayerAlias"));
     P32(al_arr, al0); P32(qst + 0x30u, al_arr); P32(qst + 0x38u, 1u);
     uint32_t qst_v = make_vm_val_obj_handle(0x3005ULL, qst);
     call_papyrus(&cpu, "Quest", "GetNumAliases", qst_v, 0, NULL, res);
     assert(G32(res + 4) == 1u);
+    call_papyrus(&cpu, "Quest", "GetPriority", qst_v, 0, NULL, res);
+    assert(G32(res + 4) == 50u);
     /* A BGSBaseAlias is not a TESForm, so it goes through the engine's own alias
        packer (TESV_VMPACK_ALIAS) rather than skse_pack_form, which would build a
        handle through the form handle policy and resolve to nothing or to an
@@ -1267,6 +1340,7 @@ int main(void) {
     call_papyrus(&cpu, "Actor", "QueueNiNodeUpdate", make_vm_val_obj_handle(0x14ULL, MOCK_PLAYER_FORM_VA), 0, NULL, res);
     assert((uint32_t)g_queued_count == q_before + 1u);
     assert(strcmp(g_queued[q_before].name, "OnNiNodeUpdate") == 0);
+    assert(g_queued[q_before].types[0] == MOCK_TYPED_TI_BASE + 0x3Du * 8u);
     call_papyrus(&cpu, "Form", "UnregisterForNiNodeUpdate", cf_v, 0, NULL, res);
 
     /* 4. ActorValueInfo.GetPerks */
@@ -1367,6 +1441,102 @@ int main(void) {
     assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == MOCK_RING_FORM_VA);
     call_papyrus(&cpu, "LeveledItem", "GetNthLevel", ll_v, 1, &z_idx, res);
     assert(G32(res + 4) == 10u);
+
+    /* 8. Typed Form packing + Utility.Resize*Array fill + Input virtual keys */
+    P32(pk_stage + 0x48u, pk_stage);
+    call_papyrus(&cpu, "Perk", "GetNextPerk", make_vm_val_obj_handle(0x4008ULL, pk_stage), 0, NULL, res);
+    assert(G32(res + 0u) == MOCK_TYPED_TI_BASE + 0x5Cu * 8u);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == pk_stage);
+
+    uint32_t src_iarr = gmalloc(0x14u + 2u * 8u);
+    P32(src_iarr + 0x08u, 2u);
+    P32(src_iarr + 0x14u + 0u, SKSE_VM_INT); P32(src_iarr + 0x14u + 4u, 11u);
+    P32(src_iarr + 0x14u + 8u, SKSE_VM_INT); P32(src_iarr + 0x14u + 12u, 22u);
+    uint32_t iarr_v = gmalloc(8u);
+    P32(iarr_v, SKSE_VM_INT_ARR); P32(iarr_v + 4u, src_iarr);
+    call_papyrus(&cpu, "Utility", "ResizeIntArray", 0, 3,
+                 (uint32_t[3]){ iarr_v, make_vm_val_int(4), make_vm_val_int(88) }, res);
+    uint32_t out_iarr = G32(res + 4u);
+    assert(out_iarr && G32(out_iarr + 0x08u) == 4u);
+    assert(G32(out_iarr + 0x14u + 4u) == 11u && G32(out_iarr + 0x14u + 28u) == 88u);
+
+    call_papyrus(&cpu, "Input", "GetMappedKey", 0, 2, (uint32_t[2]){ make_vm_val_str("Jump"), make_vm_val_int(-1) }, res);
+    assert(G32(res + 4u) == 57u);
+    call_papyrus(&cpu, "Input", "GetMappedControl", 0, 1, (uint32_t[1]){ make_vm_val_int(57) }, res);
+    assert(G32(res) == SKSE_VM_STRING && strcmp(GSTR(G32(res + 4u)), "Jump") == 0);
+    call_papyrus(&cpu, "Input", "HoldKey", 0, 1, (uint32_t[1]){ make_vm_val_int(200) }, res);
+    call_papyrus(&cpu, "Input", "IsKeyPressed", 0, 1, (uint32_t[1]){ make_vm_val_int(200) }, res);
+    assert(G32(res + 4u) == 1u);
+    call_papyrus(&cpu, "Input", "GetNthKeyPressed", 0, 1, (uint32_t[1]){ make_vm_val_int(0) }, res);
+    assert((int32_t)G32(res + 4u) == 200);
+    call_papyrus(&cpu, "Input", "GetNthKeyPressed", 0, 1, (uint32_t[1]){ make_vm_val_int(999) }, res);
+    assert((int32_t)G32(res + 4u) == -1);
+    call_papyrus(&cpu, "Input", "ReleaseKey", 0, 1, (uint32_t[1]){ make_vm_val_int(200) }, res);
+    call_papyrus(&cpu, "Input", "IsKeyPressed", 0, 1, (uint32_t[1]){ make_vm_val_int(200) }, res);
+    assert(G32(res + 4u) == 0u);
+
+    /* 9. Player XP (PlayerCharacter+0x614 -> data+0x00) + deferred SaveGame */
+    uint32_t p_skills = gmalloc(0x10u), p_skills_data = gmalloc(0x10u);
+    P32(MOCK_PLAYER_FORM_VA + 0x614u, p_skills);
+    P32(p_skills + 0x00u, p_skills_data);
+    P32(p_skills_data + 0x00u, 0u);
+    float new_xp = 123.5f;
+    uint32_t xp_bits = 0; memcpy(&xp_bits, &new_xp, 4);
+    uint32_t xp_v = gmalloc(8u); P32(xp_v, SKSE_VM_FLOAT); P32(xp_v + 4u, xp_bits);
+    call_papyrus(&cpu, "Game", "SetPlayerExperience", 0, 1, &xp_v, res);
+    call_papyrus(&cpu, "Game", "GetPlayerExperience", 0, 0, NULL, res);
+    assert(G32(res) == SKSE_VM_FLOAT && G32(res + 4u) == xp_bits);
+
+    P32(0x01B2E3A8u, gmalloc(0x40u)); /* BGSSaveLoadManager* */
+    g_mock_savegame_count = 0;
+    call_papyrus(&cpu, "Game", "SaveGame", 0, 1, (uint32_t[1]){ make_vm_val_str("SKSETestSave") }, res);
+    assert(g_mock_savegame_count == 0u); /* must defer, never call synchronously inside Papyrus */
+    skse_process_deferred_tasks(&cpu);
+    assert(g_mock_savegame_count == 1u && strcmp(g_mock_savegame_last, "SKSETestSave") == 0);
+    skse_process_deferred_tasks(&cpu);
+    assert(g_mock_savegame_count == 1u);
+
+    /* 10. GameData.GetAllAmmo (bit 1 kNonPlayable vs bit 2 Non-Bolt),
+           ObjectReference aliases (+0x04), Actor.IsSwimming (+0x68) */
+    uint32_t ammo_arr = gmalloc(8u), ammo_ok = gmalloc(0xA0u), ammo_np = gmalloc(0xA0u);
+    MEM[ammo_ok + 0x12u] = 0x2Au; P32(ammo_ok + 0x0Cu, 0x0001397Du); P32(ammo_ok + 0x90u, 0x04u); /* Non-Bolt arrow, playable */
+    MEM[ammo_np + 0x12u] = 0x2Au; P32(ammo_np + 0x0Cu, 0x0001397Eu); P32(ammo_np + 0x90u, 0x06u); /* Non-Playable */
+    P32(ammo_arr + 0u, ammo_ok); P32(ammo_arr + 4u, ammo_np);
+    P32(dh + 0x08u + 0x2Au * 12u + 0u, ammo_arr);
+    P32(dh + 0x08u + 0x2Au * 12u + 8u, 2u);
+    uint32_t no_kw = gmalloc(8u); P32(no_kw, (MOCK_TYPED_TI_BASE + 0x04u * 8u) | 1u); P32(no_kw + 4u, 0u);
+    call_papyrus(&cpu, "GameData", "GetAllAmmo", 0, 3,
+                 (uint32_t[3]){ make_vm_val_str(""), no_kw, make_vm_val_bool(1) }, res);
+    uint32_t gd_ammo_out = G32(res + 4u);
+    assert(gd_ammo_out && G32(gd_ammo_out + 0x08u) == 1u);
+
+    /* ExtraAliasInstanceArray: 12-byte BGSRefAliasInstanceData (+0x00 quest, +0x04 BGSRefAlias*) */
+    uint32_t ref_ex_al = gmalloc(0x20u), ref_al_ent = gmalloc(4u), ref_inst = gmalloc(12u), ref_al = gmalloc(0x20u);
+    P32(ref_al + 0x00u, 0x010A3A74u); /* BGSRefAlias vtable */
+    P32(ref_inst + 0x00u, qst); P32(ref_inst + 0x04u, ref_al); P32(ref_inst + 0x08u, 0u);
+    P32(ref_al_ent, ref_inst);
+    P32(ref_ex_al + 0x00u, 0x01079AB8u);
+    P32(ref_ex_al + 0x08u, ref_al_ent); P32(ref_ex_al + 0x10u, 1u);
+    P32(MOCK_PLAYER_FORM_VA + 0x48u, ref_ex_al);
+    call_papyrus(&cpu, "ObjectReference", "GetNumReferenceAliases", act_v, 0, NULL, res);
+    assert(G32(res + 4u) == 1u);
+    uint32_t ra_before = g_pack_refalias_count;
+    call_papyrus(&cpu, "ObjectReference", "GetNthReferenceAlias", act_v, 1, &zero_idx, res);
+    assert(g_pack_refalias_count == ra_before + 1u);
+    assert(G32(res + 0u) == MOCK_TYPED_TI_BASE + 0x89u * 8u);
+    assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == ref_al);
+    call_papyrus(&cpu, "ObjectReference", "GetReferenceAliases", act_v, 0, NULL, res);
+    assert(G32(res + 4u) && G32(G32(res + 4u) + 0x08u) == 1u);
+
+    /* Actor.IsSwimming reads ActorState::flags1 (+0x68 bit 0x0400), not +0x5C */
+    P32(MOCK_PLAYER_FORM_VA + 0x5Cu, 0x0400u);
+    P32(MOCK_PLAYER_FORM_VA + 0x68u, 0u);
+    call_papyrus(&cpu, "Actor", "IsSwimming", act_v, 0, NULL, res);
+    assert(G32(res + 4u) == 0u);
+    P32(MOCK_PLAYER_FORM_VA + 0x68u, 0x0400u);
+    call_papyrus(&cpu, "Actor", "IsSwimming", act_v, 0, NULL, res);
+    assert(G32(res + 4u) == 1u);
+    P32(MOCK_PLAYER_FORM_VA + 0x68u, 0u);
 
     /* papyrus_error hook */
     uint32_t err_sp = 0x01F00000u - 16u;

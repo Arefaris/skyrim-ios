@@ -13,6 +13,7 @@
 #include "skse_guest.h"
 #include "skse_events.h"
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -771,20 +772,14 @@ static uint32_t ref_collect_aliases(PapyrusCtx *ctx, uint32_t extralist, uint32_
     for (uint32_t i = 0; i < count && n < max_n; i++) {
         uint32_t inst = G32(entries + i * 4u);
         if (!valid_ptr(inst)) continue;
-        uint32_t arr = G32(inst + 0x08u);
-        if (!valid_ptr(arr)) continue;
-        uint32_t a_ent = G32(arr + 0x00u);
-        uint32_t a_cnt = G32(arr + 0x08u);
-        if (!valid_ptr(a_ent) || a_cnt > 256u) continue;
-        for (uint32_t j = 0; j < a_cnt && n < max_n; j++) {
-            uint32_t al = G32(a_ent + j * 4u);
-            if (!valid_ptr(al)) continue;
-            uint32_t vt = G32(al);
-            if (vt <= 0x0106B000u || vt >= 0x0123B000u) continue;
-            int dup = 0;
-            for (uint32_t k = 0; k < n && !dup; k++) dup = (out[k] == al);
-            if (!dup) out[n++] = al;
-        }
+        // BGSRefAliasInstanceData (0x004286A0): +0x00 TESQuest*, +0x04 BGSRefAlias*, +0x08 unk
+        uint32_t al = G32(inst + 0x04u);
+        if (!valid_ptr(al)) continue;
+        uint32_t vt = G32(al);
+        if (vt <= 0x0106B000u || vt >= 0x0123B000u) continue;
+        int dup = 0;
+        for (uint32_t k = 0; k < n && !dup; k++) dup = (out[k] == al);
+        if (!dup) out[n++] = al;
     }
     return n;
 }
@@ -1466,31 +1461,90 @@ static void fn_Game_GetTintMaskColor(PapyrusCtx *ctx) { r_int(ctx, 0); }  // TOD
 // Stub: see GetNumTintMasks.
 // global String GetTintMaskTexturePath(Int type, Int index)
 static void fn_Game_GetTintMaskTexturePath(PapyrusCtx *ctx) { r_str(ctx, ""); }  // TODO(phase4)
+static pthread_mutex_t g_saveload_lock = PTHREAD_MUTEX_INITIALIZER;
+static int  g_pending_save;
+static char g_pending_save_name[260];
+static int  g_pending_load;
+static char g_pending_load_name[260];
+static int  g_in_deferred_saveload;
+
+void skse_p4b_reset(void) {
+    pthread_mutex_lock(&g_saveload_lock);
+    g_pending_save = 0;
+    g_pending_save_name[0] = '\0';
+    g_pending_load = 0;
+    g_pending_load_name[0] = '\0';
+    g_in_deferred_saveload = 0;
+    pthread_mutex_unlock(&g_saveload_lock);
+}
+
+void skse_process_deferred_tasks(CPU *c) {
+    if (!c || !MEM || g_in_deferred_saveload) return;
+    char save_name[260];
+    char load_name[260];
+    int do_save = 0, do_load = 0;
+    pthread_mutex_lock(&g_saveload_lock);
+    if (g_pending_save) {
+        snprintf(save_name, sizeof(save_name), "%s", g_pending_save_name);
+        g_pending_save = 0;
+        do_save = 1;
+    }
+    if (g_pending_load) {
+        snprintf(load_name, sizeof(load_name), "%s", g_pending_load_name);
+        g_pending_load = 0;
+        do_load = 1;
+    }
+    pthread_mutex_unlock(&g_saveload_lock);
+    if (!do_save && !do_load) return;
+    uint32_t mgr = G32(P4B_SAVELOAD_MGR_PTR);
+    if (!valid_ptr(mgr)) return;
+    g_in_deferred_saveload = 1;
+    if (do_save) {
+        size_t sz = strlen(save_name) + 1u;
+        uint32_t buf = gmalloc((uint32_t)sz);
+        if (buf) {
+            memcpy(MEM + buf, save_name, sz);
+            uint32_t args[3] = { buf, 0xFFFFFFFFu, 0u };
+            skse_call_thiscall(c, P4B_SAVEGAME_FN, mgr, 3, args);
+            gfree(buf);
+        }
+    }
+    if (do_load) {
+        size_t sz = strlen(load_name) + 1u;
+        uint32_t buf = gmalloc((uint32_t)sz);
+        if (buf) {
+            memcpy(MEM + buf, load_name, sz);
+            uint32_t args[4] = { buf, 0xFFFFFFFFu, 0u, 1u };
+            skse_call_thiscall(c, P4B_LOADGAME_FN, mgr, 4, args);
+            gfree(buf);
+        }
+    }
+    g_in_deferred_saveload = 0;
+}
+
+// BGSSaveLoadManager::Save / Load call FreezeVM (0x00C52840) to wait for all
+// running Papyrus threads to suspend. Calling them synchronously inside a
+// native Papyrus callback deadlocks the calling thread, so queue them for the
+// main loop frame boundary instead.
 // global None LoadGame(String name)
 static void fn_Game_LoadGame(PapyrusCtx *ctx) {
     const char *name = p_str(ctx, 0);
     uint32_t mgr = G32(P4B_SAVELOAD_MGR_PTR);
     if (!name[0] || !valid_ptr(mgr)) return;
-    size_t sz = strlen(name) + 1u;
-    uint32_t buf = gmalloc((uint32_t)sz);
-    if (!buf) return;
-    memcpy(MEM + buf, name, sz);
-    uint32_t args[4] = { buf, 0xFFFFFFFFu, 0u, 1u };
-    skse_call_thiscall(ctx->c, P4B_LOADGAME_FN, mgr, 4, args);
-    gfree(buf);
+    pthread_mutex_lock(&g_saveload_lock);
+    snprintf(g_pending_load_name, sizeof(g_pending_load_name), "%s", name);
+    g_pending_load = 1;
+    pthread_mutex_unlock(&g_saveload_lock);
 }
 // global None SaveGame(String name)
 static void fn_Game_SaveGame(PapyrusCtx *ctx) {
     const char *name = p_str(ctx, 0);
     uint32_t mgr = G32(P4B_SAVELOAD_MGR_PTR);
     if (!name[0] || !valid_ptr(mgr)) return;
-    size_t sz = strlen(name) + 1u;
-    uint32_t buf = gmalloc((uint32_t)sz);
-    if (!buf) return;
-    memcpy(MEM + buf, name, sz);
-    uint32_t args[3] = { buf, 0xFFFFFFFFu, 0u };
-    skse_call_thiscall(ctx->c, P4B_SAVEGAME_FN, mgr, 3, args);
-    gfree(buf);
+    pthread_mutex_lock(&g_saveload_lock);
+    snprintf(g_pending_save_name, sizeof(g_pending_save_name), "%s", name);
+    g_pending_save = 1;
+    pthread_mutex_unlock(&g_saveload_lock);
 }
 // Finds the entry in the engine's misc-stat table by the interned name pointer (the comparison
 // IncrementStat / QueryStat make) and stores the value at +8.
@@ -1630,7 +1684,9 @@ static void gd_collect(PapyrusCtx *ctx, uint32_t form_type, GdFilterFn pred, voi
 static int gd_filter_ammo(uint32_t f, void *ud) {
     int playable = *(int *)ud;
     if (!playable) return 1;
-    return (G32(f + 0x08u) & 4u) == 0u && (G32(f + 0x90u) & 4u) == 0u;
+    // TESAmmo::IsPlayable (0x00495BA0, vtable +0x64): bit 1 (0x02) at +0x90 is kNonPlayable
+    // (bit 2, 0x04, is Non-Bolt — set on all arrows).
+    return (G32(f + 0x08u) & 4u) == 0u && (G32(f + 0x90u) & 2u) == 0u;
 }
 struct GdArmorCfg { int playable, ignore_tmpl, ignore_ench, only_ench, ignore_skin; };
 static int gd_filter_armor(uint32_t f, void *ud) {
@@ -1761,7 +1817,7 @@ static void fn_ObjectReference_GetNthReferenceAlias(PapyrusCtx *ctx) {
     int32_t n = p_int(ctx, 0, -1);
     uint32_t out[256];
     uint32_t cnt = ref ? ref_collect_aliases(ctx, ref + P4B_REF_EXTRALIST, out, 256u) : 0u;
-    skse_ctx_ret_alias(ctx, (n >= 0 && (uint32_t)n < cnt) ? out[(uint32_t)n] : 0u);
+    skse_ctx_ret_refalias(ctx, (n >= 0 && (uint32_t)n < cnt) ? out[(uint32_t)n] : 0u);
 }
 // Int GetNumReferenceAliases()
 static void fn_ObjectReference_GetNumReferenceAliases(PapyrusCtx *ctx) {
@@ -2237,7 +2293,7 @@ static void fn_WornObject_GetNthReferenceAlias(PapyrusCtx *ctx) {
     int32_t n = p_int(ctx, 3, -1);
     uint32_t out[256];
     uint32_t cnt = list ? ref_collect_aliases(ctx, list, out, 256u) : 0u;
-    skse_ctx_ret_alias(ctx, (n >= 0 && (uint32_t)n < cnt) ? out[(uint32_t)n] : 0u);
+    skse_ctx_ret_refalias(ctx, (n >= 0 && (uint32_t)n < cnt) ? out[(uint32_t)n] : 0u);
 }
 // global Int GetNumReferenceAliases(Actor akActor, Int handSlot, Int slotMask)
 static void fn_WornObject_GetNumReferenceAliases(PapyrusCtx *ctx) {

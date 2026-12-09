@@ -500,7 +500,7 @@ void skse_events_fnargs_copy_thunk(CPU *c) {
             case SKSE_ARG_FORM: {
                 uint32_t form = skse_lookup_form_by_id(c, a->form_id);
                 if (form && reg) {
-                    skse_pack_form(c, reg, tmp_val, form);
+                    skse_pack_form_typed(c, reg, tmp_val, form, a->form_type);
                     skse_vm_value_assign(c, dst_el, tmp_val);
                     skse_vm_value_destroy(c, tmp_val);
                 }
@@ -627,6 +627,7 @@ void skse_events_dispatch_ninode_update(CPU *c, uint32_t actor_ptr) {
     memset(&arg, 0, sizeof(arg));
     arg.kind = SKSE_ARG_FORM;
     arg.form_id = form_id;
+    arg.form_type = 0x3Du; // Form/Alias/ActiveMagicEffect.OnNiNodeUpdate(ObjectReference akActor)
     for (int i = 0; i < ntargets; i++) {
         queue_papyrus_event(c, targets[i], "OnNiNodeUpdate", 1, &arg);
     }

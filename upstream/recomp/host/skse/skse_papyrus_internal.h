@@ -25,6 +25,7 @@ typedef struct {
     uint32_t page_off;
     uint32_t res_val;
     int nargs;
+    uint32_t ret_form_type;
 } PapyrusCtx;
 
 typedef void (*SKSEPapyrusFn)(PapyrusCtx *ctx);
@@ -52,6 +53,7 @@ void skse_ctx_ret_float(PapyrusCtx *ctx, float val);
 void skse_ctx_ret_str(PapyrusCtx *ctx, const char *s);
 void skse_ctx_ret_form(PapyrusCtx *ctx, uint32_t form_ptr);
 void skse_ctx_ret_alias(PapyrusCtx *ctx, uint32_t alias_ptr);
+void skse_ctx_ret_refalias(PapyrusCtx *ctx, uint32_t alias_ptr);
 void skse_ctx_ret_array(PapyrusCtx *ctx, uint32_t arr_type, uint32_t arr_ptr);
 
 // Array argument access: returns the guest VMArray pointer (0 when the argument is
@@ -82,4 +84,5 @@ void skse_reg_papyrus_fn(CPU *c, uint32_t reg, const char *cls, const char *name
 void skse_register_phase3_papyrus(CPU *c, uint32_t reg);
 void skse_register_phase4a_papyrus(CPU *c, uint32_t reg);
 void skse_register_phase4b_papyrus(CPU *c, uint32_t reg);
+void skse_p4b_reset(void);
 void skse_register_phase4c_papyrus(CPU *c, uint32_t reg);

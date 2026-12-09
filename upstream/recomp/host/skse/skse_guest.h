@@ -56,9 +56,14 @@
 #define TESV_FRAME_GET_ARG         0x00C3AC40u  // __thiscall (frame, idx, pageOff) RET 0xc
 #define TESV_VMVALUE_ASSIGN        0x00C329E0u  // __thiscall (VMValue *src) RET 0x4
 #define TESV_VMVALUE_DESTROY       0x00C328E0u  // __thiscall () RET 0
+#define TESV_VMVALUE_SETIDENT      0x00C32BF0u  // __thiscall (VMIdentifier **pObj) RET 0x4
+#define TESV_VMIDENT_DECREF        0x00C30720u  // __thiscall VMIdentifier () -> refcount
+#define TESV_VMIDENT_DTOR          0x00C30E90u  // __thiscall VMIdentifier ()
+#define TESV_OBJBIND_BINDOBJECT    0x00C2BCD0u  // __thiscall ObjectBindPolicy (VMIdentifier **obj_slot, uint64_t handle) RET 0xc
 #define TESV_VMUNPACK_FORM         0x008D90E0u  // __cdecl (VMValue*, VMClassRegistry*)
 #define TESV_VMPACK_FORM           0x008C31B0u  // EAX=registry, __cdecl (VMValue *out, TESForm *form)
 #define TESV_VMPACK_ALIAS          0x00917010u  // EAX=registry, __cdecl (VMValue *out, BGSBaseAlias *alias)
+#define TESV_VMPACK_REFALIAS       0x008CE300u  // EAX=registry, __cdecl (VMValue *out, BGSRefAlias *alias)
 #define TESV_VMGET_FORM_TYPEINFO   0x008C1B40u  // __cdecl (VMTypeInfo **out, VMClassRegistry*)
 #define TESV_BSSCRA_RESIZE_VMVAL   0x008C2A70u  // __thiscall BSScrapArray<VMValue> (uint32_t count) RET 0x4
 
@@ -168,7 +173,9 @@ uint32_t skse_get_registry(void);
 uint32_t skse_lookup_form_by_id(CPU *c, uint32_t form_id);
 uint32_t skse_unpack_form(CPU *c, uint32_t vm_val_ptr, uint32_t registry);
 void     skse_pack_form(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t form_ptr);
+void     skse_pack_form_typed(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t form_ptr, uint32_t form_type);
 void     skse_pack_alias(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t alias_ptr);
+void     skse_pack_refalias(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t alias_ptr);
 uint32_t skse_get_form_type_info(CPU *c, uint32_t registry, uint32_t form_type);
 uint32_t skse_get_class_type_info(CPU *c, uint32_t registry, const char *class_name);
 uint32_t skse_vm_create_array(CPU *c, uint32_t elem_type, uint32_t len);
@@ -184,6 +191,7 @@ int      skse_is_menu_open(CPU *c, const char *menu_name);
 // Subsystem entry points & reset
 void skse_core_init(void);
 void skse_core_reset(void);
+void skse_process_deferred_tasks(CPU *c);
 void rt_skse_call(CPU *c, uint32_t a);
 void skse_hook_register_papyrus(CPU *c);
 void skse_hook_scaleform_load_movie(CPU *c);

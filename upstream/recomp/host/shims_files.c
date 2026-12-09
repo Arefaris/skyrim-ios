@@ -280,7 +280,12 @@ SHIM(CopyFileA) {
     if (in) fclose(in); if (out) fclose(out);
     RET(c, ok, 3);
 }
-SHIM(CreateDirectoryA) { char p[1024]; host_path(GSTR(ARG(c, 0)), p, sizeof p); int r = mkdir(p, 0755); RET(c, r == 0, 2); }
+SHIM(CreateDirectoryA) {
+    char p[1024]; host_path(GSTR(ARG(c, 0)), p, sizeof p);
+    int r = mkdir(p, 0755);
+    if (r != 0) SETERR(errno == EEXIST ? 183 : (errno == ENOENT ? 3 : 5));
+    RET(c, r == 0, 2);
+}
 SHIM(GetFileAttributesA) {
     char p[1024]; host_path(GSTR(ARG(c, 0)), p, sizeof p); struct stat st;
     if (stat(p, &st)) { SETERR(2); RET(c, 0xFFFFFFFFu, 1); return; }

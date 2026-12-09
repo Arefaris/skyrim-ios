@@ -16,18 +16,22 @@ typedef struct {
     const char *cls;
     const char *name;
     SKSEPapyrusFn fn;
+    uint32_t ret_form_type;
 } RegisteredPapyrusFn;
 
 static RegisteredPapyrusFn g_papyrus_fns[MAX_PAPYRUS_FNS];
 static uint32_t            g_papyrus_count;
 static uint32_t            g_papyrus_vtbl_va;
 static int                 g_papyrus_registered;
+static uint8_t             g_skse_held_keys[256];
 
 void skse_papyrus_reset(void) {
     memset(g_papyrus_fns, 0, sizeof(g_papyrus_fns));
+    memset(g_skse_held_keys, 0, sizeof(g_skse_held_keys));
     g_papyrus_count = 0;
     g_papyrus_vtbl_va = 0;
     g_papyrus_registered = 0;
+    skse_p4b_reset();
 }
 
 uint32_t skse_papyrus_registered_count(void) {
@@ -161,7 +165,7 @@ static void ctx_ret_form(PapyrusCtx *ctx, uint32_t form_ptr) {
     P32(tmp, 0);
     P32(tmp + 4u, 0);
     if (form_ptr && ctx->reg) {
-        skse_pack_form(ctx->c, ctx->reg, tmp, form_ptr);
+        skse_pack_form_typed(ctx->c, ctx->reg, tmp, form_ptr, ctx->ret_form_type);
     }
     skse_vm_value_assign(ctx->c, ctx->res_val, tmp);
     skse_vm_value_destroy(ctx->c, tmp);
@@ -275,7 +279,7 @@ void skse_ctx_ret_form_arr(PapyrusCtx *ctx, uint32_t form_type, const uint32_t *
         for (uint32_t i = 0; i < n; i++) {
             P32(tmp, 0);
             P32(tmp + 4u, 0);
-            if (forms[i]) skse_pack_form(ctx->c, ctx->reg, tmp, forms[i]);
+            if (forms[i]) skse_pack_form_typed(ctx->c, ctx->reg, tmp, forms[i], form_type);
             skse_vm_value_assign(ctx->c, arr + 0x14u + i * 8u, tmp);
             skse_vm_value_destroy(ctx->c, tmp);
         }
@@ -293,17 +297,26 @@ static const uint32_t g_class_type_ids[SKSE_CLS_COUNT] = {
     0x89u,   // SKSE_CLS_REFERENCEALIAS (BGSRefAlias)
 };
 
-void skse_ctx_ret_alias(PapyrusCtx *ctx, uint32_t alias_ptr) {
+static void ret_alias_with_packer(PapyrusCtx *ctx, uint32_t alias_ptr, int is_refalias) {
     uint32_t tmp = gmalloc(8);
     if (!tmp) return;
     P32(tmp, 0);
     P32(tmp + 4u, 0);
     if (alias_ptr && ctx->reg) {
-        skse_pack_alias(ctx->c, ctx->reg, tmp, alias_ptr);
+        if (is_refalias) skse_pack_refalias(ctx->c, ctx->reg, tmp, alias_ptr);
+        else             skse_pack_alias(ctx->c, ctx->reg, tmp, alias_ptr);
     }
     skse_vm_value_assign(ctx->c, ctx->res_val, tmp);
     skse_vm_value_destroy(ctx->c, tmp);
     gfree(tmp);
+}
+
+void skse_ctx_ret_alias(PapyrusCtx *ctx, uint32_t alias_ptr) {
+    ret_alias_with_packer(ctx, alias_ptr, 0);
+}
+
+void skse_ctx_ret_refalias(PapyrusCtx *ctx, uint32_t alias_ptr) {
+    ret_alias_with_packer(ctx, alias_ptr, 1);
 }
 
 void skse_ctx_ret_alias_arr(PapyrusCtx *ctx, uint32_t cls_idx, const uint32_t *aliases, uint32_t n) {
@@ -320,7 +333,10 @@ void skse_ctx_ret_alias_arr(PapyrusCtx *ctx, uint32_t cls_idx, const uint32_t *a
         for (uint32_t i = 0; i < n; i++) {
             P32(tmp, 0);
             P32(tmp + 4u, 0);
-            if (aliases[i]) skse_pack_alias(ctx->c, ctx->reg, tmp, aliases[i]);
+            if (aliases[i]) {
+                if (cls_idx == SKSE_CLS_REFERENCEALIAS) skse_pack_refalias(ctx->c, ctx->reg, tmp, aliases[i]);
+                else                                    skse_pack_alias(ctx->c, ctx->reg, tmp, aliases[i]);
+            }
             skse_vm_value_assign(ctx->c, arr + 0x14u + i * 8u, tmp);
             skse_vm_value_destroy(ctx->c, tmp);
         }
@@ -746,6 +762,7 @@ static void fn_Utility_CreateFormArray(PapyrusCtx *ctx) {
 static void resize_typed_array(PapyrusCtx *ctx, uint32_t default_type) {
     uint32_t src_v = ctx_raw_arg(ctx, 0);
     int32_t new_size = ctx_int(ctx, 1, 0);
+    uint32_t fill_v = ctx_raw_arg(ctx, 2);
     if (new_size < 0) new_size = 0;
     if (new_size > 4096) new_size = 4096;
     uint32_t src_arr = src_v ? G32(src_v + 4u) : 0;
@@ -754,11 +771,17 @@ static void resize_typed_array(PapyrusCtx *ctx, uint32_t default_type) {
                        : (src_arr_type >= 0x0bu ? src_arr_type - 10u : default_type - 10u);
     uint32_t dst_arr = skse_vm_create_array(ctx->c, elem_type, (uint32_t)new_size);
     if (!dst_arr) return;
+    uint32_t copy_n = 0;
     if (src_arr) {
         uint32_t old_len = G32(src_arr + 0x08u);
-        uint32_t copy_n = old_len < (uint32_t)new_size ? old_len : (uint32_t)new_size;
+        copy_n = old_len < (uint32_t)new_size ? old_len : (uint32_t)new_size;
         for (uint32_t i = 0; i < copy_n; i++) {
             skse_vm_value_assign(ctx->c, dst_arr + 0x14u + i * 8u, src_arr + 0x14u + i * 8u);
+        }
+    }
+    if (fill_v && (uint32_t)new_size > copy_n) {
+        for (uint32_t i = copy_n; i < (uint32_t)new_size; i++) {
+            skse_vm_value_assign(ctx->c, dst_arr + 0x14u + i * 8u, fill_v);
         }
     }
     ctx_ret_array(ctx, src_arr_type, dst_arr);
@@ -930,8 +953,32 @@ static void fn_Game_ModPerkPoints(PapyrusCtx *ctx) {
         MEM[p + 0x6E1u] = (uint8_t)cur;
     }
 }
-static void fn_Game_GetPlayerXP(PapyrusCtx *ctx)      { ctx_ret_float(ctx, 0.0f); }
-static void fn_Game_SetPlayerXP(PapyrusCtx *ctx)      { (void)ctx_float(ctx, 0, 0.0f); }
+static uint32_t player_skills_data_ptr(void) {
+    uint32_t p = G32(TESV_PLAYER_PTR);
+    if (!skse_valid_ptr(p)) return 0;
+    uint32_t skills = G32(p + 0x614u); // PlayerCharacter::skills (0x00733256)
+    if (!skse_valid_ptr(skills)) return 0;
+    uint32_t data = G32(skills);       // PlayerSkills::data (0x007602DB / 0x0076046D)
+    return skse_valid_ptr(data) ? data : 0;
+}
+static void fn_Game_GetPlayerXP(PapyrusCtx *ctx) {
+    uint32_t data = player_skills_data_ptr();
+    float xp = 0.0f;
+    if (data) {
+        uint32_t bits = G32(data);
+        memcpy(&xp, &bits, 4);
+    }
+    ctx_ret_float(ctx, xp);
+}
+static void fn_Game_SetPlayerXP(PapyrusCtx *ctx) {
+    float xp = ctx_float(ctx, 0, 0.0f);
+    uint32_t data = player_skills_data_ptr();
+    if (data) {
+        uint32_t bits = 0;
+        memcpy(&bits, &xp, 4);
+        P32(data, bits);
+    }
+}
 static void fn_Game_GetXPForLevel(PapyrusCtx *ctx)    {
     int32_t lvl = ctx_int(ctx, 0, 1);
     ctx_ret_float(ctx, (float)(lvl * 25 + 50));
@@ -940,15 +987,88 @@ static void fn_Game_IsFavorited(PapyrusCtx *ctx)      { (void)ctx_form(ctx, 0); 
 
 // ---- Input Script ----
 
+static const struct {
+    const char *name;
+    int gamepad;
+    int keyboard;
+} g_input_kmap[] = {
+    { "Jump",               279, 57  },
+    { "Activate",           276, 18  },
+    { "Ready Weapon",       278, 19  },
+    { "Sneak",              272, 29  },
+    { "Sprint",             274, 56  },
+    { "Favorites",          266, 16  },
+    { "Wait",               271, 20  },
+    { "Journal",            270, 36  },
+    { "Toggle POV",         273, 33  },
+    { "Left Attack/Block",  274, 201 },
+    { "Right Attack/Block", 275, 209 },
+    { "Accept",             276, 28  },
+    { "Cancel",             277, 15  },
+    { "XButton",            278, 19  },
+    { "YButton",            279, 57  },
+    { "PageUp",             274, 201 },
+    { "PageDown",           275, 209 },
+    { "Tween Menu",         277, 15  },
+};
+
 static void fn_Input_IsKeyPressed(PapyrusCtx *ctx) {
-    uint32_t k = (uint32_t)ctx_int(ctx, 0, 0);
-    ctx_ret_bool(ctx, k > 0 && k < 256 ? 0 : 0);
+    int32_t k = ctx_int(ctx, 0, -1);
+    ctx_ret_bool(ctx, (k >= 0 && k < 256) ? (g_skse_held_keys[k] != 0) : 0);
 }
-static void fn_Input_NoopKey(PapyrusCtx *ctx)        { (void)ctx_int(ctx, 0, 0); }
-static void fn_Input_GetNumKeysPressed(PapyrusCtx *ctx) { ctx_ret_int(ctx, 0); }
-static void fn_Input_GetNthKeyPressed(PapyrusCtx *ctx)  { ctx_ret_int(ctx, 0); }
-static void fn_Input_GetMappedKey(PapyrusCtx *ctx)   { ctx_ret_int(ctx, -1); }
-static void fn_Input_GetMappedCtrl(PapyrusCtx *ctx)  { ctx_ret_str(ctx, ""); }
+static void fn_Input_TapKey(PapyrusCtx *ctx) { (void)ctx_int(ctx, 0, -1); }
+static void fn_Input_HoldKey(PapyrusCtx *ctx) {
+    int32_t k = ctx_int(ctx, 0, -1);
+    if (k >= 0 && k < 256) g_skse_held_keys[k] = 1;
+}
+static void fn_Input_ReleaseKey(PapyrusCtx *ctx) {
+    int32_t k = ctx_int(ctx, 0, -1);
+    if (k >= 0 && k < 256) g_skse_held_keys[k] = 0;
+}
+static void fn_Input_GetNumKeysPressed(PapyrusCtx *ctx) {
+    int32_t cnt = 0;
+    for (int i = 0; i < 256; i++) if (g_skse_held_keys[i]) cnt++;
+    ctx_ret_int(ctx, cnt);
+}
+static void fn_Input_GetNthKeyPressed(PapyrusCtx *ctx) {
+    int32_t n = ctx_int(ctx, 0, -1);
+    if (n < 0) { ctx_ret_int(ctx, -1); return; }
+    int32_t seen = 0;
+    for (int i = 0; i < 256; i++) {
+        if (g_skse_held_keys[i]) {
+            if (seen == n) { ctx_ret_int(ctx, i); return; }
+            seen++;
+        }
+    }
+    ctx_ret_int(ctx, -1);
+}
+static void fn_Input_GetMappedKey(PapyrusCtx *ctx) {
+    const char *ctrl = ctx_str(ctx, 0);
+    int32_t dev_type = ctx_int(ctx, 1, -1);
+    int32_t res = -1;
+    if (ctrl && ctrl[0]) {
+        for (size_t i = 0; i < sizeof(g_input_kmap) / sizeof(g_input_kmap[0]); i++) {
+            if (strcasecmp(ctrl, g_input_kmap[i].name) == 0) {
+                res = (dev_type == 2) ? g_input_kmap[i].gamepad : g_input_kmap[i].keyboard;
+                break;
+            }
+        }
+    }
+    ctx_ret_int(ctx, res);
+}
+static void fn_Input_GetMappedCtrl(PapyrusCtx *ctx) {
+    int32_t keycode = ctx_int(ctx, 0, -1);
+    const char *res = "";
+    if (keycode >= 0) {
+        for (size_t i = 0; i < sizeof(g_input_kmap) / sizeof(g_input_kmap[0]); i++) {
+            if (g_input_kmap[i].keyboard == keycode || g_input_kmap[i].gamepad == keycode) {
+                res = g_input_kmap[i].name;
+                break;
+            }
+        }
+    }
+    ctx_ret_str(ctx, res);
+}
 
 // ---- UI Script ----
 
@@ -1197,7 +1317,7 @@ static void fn_Form_GetKeywords(PapyrusCtx *ctx) {
             for (uint32_t i = 0; i < cnt; i++) {
                 uint32_t kw = G32(src + i * 4u);
                 P32(tmp, 0); P32(tmp + 4u, 0);
-                if (kw) skse_pack_form(ctx->c, ctx->reg, tmp, kw);
+                if (kw) skse_pack_form_typed(ctx->c, ctx->reg, tmp, kw, 0x04u);
                 skse_vm_value_assign(ctx->c, out + 0x14u + i * 8u, tmp);
                 skse_vm_value_destroy(ctx->c, tmp);
             }
@@ -1412,6 +1532,8 @@ static void reg_fn(CPU *c, uint32_t reg, const char *cls, const char *name, int 
     g_papyrus_fns[idx].cls = cls;
     g_papyrus_fns[idx].name = name;
     g_papyrus_fns[idx].fn = fn;
+    g_papyrus_fns[idx].ret_form_type = ((ret_type & 0xFFFF0000u) == 0xFFFE0000u)
+                                     ? (ret_type & 0xFFu) : 0u;
     P32(fn_obj + 0x2Cu, idx + 1u);
 
     uint32_t rargs[1] = { fn_obj };
@@ -1574,9 +1696,9 @@ void skse_hook_register_papyrus(CPU *c) {
 
     // Input
     reg_fn(c, reg, "Input", "IsKeyPressed",      1, SKSE_VM_BOOL,   1, a_i,  fn_Input_IsKeyPressed);
-    reg_fn(c, reg, "Input", "TapKey",            1, SKSE_VM_NONE,   1, a_i,  fn_Input_NoopKey);
-    reg_fn(c, reg, "Input", "HoldKey",           1, SKSE_VM_NONE,   1, a_i,  fn_Input_NoopKey);
-    reg_fn(c, reg, "Input", "ReleaseKey",        1, SKSE_VM_NONE,   1, a_i,  fn_Input_NoopKey);
+    reg_fn(c, reg, "Input", "TapKey",            1, SKSE_VM_NONE,   1, a_i,  fn_Input_TapKey);
+    reg_fn(c, reg, "Input", "HoldKey",           1, SKSE_VM_NONE,   1, a_i,  fn_Input_HoldKey);
+    reg_fn(c, reg, "Input", "ReleaseKey",        1, SKSE_VM_NONE,   1, a_i,  fn_Input_ReleaseKey);
     reg_fn(c, reg, "Input", "GetNumKeysPressed", 1, SKSE_VM_INT,    0, NULL, fn_Input_GetNumKeysPressed);
     reg_fn(c, reg, "Input", "GetNthKeyPressed",  1, SKSE_VM_INT,    1, a_i,  fn_Input_GetNthKeyPressed);
     reg_fn(c, reg, "Input", "GetMappedKey",      1, SKSE_VM_INT,    2, a_si, fn_Input_GetMappedKey);
@@ -1716,6 +1838,7 @@ void skse_papyrus_run_thunk(CPU *c) {
     ctx.frame = frame;
     ctx.res_val = res_val;
     ctx.nargs = (int)(G32(fn_obj + 0x1Cu) & 0xFFFFu);
+    ctx.ret_form_type = g_papyrus_fns[id_plus_1 - 1u].ret_form_type;
     ctx.page_off = 0;
     if (frame) {
         uint32_t a[1] = { frame };

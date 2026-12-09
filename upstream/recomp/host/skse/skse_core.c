@@ -36,7 +36,8 @@ static void restore_cpu_state(CPU *c, const SavedCPUState *s) {
 
 static uint32_t skse_call_raw(CPU *c, uint32_t fn_va, int has_ecx, uint32_t ecx_val,
                               int has_eax, uint32_t eax_val, int nargs, const uint32_t *args,
-                              double *out_st0) {
+                              double *out_st0, uint32_t *out_edx) {
+    if (out_edx) *out_edx = 0;
     if (!c || !MEM || !fn_va) return 0;
     SavedCPUState saved;
     save_cpu_state(c, &saved);
@@ -56,6 +57,7 @@ static uint32_t skse_call_raw(CPU *c, uint32_t fn_va, int has_ecx, uint32_t ecx_
 
     rt_call(c, fn_va);
     uint32_t ret = REG(c, R_EAX);
+    if (out_edx) *out_edx = REG(c, R_EDX);
     if (out_st0) memcpy(out_st0, c->r + 4352, sizeof(*out_st0));
 
     restore_cpu_state(c, &saved);
@@ -63,16 +65,16 @@ static uint32_t skse_call_raw(CPU *c, uint32_t fn_va, int has_ecx, uint32_t ecx_
 }
 
 uint32_t skse_call_cdecl(CPU *c, uint32_t fn_va, int nargs, const uint32_t *args) {
-    return skse_call_raw(c, fn_va, 0, 0, 0, 0, nargs, args, NULL);
+    return skse_call_raw(c, fn_va, 0, 0, 0, 0, nargs, args, NULL, NULL);
 }
 
 uint32_t skse_call_thiscall(CPU *c, uint32_t fn_va, uint32_t this_ptr, int nargs, const uint32_t *args) {
-    return skse_call_raw(c, fn_va, 1, this_ptr, 0, 0, nargs, args, NULL);
+    return skse_call_raw(c, fn_va, 1, this_ptr, 0, 0, nargs, args, NULL, NULL);
 }
 
 uint32_t skse_call_thiscall_eax(CPU *c, uint32_t fn_va, uint32_t this_ptr, uint32_t eax_arg,
                                 int nargs, const uint32_t *args) {
-    return skse_call_raw(c, fn_va, 1, this_ptr, 1, eax_arg, nargs, args, NULL);
+    return skse_call_raw(c, fn_va, 1, this_ptr, 1, eax_arg, nargs, args, NULL, NULL);
 }
 
 uint32_t skse_call_vtable(CPU *c, uint32_t obj_ptr, uint32_t vtbl_off, int nargs, const uint32_t *args) {
@@ -91,7 +93,7 @@ uint32_t skse_call_vtable(CPU *c, uint32_t obj_ptr, uint32_t vtbl_off, int nargs
 uint32_t skse_call_thiscall_st0(CPU *c, uint32_t fn_va, uint32_t this_ptr, int nargs,
                                 const uint32_t *args, double *out_st0) {
     if (out_st0) *out_st0 = 0.0;
-    return skse_call_raw(c, fn_va, 1, this_ptr, 0, 0, nargs, args, out_st0);
+    return skse_call_raw(c, fn_va, 1, this_ptr, 0, 0, nargs, args, out_st0, NULL);
 }
 
 uint32_t skse_call_vtable_st0(CPU *c, uint32_t obj_ptr, uint32_t vtbl_off, int nargs,
@@ -203,7 +205,75 @@ uint32_t skse_unpack_form(CPU *c, uint32_t vm_val_ptr, uint32_t registry) {
 
 void skse_pack_form(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t form_ptr) {
     uint32_t args[2] = { out_vm_val_ptr, form_ptr };
-    skse_call_raw(c, TESV_VMPACK_FORM, 0, 0, 1, registry, 2, args, NULL);
+    skse_call_raw(c, TESV_VMPACK_FORM, 0, 0, 1, registry, 2, args, NULL, NULL);
+}
+
+void skse_pack_form_typed(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr,
+                          uint32_t form_ptr, uint32_t form_type) {
+    if (!out_vm_val_ptr || !MEM) return;
+    P32(out_vm_val_ptr + 0u, 0u);
+    P32(out_vm_val_ptr + 4u, 0u);
+    if (!form_ptr || !registry) return;
+    if (form_type == 0u) {
+        skse_pack_form(c, registry, out_vm_val_ptr, form_ptr);
+        return;
+    }
+
+    uint32_t ti = skse_get_form_type_info(c, registry, form_type);
+    if (!ti || ti < 0x10u || (ti >= 0x0bu && ti <= 0x0fu) || (ti & 1u)) {
+        skse_pack_form(c, registry, out_vm_val_ptr, form_ptr);
+        return;
+    }
+
+    uint32_t policy = skse_call_vtable(c, registry, 0xB0u, 0, NULL);
+    uint32_t p_vt = policy ? G32(policy) : 0u;
+    uint32_t fn_handle = p_vt ? G32(p_vt + 0x10u) : 0u;
+    if (!fn_handle) {
+        skse_pack_form(c, registry, out_vm_val_ptr, form_ptr);
+        return;
+    }
+
+    uint32_t handle_hi = 0u;
+    uint32_t hargs[2] = { form_type, form_ptr };
+    uint32_t handle_lo = skse_call_raw(c, fn_handle, 1, policy, 0, 0, 2, hargs, NULL, &handle_hi);
+
+    uint32_t scratch = gmalloc(16u);
+    if (!scratch) {
+        skse_pack_form(c, registry, out_vm_val_ptr, form_ptr);
+        return;
+    }
+    uint32_t obj_slot = scratch + 0u;
+    uint32_t tmp_val  = scratch + 8u;
+    P32(obj_slot, 0u);
+
+    uint32_t rargs[4] = { handle_lo, handle_hi, G32(ti + 4u), obj_slot };
+    uint32_t resolved = skse_call_vtable(c, registry, 0x6Cu, 4, rargs);
+    if ((resolved & 0xFFu) == 0u) {
+        uint32_t cargs[2] = { ti + 4u, obj_slot };
+        uint32_t created = skse_call_vtable(c, registry, 0x50u, 2, cargs);
+        if ((created & 0xFFu) != 0u && G32(obj_slot) != 0u) {
+            uint32_t bind_policy = skse_call_vtable(c, registry, 0xB8u, 0, NULL);
+            if (bind_policy) {
+                uint32_t bargs[3] = { obj_slot, handle_lo, handle_hi };
+                skse_call_thiscall(c, TESV_OBJBIND_BINDOBJECT, bind_policy, 3, bargs);
+            }
+        }
+    }
+
+    uint32_t obj = G32(obj_slot);
+    if (obj) {
+        P32(tmp_val + 0u, ti);
+        P32(tmp_val + 4u, 0u);
+        skse_vm_value_assign(c, out_vm_val_ptr, tmp_val);
+        skse_vm_value_destroy(c, tmp_val);
+        uint32_t sargs[1] = { obj_slot };
+        skse_call_thiscall(c, TESV_VMVALUE_SETIDENT, out_vm_val_ptr, 1, sargs);
+        if (skse_call_thiscall(c, TESV_VMIDENT_DECREF, obj, 0, NULL) == 0u) {
+            skse_call_thiscall(c, TESV_VMIDENT_DTOR, obj, 0, NULL);
+            skse_form_free(c, obj);
+        }
+    }
+    gfree(scratch);
 }
 
 // Papyrus classes that are not TESForm subclasses still get their VMTypeInfo out of
@@ -226,7 +296,13 @@ uint32_t skse_get_class_type_info(CPU *c, uint32_t registry, const char *class_n
 // Quest.GetAlias implementation (0x009152C0) calls.
 void skse_pack_alias(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t alias_ptr) {
     uint32_t args[2] = { out_vm_val_ptr, alias_ptr };
-    skse_call_raw(c, TESV_VMPACK_ALIAS, 0, 0, 1, registry, 2, args, NULL);
+    skse_call_raw(c, TESV_VMPACK_ALIAS, 0, 0, 1, registry, 2, args, NULL, NULL);
+}
+
+// ReferenceAlias packer (0x008CE300, identical to 0x00917010 except it requests type id 0x89).
+void skse_pack_refalias(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t alias_ptr) {
+    uint32_t args[2] = { out_vm_val_ptr, alias_ptr };
+    skse_call_raw(c, TESV_VMPACK_REFALIAS, 0, 0, 1, registry, 2, args, NULL, NULL);
 }
 
 uint32_t skse_get_form_type_info(CPU *c, uint32_t registry, uint32_t form_type) {
