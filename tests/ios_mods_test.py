@@ -138,6 +138,9 @@ def main():
             zf.writestr('SKSE/Plugins/ConsoleUtil.dll', b'MZ')
             zf.writestr('SKSE/Plugins/FISS.dll', b'MZ')
             zf.writestr('SKSE/Plugins/mfgConsoleFunc.dll', b'MZ')
+            zf.writestr('SKSE/Plugins/PapyrusUtil.dll', b'MZ')
+            zf.writestr('SKSE/Plugins/StorageUtil.dll', b'MZ')
+            zf.writestr('SKSE/Plugins/JContainers.dll', b'MZ')
             zf.writestr('Textures/ok.dds', b'DDS ')
         with zipfile.ZipFile(tdir / 'mod_unknown_dll.zip', 'w') as zf:
             zf.writestr('SKSE/Plugins/UnknownCustom.dll', b'MZ')

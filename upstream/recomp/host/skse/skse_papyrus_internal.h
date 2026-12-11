@@ -58,11 +58,24 @@ void skse_ctx_ret_array(PapyrusCtx *ctx, uint32_t arr_type, uint32_t arr_ptr);
 
 // Array argument access: returns the guest VMArray pointer (0 when the argument is
 // None) and writes its length. Elements live at arr + 0x14 + i*8 as VMValue pairs.
-uint32_t skse_ctx_arr(PapyrusCtx *ctx, int idx, uint32_t *out_len);
-uint32_t skse_arr_elem(uint32_t arr, uint32_t idx);
-int32_t  skse_arr_int(uint32_t arr, uint32_t idx, int32_t def);
-float    skse_arr_float(uint32_t arr, uint32_t idx, float def);
-uint32_t skse_arr_form(PapyrusCtx *ctx, uint32_t arr, uint32_t idx);
+uint32_t    skse_ctx_arr(PapyrusCtx *ctx, int idx, uint32_t *out_len);
+uint32_t    skse_arr_elem(uint32_t arr, uint32_t idx);
+int32_t     skse_arr_int(uint32_t arr, uint32_t idx, int32_t def);
+float       skse_arr_float(uint32_t arr, uint32_t idx, float def);
+const char *skse_arr_str(uint32_t arr, uint32_t idx);
+int         skse_arr_bool(uint32_t arr, uint32_t idx, int def);
+uint32_t    skse_arr_form(PapyrusCtx *ctx, uint32_t arr, uint32_t idx);
+
+void skse_arr_set_int(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, int32_t val);
+void skse_arr_set_float(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, float val);
+void skse_arr_set_str(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, const char *val);
+void skse_arr_set_form(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, uint32_t form_ptr);
+
+uint32_t    skse_form_id_of(uint32_t form_ptr);
+void        skse_refresh_mod_name_cache(void);
+const char *skse_cached_mod_name(uint8_t mod_idx);
+int         skse_cached_mod_index(const char *mod_name);
+void        skse_set_cached_mod_name_for_test(uint8_t mod_idx, const char *mod_name);
 
 // Array returns. form_type is a FormType id (0 == plain Form); forms may be NULL
 // when n == 0. Each helper assigns the result and leaves the guest array owned by

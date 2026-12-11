@@ -887,7 +887,7 @@ static NSString *FormatByteCount(uint64_t bytes) {
         self.pluginPackBanner.backgroundColor = [UIColor colorWithRed:0.10 green:0.18 blue:0.15 alpha:1.0];
         self.pluginPackIcon.image = [UIImage systemImageNamed:@"checkmark.seal.fill"];
         self.pluginPackIcon.tintColor = [UIColor colorWithRed:0.42 green:0.88 blue:0.56 alpha:1.0];
-        self.pluginPackLabel.text = [NSString stringWithFormat:@"Native Plugin Pack v%@ Ready · ConsoleUtil · FISS · MfgConsole", packVer];
+        self.pluginPackLabel.text = [NSString stringWithFormat:@"Native Plugin Pack v%@ Ready · ConsoleUtil · FISS · Mfg · PapyrusUtil · JContainers", packVer];
         self.pluginPackLabel.textColor = [UIColor colorWithRed:0.68 green:0.95 blue:0.76 alpha:1.0];
         self.pluginPackInstallButton.hidden = YES;
     } else {
@@ -898,7 +898,7 @@ static NSString *FormatByteCount(uint64_t bytes) {
         self.pluginPackBanner.backgroundColor = [UIColor colorWithRed:0.13 green:0.16 blue:0.24 alpha:1.0];
         self.pluginPackIcon.image = [UIImage systemImageNamed:@"shippingbox.fill"];
         self.pluginPackIcon.tintColor = MO2GoldColor();
-        self.pluginPackLabel.text = [NSString stringWithFormat:@"Native Plugin Pack v%@ · ConsoleUtil · FISS · MfgConsole", packVer];
+        self.pluginPackLabel.text = [NSString stringWithFormat:@"Native Plugin Pack v%@ · ConsoleUtil · FISS · Mfg · PapyrusUtil · JContainers", packVer];
         self.pluginPackLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
         UIButtonConfiguration *pcfg = self.pluginPackInstallButton.configuration;
         pcfg.title = hasOlderPack ? @"Update Pack" : @"Install Pack";
@@ -910,7 +910,7 @@ static NSString *FormatByteCount(uint64_t bytes) {
 - (void)installPluginPackTapped {
     __weak typeof(self) weakSelf = self;
     [self showTransferWithTitle:@"Installing SKSE Native Plugin Pack..."
-                         detail:@"ConsoleUtil v3 · FISS v1.21 · MfgConsoleFunc v1.1"
+                         detail:@"ConsoleUtil · FISS · MfgConsole · PapyrusUtil · JContainers"
                        progress:0.35f
                     actionTitle:@"Cancel"];
     [self.modManager installBundledSKSEPluginPackWithCompletion:^(FNVModEntry * _Nullable mod, NSError * _Nullable error) {
@@ -924,7 +924,7 @@ static NSString *FormatByteCount(uint64_t bytes) {
         }
         [s refreshAllLists];
         [s presentSimpleAlertWithTitle:[NSString stringWithFormat:@"Native Plugin Pack v%@ Installed", [FNVModManager bundledSKSEPluginPackVersion]]
-                               message:@"Built-in native support enabled for:\n• ConsoleUtil v3\n• FISS v1.21 (XML presets + FISS.esp)\n• Mfg Console v1.1"];
+                               message:@"Built-in native support enabled for:\n• ConsoleUtil v3\n• FISS v1.21 (XML presets + FISS.esp)\n• Mfg Console v1.1\n• PapyrusUtil v3.3 (StorageUtil, JsonUtil, MiscUtil, ActorUtil)\n• JContainers v3.3 (JMap, JArray, JValue, JDB, JFormDB, JString)"];
     }];
 }
 

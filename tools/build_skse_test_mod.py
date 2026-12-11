@@ -535,12 +535,14 @@ def build_suite_quest_script():
     init.call_method(self, 'RegisterForActorAction', 7)
     init.call_method(self, 'UnregisterForActorAction', 7)
 
-    # Run all test modules
+    # Run all test modules (Stage 2 plugin suites run before ActorWorld's Game.SaveGame so cosave sentinels persist)
     init.call_static('SKSETestCore', 'RunAll', self)
     init.call_static('SKSETestForms1', 'RunAll', self)
     init.call_static('SKSETestForms2', 'RunAll', self)
-    init.call_static('SKSETestActorWorld', 'RunAll', self)
     init.call_static('SKSETestPlugins', 'RunAll', self)
+    init.call_static('SKSETestPapyrusUtil', 'RunAll', self)
+    init.call_static('SKSETestJContainers', 'RunAll', self)
+    init.call_static('SKSETestActorWorld', 'RunAll', self)
 
     # Trigger ActiveMagicEffect spell on PlayerRef + QueueNiNodeUpdate + ModEvent
     player = init.call_static('Game', 'GetPlayer', ret='Actor')
@@ -1858,6 +1860,191 @@ def build_plugins_script():
     return s
 
 
+def build_papyrusutil_test_script():
+    s = PexScript('SKSETestPapyrusUtil', parent='')
+    fn = s.add_fn('RunAll', params=[('suite', 'SKSETestSuite')], is_static=True)
+    h = Helper(fn, Ident('suite'))
+    fn.call_method(Ident('suite'), 'LogLine', '[SKSE-TEST] Phase 6: PapyrusUtil v3.3 (PapyrusUtil, StorageUtil, JsonUtil, MiscUtil, ActorUtil)')
+
+    player = fn.call_static('Game', 'GetPlayer', ret='Actor')
+    p_ref = fn.cast(player, 'ObjectReference')
+    p_form = fn.cast(player, 'Form')
+    none_form = fn.local('pu_none_form', 'Form'); fn.assign(none_form, None)
+    none_kw = fn.local('pu_none_kw', 'Keyword'); fn.assign(none_kw, None)
+    none_pkg = fn.local('pu_none_pkg', 'Package'); fn.assign(none_pkg, None)
+
+    # 1. Registry & Version
+    h.c_int('Plugins.GetPluginVersion(PapyrusUtil)', fn.call_static('SKSE', 'GetPluginVersion', 'PapyrusUtil', ret='Int'), 33)
+    h.c_int('Plugins.GetPluginVersion(StorageUtil)', fn.call_static('SKSE', 'GetPluginVersion', 'StorageUtil', ret='Int'), 33)
+    h.c_int('PapyrusUtil.GetVersion', fn.call_static('PapyrusUtil', 'GetVersion', ret='Int'), 33)
+    h.c_int('PapyrusUtil.GetScriptVersion', fn.call_static('PapyrusUtil', 'GetScriptVersion', ret='Int'), 33)
+
+    # 2. Math & String & Array utilities
+    h.c_int('PapyrusUtil.ClampInt', fn.call_static('PapyrusUtil', 'ClampInt', 99, 1, 10, ret='Int'), 10)
+    h.c_flt('PapyrusUtil.ClampFloat', fn.call_static('PapyrusUtil', 'ClampFloat', -5.0, 0.0, 2.5, ret='Float'), 0.0)
+    h.c_int('PapyrusUtil.WrapInt', fn.call_static('PapyrusUtil', 'WrapInt', 5, 2, 0, ret='Int'), 2)
+    h.c_int('PapyrusUtil.SignInt', fn.call_static('PapyrusUtil', 'SignInt', True, 17, ret='Int'), -17)
+    sp = fn.call_static('PapyrusUtil', 'StringSplit', ' one , two , three ', ',', ret='String[]')
+    h.c_int('PapyrusUtil.StringSplit.len', fn.arr_len(sp), 3)
+    h.c_str('PapyrusUtil.StringSplit[1]', fn.arr_get(sp, 1, 'String'), 'two')
+    h.c_str('PapyrusUtil.StringJoin', fn.call_static('PapyrusUtil', 'StringJoin', sp, '-', ret='String'), 'one-two-three')
+
+    ia = fn.call_static('PapyrusUtil', 'IntArray', 2, 10, ret='Int[]')
+    ia2 = fn.call_static('PapyrusUtil', 'PushInt', ia, 3, ret='Int[]')
+    h.c_int('PapyrusUtil.PushInt.len', fn.arr_len(ia2), 3)
+    ia3 = fn.call_static('PapyrusUtil', 'RemoveDupeInt', ia2, ret='Int[]')
+    h.c_int('PapyrusUtil.RemoveDupeInt.len', fn.arr_len(ia3), 2)
+    fn.call_static('PapyrusUtil', 'SortIntArray', ia3, False)
+    h.c_int('PapyrusUtil.SortIntArray[0]', fn.arr_get(ia3, 0, 'Int'), 3)
+    sl = fn.call_static('PapyrusUtil', 'SliceIntArray', ia2, 1, 2, ret='Int[]')
+    h.c_int('PapyrusUtil.SliceIntArray.len', fn.arr_len(sl), 2)
+    mg = fn.call_static('PapyrusUtil', 'MergeIntArray', ia3, ia, True, ret='Int[]')
+    h.c_int('PapyrusUtil.MergeIntArray(dupes).len', fn.arr_len(mg), 2)
+
+    # 3. StorageUtil (Global + Per-Form + Lists + Cosave Sentinels)
+    fn.call_static('StorageUtil', 'ClearAll')
+    h.c_int('StorageUtil.SetIntValue', fn.call_static('StorageUtil', 'SetIntValue', none_form, 'test.i', 100, ret='Int'), 100)
+    h.c_int('StorageUtil.AdjustIntValue', fn.call_static('StorageUtil', 'AdjustIntValue', none_form, 'test.i', -15, ret='Int'), 85)
+    h.c_true('StorageUtil.HasIntValue', fn.call_static('StorageUtil', 'HasIntValue', none_form, 'test.i', ret='Bool'))
+    h.c_int('StorageUtil.PluckIntValue', fn.call_static('StorageUtil', 'PluckIntValue', none_form, 'test.i', 0, ret='Int'), 85)
+    h.c_bool('StorageUtil.HasIntValue@pluck==false', fn.not_(fn.call_static('StorageUtil', 'HasIntValue', none_form, 'test.i', ret='Bool')))
+    fn.call_static('StorageUtil', 'SetFloatValue', p_form, 'test.f', 2.25, ret='Float')
+    h.c_flt('StorageUtil.GetFloatValue(player)', fn.call_static('StorageUtil', 'GetFloatValue', p_form, 'test.f', 0.0, ret='Float'), 2.25)
+    fn.call_static('StorageUtil', 'SetFormValue', p_form, 'test.fm', p_form, ret='Form')
+    h.c_form_eq('StorageUtil.GetFormValue(player)', fn.call_static('StorageUtil', 'GetFormValue', p_form, 'test.fm', none_form, ret='Form'), p_form)
+
+    fn.call_static('StorageUtil', 'IntListAdd', p_form, 'test.il', 30, True, ret='Int')
+    fn.call_static('StorageUtil', 'IntListAdd', p_form, 'test.il', 10, True, ret='Int')
+    fn.call_static('StorageUtil', 'IntListSort', p_form, 'test.il')
+    h.c_int('StorageUtil.IntListGet(0)@sort', fn.call_static('StorageUtil', 'IntListGet', p_form, 'test.il', 0, ret='Int'), 10)
+    cp = fn.call_static('PapyrusUtil', 'IntArray', 2, 0, ret='Int[]')
+    h.c_true('StorageUtil.IntListCopy', fn.call_static('StorageUtil', 'IntListCopy', p_form, 'test.il', cp, ret='Bool'))
+    h.c_int('StorageUtil.IntListCopy[1]', fn.arr_get(cp, 1, 'Int'), 30)
+    h.c_int('StorageUtil.IntListPop', fn.call_static('StorageUtil', 'IntListPop', p_form, 'test.il', ret='Int'), 30)
+    h.c_int('StorageUtil.IntListClear', fn.call_static('StorageUtil', 'IntListClear', p_form, 'test.il', ret='Int'), 1)
+
+    # Sentinels preserved for Game.SaveGame cosave verification on disk
+    fn.call_static('StorageUtil', 'SetIntValue', none_form, 'CosaveSentinelInt', 4242, ret='Int')
+    fn.call_static('StorageUtil', 'SetStringValue', p_form, 'CosaveSentinelPlayer', 'dragonborn_ok', ret='String')
+
+    # 4. JsonUtil (Real disk save / unload / reload + paths + Form)
+    fn.call_static('JsonUtil', 'SetIntValue', 'skse_test_pu', 'score', 777, ret='Int')
+    fn.call_static('JsonUtil', 'SetFormValue', 'skse_test_pu', 'hero', p_form, ret='Form')
+    fn.call_static('JsonUtil', 'IntListAdd', 'skse_test_pu', 'nums', 5, True, ret='Int')
+    fn.call_static('JsonUtil', 'IntListAdd', 'skse_test_pu', 'nums', 15, True, ret='Int')
+    fn.call_static('JsonUtil', 'SetPathStringValue', 'skse_test_pu', '.nested.title', 'pu_json_ok')
+    fn.call_static('JsonUtil', 'SetPathIntArray', 'skse_test_pu', '.nested.arr', ia3, False)
+    h.c_true('JsonUtil.Save', fn.call_static('JsonUtil', 'Save', 'skse_test_pu', False, ret='Bool'))
+    h.c_true('JsonUtil.Unload', fn.call_static('JsonUtil', 'Unload', 'skse_test_pu', False, False, ret='Bool'))
+    h.c_true('JsonUtil.JsonExists', fn.call_static('JsonUtil', 'JsonExists', 'skse_test_pu', ret='Bool'))
+    h.c_true('JsonUtil.Load', fn.call_static('JsonUtil', 'Load', 'skse_test_pu', ret='Bool'))
+    h.c_true('JsonUtil.IsGood', fn.call_static('JsonUtil', 'IsGood', 'skse_test_pu', ret='Bool'))
+    h.c_int('JsonUtil.GetIntValue(reload)', fn.call_static('JsonUtil', 'GetIntValue', 'skse_test_pu', 'score', 0, ret='Int'), 777)
+    h.c_form_eq('JsonUtil.GetFormValue(reload)', fn.call_static('JsonUtil', 'GetFormValue', 'skse_test_pu', 'hero', none_form, ret='Form'), p_form)
+    h.c_str('JsonUtil.GetPathStringValue(reload)', fn.call_static('JsonUtil', 'GetPathStringValue', 'skse_test_pu', '.nested.title', '', ret='String'), 'pu_json_ok')
+    pe = fn.call_static('JsonUtil', 'PathIntElements', 'skse_test_pu', '.nested.arr', 0, ret='Int[]')
+    h.c_int('JsonUtil.PathIntElements.len', fn.arr_len(pe), 2)
+
+    # 5. MiscUtil & ActorUtil
+    h.c_true('MiscUtil.WriteToFile', fn.call_static('MiscUtil', 'WriteToFile', 'SKSEPluginTest/misc_io.txt', 'hello_misc', False, False, ret='Bool'))
+    h.c_true('MiscUtil.FileExists', fn.call_static('MiscUtil', 'FileExists', 'SKSEPluginTest/misc_io.txt', ret='Bool'))
+    h.c_str('MiscUtil.ReadFromFile', fn.call_static('MiscUtil', 'ReadFromFile', 'SKSEPluginTest/misc_io.txt', ret='String'), 'hello_misc')
+    h.c_str_nonempty('MiscUtil.GetActorRaceEditorID(player)', fn.call_static('MiscUtil', 'GetActorRaceEditorID', player, ret='String'))
+    fn.call_static('MiscUtil', 'ScanCellNPCs', p_ref, 5000.0, none_kw, True, ret='Actor[]')
+    objs = fn.call_static('MiscUtil', 'ScanCellObjects', 0, p_ref, 5000.0, none_kw, ret='ObjectReference[]')
+    h.c_true('MiscUtil.ScanCellObjects.len>0', fn.cmp_gt(fn.arr_len(objs), 0))
+
+    h.c_int('ActorUtil.CountPackageOverride', fn.call_static('ActorUtil', 'CountPackageOverride', player, ret='Int'), 0)
+    h.c_none('ActorUtil.GetPackageOverride', fn.cast(fn.call_static('ActorUtil', 'GetPackageOverride', player, ret='Package'), 'Form'))
+    h.c_bool('ActorUtil.RemovePackageOverride==false', fn.not_(fn.call_static('ActorUtil', 'RemovePackageOverride', player, none_pkg, ret='Bool')))
+    h.c_int('ActorUtil.ClearPackageOverride', fn.call_static('ActorUtil', 'ClearPackageOverride', player, ret='Int'), 0)
+
+    fn.ret()
+    return s
+
+
+def build_jcontainers_test_script():
+    s = PexScript('SKSETestJContainers', parent='')
+    fn = s.add_fn('RunAll', params=[('suite', 'SKSETestSuite')], is_static=True)
+    h = Helper(fn, Ident('suite'))
+    fn.call_method(Ident('suite'), 'LogLine', '[SKSE-TEST] Phase 7: JContainers v3.3 (JValue, JMap, JArray, JIntMap, JFormMap, JDB, JFormDB, JString)')
+
+    player = fn.call_static('Game', 'GetPlayer', ret='Actor')
+    p_form = fn.cast(player, 'Form')
+    none_form = fn.local('jc_none_form', 'Form'); fn.assign(none_form, None)
+
+    # 1. Version & Environment
+    h.c_int('Plugins.GetPluginVersion(JContainers)', fn.call_static('SKSE', 'GetPluginVersion', 'JContainers', ret='Int'), 3)
+    h.c_int('JContainers.APIVersion', fn.call_static('JContainers', 'APIVersion', ret='Int'), 3)
+    h.c_int('JContainers.featureVersion', fn.call_static('JContainers', 'featureVersion', ret='Int'), 3)
+    h.c_true('JContainers.isInstalled', fn.call_static('JContainers', 'isInstalled', ret='Bool'))
+    h.c_str_nonempty('JContainers.userDirectory', fn.call_static('JContainers', 'userDirectory', ret='String'))
+
+    # 2. JMap / JArray / JValue Path Solver & Operators
+    jm = fn.call_static('JMap', 'object', ret='Int')
+    h.c_true('JValue.isMap', fn.call_static('JValue', 'isMap', jm, ret='Bool'))
+    fn.call_static('JValue', 'retain', jm, 'test_tag', ret='Int')
+    fn.call_static('JMap', 'setInt', jm, 'hp', 120)
+    fn.call_static('JMap', 'setStr', jm, 'name', 'Alduin')
+    fn.call_static('JMap', 'setForm', jm, 'owner', p_form)
+    h.c_int('JMap.getInt', fn.call_static('JMap', 'getInt', jm, 'hp', 0, ret='Int'), 120)
+    h.c_str('JMap.getStr', fn.call_static('JMap', 'getStr', jm, 'name', '', ret='String'), 'Alduin')
+    h.c_form_eq('JMap.getForm', fn.call_static('JMap', 'getForm', jm, 'owner', none_form, ret='Form'), p_form)
+    h.c_int('JMap.valueType(hp)', fn.call_static('JMap', 'valueType', jm, 'hp', ret='Int'), 2)
+    h.c_int('JMap.valueType(owner)', fn.call_static('JMap', 'valueType', jm, 'owner', ret='Int'), 4)
+    h.c_int('JMap.valueType(name)', fn.call_static('JMap', 'valueType', jm, 'name', ret='Int'), 6)
+    keys_pa = fn.call_static('JMap', 'allKeysPArray', jm, ret='String[]')
+    h.c_int('JMap.allKeysPArray.len', fn.arr_len(keys_pa), 3)
+
+    ja = fn.call_static('JArray', 'object', ret='Int')
+    fn.call_static('JArray', 'addInt', ja, 30, -1)
+    fn.call_static('JArray', 'addInt', ja, 10, -1)
+    fn.call_static('JArray', 'addInt', ja, 30, -1)
+    fn.call_static('JArray', 'sort', ja, ret='Int')
+    fn.call_static('JArray', 'unique', ja, ret='Int')
+    h.c_int('JArray.sort+unique.count', fn.call_static('JArray', 'count', ja, ret='Int'), 2)
+    h.c_int('JArray.getInt(0)', fn.call_static('JArray', 'getInt', ja, 0, 0, ret='Int'), 10)
+    h.c_int('JArray.getInt(1)', fn.call_static('JArray', 'getInt', ja, 1, 0, ret='Int'), 30)
+
+    h.c_true('JValue.solveObjSetter', fn.call_static('JValue', 'solveObjSetter', jm, '.stats.arr', ja, True, ret='Bool'))
+    h.c_int('JValue.solveInt(@maxNum)', fn.call_static('JValue', 'solveInt', jm, '.stats.arr@maxNum', 0, ret='Int'), 30)
+    h.c_int('JValue.solveInt(@minNum)', fn.call_static('JValue', 'solveInt', jm, '.stats.arr@minNum', 0, ret='Int'), 10)
+    h.c_int('JValue.solveInt(@sum)', fn.call_static('JValue', 'solveInt', jm, '.stats.arr@sum', 0, ret='Int'), 40)
+
+    # Disk round-trip
+    fn.call_static('JValue', 'writeToFile', jm, 'skse_test_jc.json')
+    h.c_true('JContainers.fileExistsAtPath', fn.call_static('JContainers', 'fileExistsAtPath', 'skse_test_jc.json', ret='Bool'))
+    jm2 = fn.call_static('JValue', 'readFromFile', 'skse_test_jc.json', ret='Int')
+    h.c_true('JValue.readFromFile>0', fn.cmp_gt(jm2, 0))
+    h.c_int('JValue.readFromFile->solveInt(hp)', fn.call_static('JValue', 'solveInt', jm2, '.hp', 0, ret='Int'), 120)
+    h.c_form_eq('JValue.readFromFile->solveForm(owner)', fn.call_static('JValue', 'solveForm', jm2, '.owner', none_form, ret='Form'), p_form)
+
+    # 3. JIntMap & JFormMap
+    jim = fn.call_static('JIntMap', 'object', ret='Int')
+    fn.call_static('JIntMap', 'setStr', jim, 42, 'forty_two')
+    h.c_str('JIntMap.getStr', fn.call_static('JIntMap', 'getStr', jim, 42, '', ret='String'), 'forty_two')
+    jfm = fn.call_static('JFormMap', 'object', ret='Int')
+    fn.call_static('JFormMap', 'setInt', jfm, p_form, 888)
+    h.c_int('JFormMap.getInt', fn.call_static('JFormMap', 'getInt', jfm, p_form, 0, ret='Int'), 888)
+
+    # 4. JString
+    enc = fn.call_static('JString', 'encodeFormToString', p_form, ret='String')
+    h.c_form_eq('JString.decodeFormStringToForm', fn.call_static('JString', 'decodeFormStringToForm', enc, ret='Form'), p_form)
+    uid = fn.call_static('JString', 'generateUUID', ret='String')
+    h.c_int('JString.generateUUID.len', fn.call_static('StringUtil', 'GetLength', uid, ret='Int'), 36)
+
+    # 5. JDB & JFormDB cosave sentinels (persisted during Game.SaveGame)
+    h.c_true('JDB.solveIntSetter', fn.call_static('JDB', 'solveIntSetter', '.cosave.score', 1337, True, ret='Bool'))
+    h.c_true('JDB.solveStrSetter', fn.call_static('JDB', 'solveStrSetter', '.cosave.tag', 'jc_cosave_ok', True, ret='Bool'))
+    h.c_int('JDB.solveInt', fn.call_static('JDB', 'solveInt', '.cosave.score', 0, ret='Int'), 1337)
+    fn.call_static('JFormDB', 'setInt', p_form, '.cosave_form.rank', 9)
+    h.c_int('JFormDB.getInt', fn.call_static('JFormDB', 'getInt', p_form, '.cosave_form.rank', ret='Int'), 9)
+
+    fn.call_static('JValue', 'release', jm, ret='Int')
+    fn.ret()
+    return s
+
+
 # ---------------------------------------------------------------------------
 # Coverage Audit against all implemented C functions
 # ---------------------------------------------------------------------------
@@ -2111,6 +2298,8 @@ def main():
         build_forms2_script(),
         build_actor_world_script(),
         build_plugins_script(),
+        build_papyrusutil_test_script(),
+        build_jcontainers_test_script(),
     ]
     for s in scripts:
         pex_path = os.path.join(scripts_dir, f'{s.name}.pex')

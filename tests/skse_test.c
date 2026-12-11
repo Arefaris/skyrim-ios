@@ -14,6 +14,8 @@
 #include "skse_papyrus.h"
 #include "skse_papyrus_internal.h"
 #include "skse_scaleform.h"
+#include "skse_json.h"
+#include "skse_cosave.h"
 
 int mod_vfs_is_active(void) { return 0; }
 int mod_vfs_resolve(const char *rel, char *out, size_t cap, time_t *mtime) {
@@ -87,7 +89,7 @@ void rt_trap(CPU *c, int code, uint32_t addr) {
 #define MOCK_RING_FORM_VA     0x01820100u
 
 /* Recorded Mock State */
-#define TEST_MAX_FNS 1024
+#define TEST_MAX_FNS 4096
 typedef struct {
     char cls[64];
     char name[64];
@@ -1194,8 +1196,8 @@ int main(void) {
     /* 9. Phase 3 + 4: full SKSE 1.7.3 native surface (789 SKSE-only + a few that
        also exist in vanilla scripts), GameSetting, Form weight/keywords, Keyword,
        Armor, Weapon, Spell, Quest, Cell, LeveledItem */
-    assert(skse_papyrus_registered_count() >= 794u);
-    assert(skse_papyrus_registered_count() < 1024u);
+    assert(skse_papyrus_registered_count() >= 1400u);
+    assert(skse_papyrus_registered_count() < 4096u);
     /* Phase 4 spot checks: one class per generated file */
     assert(find_reg_fn("Weapon", "GetCritMultiplier") != NULL);
     assert(find_reg_fn("Perk", "GetNumEntries") != NULL);
@@ -2177,6 +2179,231 @@ int main(void) {
         assert((int32_t)G32(res + 4u) == 0);
         call_papyrus(&cpu, "MfgConsoleFunc", "GetModifier", 0, 2, (uint32_t[2]){ act_v, make_vm_val_int(3) }, res);
         assert((int32_t)G32(res + 4u) == 0);
+    }
+
+    /* Stage 2 plugins: PapyrusUtil, StorageUtil, JsonUtil, MiscUtil, JContainers, skse_json, skse_cosave */
+    {
+        /* 1. Registry versions */
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("PapyrusUtil") }, res);
+        assert((int32_t)G32(res + 4u) == 33);
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("StorageUtil") }, res);
+        assert((int32_t)G32(res + 4u) == 33);
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("JContainers") }, res);
+        assert((int32_t)G32(res + 4u) == 3);
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("JC") }, res);
+        assert((int32_t)G32(res + 4u) == 3);
+
+        /* 2. skse_json unit test (escapes, unicode surrogate, nested DOM, round-trip, errors) */
+        char jerr[128] = "";
+        SKSEJson *jp = skse_json_parse("{\"a\":42,\"b\":3.5,\"s\":\"hi\\n\\\"\\u0041\\\"\",\"arr\":[true,null,-7]}", jerr, sizeof(jerr));
+        assert(jp != NULL && jerr[0] == '\0');
+        assert(skse_json_as_int(skse_json_obj_get(jp, "a", 0), 0) == 42);
+        assert(fabs(skse_json_as_float(skse_json_obj_get(jp, "b", 0), 0.0) - 3.5) < 1e-6);
+        assert(strcmp(skse_json_as_str(skse_json_obj_get(jp, "s", 0), ""), "hi\n\"A\"") == 0);
+        SKSEJson *jarr = skse_json_obj_get(jp, "arr", 0);
+        assert(skse_json_arr_len(jarr) == 3u && skse_json_as_int(skse_json_arr_get(jarr, 2u), 0) == -7);
+        char *jtxt = skse_json_stringify(jp, 0);
+        assert(jtxt != NULL);
+        SKSEJson *jp2 = skse_json_parse(jtxt, jerr, sizeof(jerr));
+        assert(jp2 != NULL && skse_json_as_int(skse_json_obj_get(jp2, "a", 0), 0) == 42);
+        free(jtxt);
+        skse_json_free(jp);
+        skse_json_free(jp2);
+        assert(skse_json_parse("{bad json", jerr, sizeof(jerr)) == NULL && jerr[0] != '\0');
+
+        /* Register mod cache entry 0="Skyrim.esm" for portable FormRefs in StorageUtil/JsonUtil/JContainers/Cosave */
+        skse_set_cached_mod_name_for_test(0u, "Skyrim.esm");
+
+        /* Helper to build guest VMValue Int[] and Form arguments */
+        uint32_t player_val = gmalloc(8u);
+        {
+            uint32_t pf = MOCK_PLAYER_FORM_VA;
+            uint32_t h_va = gmalloc(8u);
+            P32(h_va, 0x00000014u);
+            uint32_t obj = gmalloc(0x20u);
+            P32(obj + 0x10u, 0x14u);
+            P32(obj + 0x18u, pf);
+            P32(player_val + 0u, 0x00001000u);
+            P32(player_val + 4u, obj);
+        }
+        uint32_t none_form_val = gmalloc(8u); /* NONE */
+
+        /* 3. PapyrusUtil */
+        call_papyrus(&cpu, "PapyrusUtil", "GetVersion", 0, 0, NULL, res);
+        assert((int32_t)G32(res + 4u) == 33);
+        call_papyrus(&cpu, "PapyrusUtil", "ClampInt", 0, 3,
+                     (uint32_t[3]){ make_vm_val_int(50), make_vm_val_int(1), make_vm_val_int(10) }, res);
+        assert((int32_t)G32(res + 4u) == 10);
+        call_papyrus(&cpu, "PapyrusUtil", "WrapInt", 0, 3,
+                     (uint32_t[3]){ make_vm_val_int(4), make_vm_val_int(2), make_vm_val_int(0) }, res);
+        assert((int32_t)G32(res + 4u) == 1);
+        call_papyrus(&cpu, "PapyrusUtil", "SignInt", 0, 2,
+                     (uint32_t[2]){ make_vm_val_bool(1), make_vm_val_int(7) }, res);
+        assert((int32_t)G32(res + 4u) == -7);
+
+        call_papyrus(&cpu, "PapyrusUtil", "StringSplit", 0, 2,
+                     (uint32_t[2]){ make_vm_val_str(" alpha , beta , gamma "), make_vm_val_str(",") }, res);
+        uint32_t split_arr_v = gmalloc(8u);
+        P32(split_arr_v, SKSE_VM_STRING_ARR); P32(split_arr_v + 4u, G32(res + 4u));
+        assert(G32(G32(res + 4u) + 0x08u) == 3u);
+        call_papyrus(&cpu, "PapyrusUtil", "StringJoin", 0, 2,
+                     (uint32_t[2]){ split_arr_v, make_vm_val_str("|") }, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "alpha|beta|gamma") == 0);
+
+        call_papyrus(&cpu, "PapyrusUtil", "IntArray", 0, 2,
+                     (uint32_t[2]){ make_vm_val_int(3), make_vm_val_int(9) }, res);
+        uint32_t ia_v = gmalloc(8u); P32(ia_v, SKSE_VM_INT_ARR); P32(ia_v + 4u, G32(res + 4u));
+        call_papyrus(&cpu, "PapyrusUtil", "PushInt", 0, 2, (uint32_t[2]){ ia_v, make_vm_val_int(4) }, res);
+        uint32_t ia2_v = gmalloc(8u); P32(ia2_v, SKSE_VM_INT_ARR); P32(ia2_v + 4u, G32(res + 4u));
+        assert(G32(G32(res + 4u) + 0x08u) == 4u);
+        call_papyrus(&cpu, "PapyrusUtil", "RemoveDupeInt", 0, 1, (uint32_t[1]){ ia2_v }, res);
+        assert(G32(G32(res + 4u) + 0x08u) == 2u);
+        call_papyrus(&cpu, "PapyrusUtil", "SortIntArray", 0, 2, (uint32_t[2]){ ia2_v, make_vm_val_bool(0) }, res);
+        assert((int32_t)G32(G32(ia2_v + 4u) + 0x14u + 4u) == 4);
+
+        /* 4. StorageUtil */
+        call_papyrus(&cpu, "StorageUtil", "ClearAll", 0, 0, NULL, res);
+        call_papyrus(&cpu, "StorageUtil", "SetIntValue", 0, 3,
+                     (uint32_t[3]){ none_form_val, make_vm_val_str("su.k"), make_vm_val_int(100) }, res);
+        call_papyrus(&cpu, "StorageUtil", "AdjustIntValue", 0, 3,
+                     (uint32_t[3]){ none_form_val, make_vm_val_str("su.k"), make_vm_val_int(23) }, res);
+        assert((int32_t)G32(res + 4u) == 123);
+        call_papyrus(&cpu, "StorageUtil", "SetFormValue", 0, 3,
+                     (uint32_t[3]){ player_val, make_vm_val_str("su.self"), player_val }, res);
+        call_papyrus(&cpu, "StorageUtil", "GetFormValue", 0, 3,
+                     (uint32_t[3]){ player_val, make_vm_val_str("su.self"), none_form_val }, res);
+        assert(G32(res + 4u) != 0u);
+        call_papyrus(&cpu, "StorageUtil", "IntListAdd", 0, 4,
+                     (uint32_t[4]){ player_val, make_vm_val_str("su.list"), make_vm_val_int(30), make_vm_val_bool(1) }, res);
+        call_papyrus(&cpu, "StorageUtil", "IntListAdd", 0, 4,
+                     (uint32_t[4]){ player_val, make_vm_val_str("su.list"), make_vm_val_int(10), make_vm_val_bool(1) }, res);
+        call_papyrus(&cpu, "StorageUtil", "IntListSort", 0, 2,
+                     (uint32_t[2]){ player_val, make_vm_val_str("su.list") }, res);
+        call_papyrus(&cpu, "StorageUtil", "IntListGet", 0, 3,
+                     (uint32_t[3]){ player_val, make_vm_val_str("su.list"), make_vm_val_int(0) }, res);
+        assert((int32_t)G32(res + 4u) == 10);
+        uint32_t dst_copy_arr = gmalloc(8u);
+        call_papyrus(&cpu, "PapyrusUtil", "IntArray", 0, 2, (uint32_t[2]){ make_vm_val_int(2), make_vm_val_int(0) }, res);
+        P32(dst_copy_arr, SKSE_VM_INT_ARR); P32(dst_copy_arr + 4u, G32(res + 4u));
+        call_papyrus(&cpu, "StorageUtil", "IntListCopy", 0, 3,
+                     (uint32_t[3]){ player_val, make_vm_val_str("su.list"), dst_copy_arr }, res);
+        assert(G32(res + 4u) == 1u && (int32_t)G32(G32(dst_copy_arr + 4u) + 0x14u + 12u) == 30);
+
+        /* 5. JsonUtil, MiscUtil & skse_cosave with isolated temp dir */
+        char st2_root[128];
+        snprintf(st2_root, sizeof(st2_root), "/tmp/skse_test_st2_%d", (int)getpid());
+        char prev_root2[512] = "";
+        const char *old_r2 = getenv("SKYRIM_ROOT");
+        if (old_r2) snprintf(prev_root2, sizeof(prev_root2), "%s", old_r2);
+        setenv("SKYRIM_ROOT", st2_root, 1);
+
+        call_papyrus(&cpu, "JsonUtil", "ResetAll", 0, 0, NULL, res);
+        call_papyrus(&cpu, "JsonUtil", "SetIntValue", 0, 3,
+                     (uint32_t[3]){ make_vm_val_str("unit_test"), make_vm_val_str("hp"), make_vm_val_int(250) }, res);
+        call_papyrus(&cpu, "JsonUtil", "SetPathStringValue", 0, 3,
+                     (uint32_t[3]){ make_vm_val_str("unit_test"), make_vm_val_str(".meta.author"), make_vm_val_str("skygame") }, res);
+        call_papyrus(&cpu, "JsonUtil", "SetFormValue", 0, 3,
+                     (uint32_t[3]){ make_vm_val_str("unit_test"), make_vm_val_str("actor"), player_val }, res);
+        call_papyrus(&cpu, "JsonUtil", "Save", 0, 2,
+                     (uint32_t[2]){ make_vm_val_str("unit_test"), make_vm_val_bool(0) }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "JsonUtil", "Unload", 0, 3,
+                     (uint32_t[3]){ make_vm_val_str("unit_test"), make_vm_val_bool(0), make_vm_val_bool(0) }, res);
+        call_papyrus(&cpu, "JsonUtil", "Load", 0, 1,
+                     (uint32_t[1]){ make_vm_val_str("unit_test") }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "JsonUtil", "GetPathStringValue", 0, 3,
+                     (uint32_t[3]){ make_vm_val_str("unit_test"), make_vm_val_str(".meta.author"), make_vm_val_str("") }, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "skygame") == 0);
+        call_papyrus(&cpu, "JsonUtil", "GetFormValue", 0, 3,
+                     (uint32_t[3]){ make_vm_val_str("unit_test"), make_vm_val_str("actor"), none_form_val }, res);
+        assert(G32(res + 4u) != 0u);
+        call_papyrus(&cpu, "JsonUtil", "JsonInFolder", 0, 1, (uint32_t[1]){ make_vm_val_str("") }, res);
+        assert(G32(G32(res + 4u) + 0x08u) >= 1u);
+
+        call_papyrus(&cpu, "MiscUtil", "WriteToFile", 0, 4,
+                     (uint32_t[4]){ make_vm_val_str("misc_unit.txt"), make_vm_val_str("line1"), make_vm_val_bool(0), make_vm_val_bool(0) }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "MiscUtil", "FileExists", 0, 1, (uint32_t[1]){ make_vm_val_str("misc_unit.txt") }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "MiscUtil", "ReadFromFile", 0, 1, (uint32_t[1]){ make_vm_val_str("misc_unit.txt") }, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "line1") == 0);
+
+        /* 6. JContainers: JMap, JArray, JIntMap, JFormMap, JValue, JDB, JFormDB, JString */
+        call_papyrus(&cpu, "JContainers", "APIVersion", 0, 0, NULL, res);
+        assert((int32_t)G32(res + 4u) == 3);
+        call_papyrus(&cpu, "JContainers", "isInstalled", 0, 0, NULL, res);
+        assert(G32(res + 4u) == 1u);
+
+        call_papyrus(&cpu, "JMap", "object", 0, 0, NULL, res);
+        int32_t jmap_id = (int32_t)G32(res + 4u);
+        assert(jmap_id > 0);
+        call_papyrus(&cpu, "JValue", "retain", 0, 2, (uint32_t[2]){ make_vm_val_int(jmap_id), make_vm_val_str("unit") }, res);
+        call_papyrus(&cpu, "JMap", "setInt", 0, 3, (uint32_t[3]){ make_vm_val_int(jmap_id), make_vm_val_str("hp"), make_vm_val_int(99) }, res);
+
+        call_papyrus(&cpu, "JArray", "object", 0, 0, NULL, res);
+        int32_t jarr_id = (int32_t)G32(res + 4u);
+        call_papyrus(&cpu, "JArray", "addInt", 0, 3, (uint32_t[3]){ make_vm_val_int(jarr_id), make_vm_val_int(5), make_vm_val_int(-1) }, res);
+        call_papyrus(&cpu, "JArray", "addInt", 0, 3, (uint32_t[3]){ make_vm_val_int(jarr_id), make_vm_val_int(15), make_vm_val_int(-1) }, res);
+        call_papyrus(&cpu, "JValue", "solveObjSetter", 0, 4,
+                     (uint32_t[4]){ make_vm_val_int(jmap_id), make_vm_val_str(".stats.nums"), make_vm_val_int(jarr_id), make_vm_val_bool(1) }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "JValue", "solveInt", 0, 3,
+                     (uint32_t[3]){ make_vm_val_int(jmap_id), make_vm_val_str(".stats.nums@maxNum"), make_vm_val_int(0) }, res);
+        assert((int32_t)G32(res + 4u) == 15);
+        call_papyrus(&cpu, "JValue", "solveInt", 0, 3,
+                     (uint32_t[3]){ make_vm_val_int(jmap_id), make_vm_val_str(".stats.nums@sum"), make_vm_val_int(0) }, res);
+        assert((int32_t)G32(res + 4u) == 20);
+        call_papyrus(&cpu, "JValue", "writeToFile", 0, 2,
+                     (uint32_t[2]){ make_vm_val_int(jmap_id), make_vm_val_str("jc_unit.json") }, res);
+        call_papyrus(&cpu, "JValue", "readFromFile", 0, 1,
+                     (uint32_t[1]){ make_vm_val_str("jc_unit.json") }, res);
+        int32_t jmap_reloaded = (int32_t)G32(res + 4u);
+        assert(jmap_reloaded > 0);
+        call_papyrus(&cpu, "JValue", "solveInt", 0, 3,
+                     (uint32_t[3]){ make_vm_val_int(jmap_reloaded), make_vm_val_str(".hp"), make_vm_val_int(0) }, res);
+        assert((int32_t)G32(res + 4u) == 99);
+
+        call_papyrus(&cpu, "JDB", "solveStrSetter", 0, 3,
+                     (uint32_t[3]){ make_vm_val_str(".unit.name"), make_vm_val_str("cosave_ok"), make_vm_val_bool(1) }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "JFormDB", "setInt", 0, 3,
+                     (uint32_t[3]){ player_val, make_vm_val_str(".uform.level"), make_vm_val_int(55) }, res);
+        call_papyrus(&cpu, "JFormDB", "getInt", 0, 2,
+                     (uint32_t[2]){ player_val, make_vm_val_str(".uform.level") }, res);
+        assert((int32_t)G32(res + 4u) == 55);
+        call_papyrus(&cpu, "JString", "encodeFormToString", 0, 1, (uint32_t[1]){ player_val }, res);
+        assert(strstr(GSTR(G32(res + 4u)), "__formData|Skyrim.esm|") != NULL);
+
+        /* 7. Cosave sidecar round-trip (save -> full plugin reset -> load -> verify restored state) */
+        char ess_path[256];
+        snprintf(ess_path, sizeof(ess_path), "%s/UserDocuments/My Games/Skyrim/Saves/unit.ess", st2_root);
+        skse_cosave_notify_save(ess_path);
+        char sc_path[320];
+        assert(skse_cosave_sidecar_path(ess_path, sc_path, sizeof(sc_path)) == 0);
+        assert(access(sc_path, F_OK) == 0);
+
+        /* Mutate/wipe in-memory values, then reload from sidecar */
+        call_papyrus(&cpu, "StorageUtil", "ClearAll", 0, 0, NULL, res);
+        skse_cosave_notify_load(ess_path);
+        call_papyrus(&cpu, "StorageUtil", "GetIntValue", 0, 3,
+                     (uint32_t[3]){ none_form_val, make_vm_val_str("su.k"), make_vm_val_int(0) }, res);
+        assert((int32_t)G32(res + 4u) == 123);
+        call_papyrus(&cpu, "JDB", "solveStr", 0, 2,
+                     (uint32_t[2]){ make_vm_val_str(".unit.name"), make_vm_val_str("") }, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "cosave_ok") == 0);
+        call_papyrus(&cpu, "JValue", "solveInt", 0, 3,
+                     (uint32_t[3]){ make_vm_val_int(jmap_id), make_vm_val_str(".stats.nums@maxNum"), make_vm_val_int(0) }, res);
+        assert((int32_t)G32(res + 4u) == 15);
+        call_papyrus(&cpu, "JValue", "release", 0, 1, (uint32_t[1]){ make_vm_val_int(jmap_id) }, res);
+        assert(G32(res + 4u) == 0u);
+
+        if (prev_root2[0]) setenv("SKYRIM_ROOT", prev_root2, 1); else unsetenv("SKYRIM_ROOT");
+        {
+            char rm_cmd[320];
+            snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", st2_root);
+            if (system(rm_cmd) != 0) assert(0);
+        }
     }
 
     /* papyrus_error hook */

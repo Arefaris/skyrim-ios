@@ -34,8 +34,21 @@ void host_io_out(uint32_t bytes, uint64_t t0);
 __attribute__((weak)) uint64_t host_io_in(uint32_t bytes) { (void)bytes; return 0; }
 __attribute__((weak)) void host_io_out(uint32_t bytes, uint64_t t0) { (void)bytes; (void)t0; }
 
-void host_queue_io_apc(uint32_t fn, uint32_t err, uint32_t nbytes, uint32_t ov) __attribute__((weak));
+__attribute__((weak)) void host_queue_io_apc(uint32_t fn, uint32_t err, uint32_t nbytes, uint32_t ov);
 void host_queue_io_apc(uint32_t fn, uint32_t err, uint32_t nbytes, uint32_t ov) { (void)fn; (void)err; (void)nbytes; (void)ov; }
+
+__attribute__((weak)) void skse_cosave_notify_save(const char *ess_host_path) { (void)ess_host_path; }
+__attribute__((weak)) void skse_cosave_notify_load(const char *ess_host_path) { (void)ess_host_path; }
+__attribute__((weak)) void skse_cosave_notify_delete(const char *ess_host_path) { (void)ess_host_path; }
+__attribute__((weak)) void skse_cosave_notify_copy(const char *src_ess_host_path, const char *dst_ess_host_path) {
+    (void)src_ess_host_path; (void)dst_ess_host_path;
+}
+
+static int ends_with_ess(const char *p) {
+    if (!p) return 0;
+    size_t n = strlen(p);
+    return n >= 4 && strcasecmp(p + n - 4, ".ess") == 0;
+}
 
 static void existing_path_case(const char *path,char *out,size_t n) {
     if (!n) return;
@@ -134,13 +147,26 @@ uint32_t wlen(uint32_t w) { uint32_t i = 0; uint16_t ch; for (;; i++) { memcpy(&
 static int trace_files(void) { static int t = -1; if (t < 0) t = getenv("FNV_TRACE_FILES") != NULL; return t; }
 
 // ---- files -----------------------------------------------------------------------------------
-typedef struct { int fd; time_t virtual_mtime; } FileObj;
+typedef struct {
+    int fd;
+    time_t virtual_mtime;
+    char host_path[1024];
+    uint8_t ess_mode;       // 0=none, 1=read .ess, 2=write .ess
+    uint8_t ess_load_fired;
+    uint64_t ess_size;
+    uint64_t ess_max_end;
+    uint64_t ess_written;
+} FileObj;
 
 void file_close_obj(void *obj) {
     FileObj *f = obj;
     if (!f) return;
+    int save_notify = (f->ess_mode == 2 && f->ess_written > 0 && f->host_path[0]);
+    char saved_path[1024];
+    if (save_notify) snprintf(saved_path, sizeof saved_path, "%s", f->host_path);
     if (f->fd >= 0) close(f->fd);
     free(f);
+    if (save_notify && skse_cosave_notify_save) skse_cosave_notify_save(saved_path);
 }
 
 static uint32_t open_file(const char *winpath, uint32_t access, uint32_t disp) {
@@ -164,10 +190,22 @@ static uint32_t open_file(const char *winpath, uint32_t access, uint32_t disp) {
         SETERR(error == EEXIST ? 80 : (error == EMFILE || error == ENFILE) ? 4 : (error == EACCES || error == EPERM) ? 5 : 2);
         return 0xFFFFFFFFu;
     }
-    FileObj *f = malloc(sizeof *f);
+    FileObj *f = calloc(1, sizeof *f);
     if (!f) { close(fd); SETERR(8); return 0xFFFFFFFFu; }
     f->fd = fd;
     f->virtual_mtime = vmtime;
+    if (ends_with_ess(path)) {
+        snprintf(f->host_path, sizeof f->host_path, "%s", path);
+        if ((fl & O_ACCMODE) != O_RDONLY) {
+            f->ess_mode = 2;
+        } else {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && st.st_size > 0) {
+                f->ess_mode = 1;
+                f->ess_size = (uint64_t)st.st_size;
+            }
+        }
+    }
     uint32_t h = handle_new(H_FILE, f);
     if (!h) { close(fd); free(f); SETERR(4); return 0xFFFFFFFFu; }
     return h;
@@ -175,6 +213,15 @@ static uint32_t open_file(const char *winpath, uint32_t access, uint32_t disp) {
 SHIM(CreateFileA) { RET(c, open_file(GSTR(ARG(c, 0)), ARG(c, 1), ARG(c, 4)), 7); }
 SHIM(CreateFileW) { char p[1024]; w2a(ARG(c, 0), p, sizeof p); RET(c, open_file(p, ARG(c, 1), ARG(c, 4)), 7); }
 static FileObj *fobj(uint32_t h) { return handle_get(h, H_FILE); }
+static void maybe_fire_ess_load(FileObj *f, uint64_t end_pos) {
+    if (!f || f->ess_mode != 1 || f->ess_load_fired) return;
+    if (end_pos > f->ess_max_end) f->ess_max_end = end_pos;
+    uint64_t thresh = (f->ess_size >= 65536u) ? (f->ess_size * 3u) / 4u : f->ess_size;
+    if (f->ess_max_end >= thresh) {
+        f->ess_load_fired = 1;
+        if (skse_cosave_notify_load) skse_cosave_notify_load(f->host_path);
+    }
+}
 SHIM(ReadFile) {
     FileObj *f = fobj(ARG(c, 0)); uint32_t buf = ARG(c, 1), n = ARG(c, 2), got = ARG(c, 3);
     ssize_t r = -1;
@@ -182,6 +229,10 @@ SHIM(ReadFile) {
         uint64_t t0 = host_io_in(n);
         r = read(f->fd, MEM + buf, n);
         host_io_out(n, t0);
+        if (r > 0 && f->ess_mode == 1 && !f->ess_load_fired) {
+            off_t cur = lseek(f->fd, 0, SEEK_CUR);
+            if (cur > 0) maybe_fire_ess_load(f, (uint64_t)cur);
+        }
     }
     if (got) P32(got, r > 0 ? (uint32_t)r : 0);
     RET(c, r >= 0, 5);
@@ -190,7 +241,11 @@ SHIM(WriteFile) {
     uint32_t h = ARG(c, 0), buf = ARG(c, 1), n = ARG(c, 2), put = ARG(c, 3);
     ssize_t r;
     if (h >= 0x10 && h <= 0x13) r = write(2, MEM + buf, n);        // std handles -> stderr
-    else { FileObj *f = fobj(h); r = f ? write(f->fd, MEM + buf, n) : -1; }
+    else {
+        FileObj *f = fobj(h);
+        r = f ? write(f->fd, MEM + buf, n) : -1;
+        if (f && f->ess_mode == 2 && r > 0) f->ess_written += (uint64_t)r;
+    }
     if (put) P32(put, r > 0 ? (uint32_t)r : 0);
     RET(c, r >= 0, 5);
 }
@@ -203,6 +258,9 @@ SHIM(ReadFileEx) {
     ssize_t r = pread(f->fd, MEM + buf, n, off);
     host_io_out(n, t0);
     if (r < 0) { SETERR(38); RET(c, 0, 5); return; }
+    if (r > 0 && f->ess_mode == 1 && !f->ess_load_fired) {
+        maybe_fire_ess_load(f, (uint64_t)off + (uint64_t)r);
+    }
     P32(ov, 0); P32(ov + 4, (uint32_t)r);
     host_queue_io_apc(cb, 0, (uint32_t)r, ov);
     SETERR(0); RET(c, 1, 5);
@@ -213,6 +271,7 @@ SHIM(WriteFileEx) {
     off_t off = (off_t)(((uint64_t)G32(ov + 12) << 32) | G32(ov + 8));
     ssize_t r = pwrite(f->fd, MEM + buf, n, off);
     if (r < 0) { SETERR(29); RET(c, 0, 5); return; }
+    if (f->ess_mode == 2 && r > 0) f->ess_written += (uint64_t)r;
     P32(ov, 0); P32(ov + 4, (uint32_t)r);
     host_queue_io_apc(cb, 0, (uint32_t)r, ov);
     SETERR(0); RET(c, 1, 5);
@@ -270,14 +329,25 @@ SHIM(SetFilePointerEx) {
 }
 SHIM(SetEndOfFile) { FileObj *f = fobj(ARG(c, 0)); RET(c, f && ftruncate(f->fd, lseek(f->fd, 0, SEEK_CUR)) == 0, 1); }
 SHIM(FlushFileBuffers) { RET(c, 1, 1); }
-SHIM(DeleteFileA) { char p[1024]; host_path(GSTR(ARG(c, 0)), p, sizeof p); RET(c, unlink(p) == 0, 1); }
-SHIM(MoveFileA) { char a[1024], b[1024]; host_path(GSTR(ARG(c, 0)), a, sizeof a); host_path(GSTR(ARG(c, 1)), b, sizeof b); RET(c, rename(a, b) == 0, 2); }
+SHIM(DeleteFileA) {
+    char p[1024]; host_path(GSTR(ARG(c, 0)), p, sizeof p);
+    int ok = (unlink(p) == 0);
+    if (ok && ends_with_ess(p) && skse_cosave_notify_delete) skse_cosave_notify_delete(p);
+    RET(c, ok, 1);
+}
+SHIM(MoveFileA) {
+    char a[1024], b[1024]; host_path(GSTR(ARG(c, 0)), a, sizeof a); host_path(GSTR(ARG(c, 1)), b, sizeof b);
+    int ok = (rename(a, b) == 0);
+    if (ok && ends_with_ess(b) && skse_cosave_notify_save) skse_cosave_notify_save(b);
+    RET(c, ok, 2);
+}
 SHIM(CopyFileA) {
     char a[1024], b[1024]; host_path(GSTR(ARG(c, 0)), a, sizeof a); host_path(GSTR(ARG(c, 1)), b, sizeof b);
     FILE *in = fopen(a, "rb"), *out = in ? fopen(b, "wb") : NULL; int ok = in && out;
     char buf[65536]; size_t n;
     while (ok && (n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
     if (in) fclose(in); if (out) fclose(out);
+    if (ok && ends_with_ess(b) && skse_cosave_notify_copy) skse_cosave_notify_copy(a, b);
     RET(c, ok, 3);
 }
 SHIM(CreateDirectoryA) {

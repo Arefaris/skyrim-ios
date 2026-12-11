@@ -12,7 +12,7 @@
 #include <string.h>
 #include <strings.h>
 
-#define MAX_PAPYRUS_FNS 1024
+#define MAX_PAPYRUS_FNS 4096
 
 typedef struct {
     const char *cls;
@@ -31,6 +31,10 @@ static int                 g_custom_menu_registered;
 static char                g_custom_menu_swf[260];
 static uint32_t            g_custom_menu_flags;
 
+static pthread_mutex_t     g_mod_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static char                g_mod_cache_names[256][260];
+static uint8_t             g_mod_cache_present[256];
+
 void skse_papyrus_reset(void) {
     memset(g_papyrus_fns, 0, sizeof(g_papyrus_fns));
     memset(g_skse_held_keys, 0, sizeof(g_skse_held_keys));
@@ -42,6 +46,10 @@ void skse_papyrus_reset(void) {
     g_custom_menu_swf[0] = '\0';
     g_custom_menu_flags = 0;
     pthread_mutex_unlock(&g_custom_menu_lock);
+    pthread_mutex_lock(&g_mod_cache_lock);
+    memset(g_mod_cache_names, 0, sizeof(g_mod_cache_names));
+    memset(g_mod_cache_present, 0, sizeof(g_mod_cache_present));
+    pthread_mutex_unlock(&g_mod_cache_lock);
     skse_p4b_reset();
     skse_plugins_reset();
 }
@@ -276,6 +284,142 @@ uint32_t skse_arr_form(PapyrusCtx *ctx, uint32_t arr, uint32_t idx) {
     uint32_t e = arr_elem(arr, idx);
     if (!e || !ctx->reg) return 0;
     return skse_unpack_form(ctx->c, e, ctx->reg);
+}
+
+const char *skse_arr_str(uint32_t arr, uint32_t idx) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!e) return "";
+    if (normalize_vm_type(G32(e)) != SKSE_VM_STRING) return "";
+    uint32_t p = G32(e + 4u);
+    return p ? GSTR(p) : "";
+}
+
+int skse_arr_bool(uint32_t arr, uint32_t idx, int def) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!e) return def;
+    uint32_t t = normalize_vm_type(G32(e));
+    if (t == SKSE_VM_BOOL || t == SKSE_VM_INT) return G32(e + 4u) != 0;
+    return def;
+}
+
+void skse_arr_set_int(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, int32_t val) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!ctx || !ctx->c || !e) return;
+    uint32_t tmp = gmalloc(8u);
+    if (!tmp) return;
+    P32(tmp, SKSE_VM_INT);
+    P32(tmp + 4u, (uint32_t)val);
+    skse_vm_value_assign(ctx->c, e, tmp);
+    gfree(tmp);
+}
+
+void skse_arr_set_float(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, float val) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!ctx || !ctx->c || !e) return;
+    uint32_t tmp = gmalloc(8u);
+    if (!tmp) return;
+    uint32_t bits = 0u;
+    memcpy(&bits, &val, 4);
+    P32(tmp, SKSE_VM_FLOAT);
+    P32(tmp + 4u, bits);
+    skse_vm_value_assign(ctx->c, e, tmp);
+    gfree(tmp);
+}
+
+void skse_arr_set_str(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, const char *val) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!ctx || !ctx->c || !e) return;
+    uint32_t tmp = gmalloc(8u);
+    if (!tmp) return;
+    P32(tmp, SKSE_VM_STRING);
+    skse_fixed_string_init(ctx->c, tmp + 4u, val ? val : "");
+    skse_vm_value_assign(ctx->c, e, tmp);
+    skse_vm_value_destroy(ctx->c, tmp);
+    gfree(tmp);
+}
+
+void skse_arr_set_form(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, uint32_t form_ptr) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!ctx || !ctx->c || !e) return;
+    uint32_t tmp = gmalloc(8u);
+    if (!tmp) return;
+    P32(tmp, 0u);
+    P32(tmp + 4u, 0u);
+    if (form_ptr && ctx->reg) {
+        skse_pack_form_typed(ctx->c, ctx->reg, tmp, form_ptr, 0u);
+    }
+    skse_vm_value_assign(ctx->c, e, tmp);
+    skse_vm_value_destroy(ctx->c, tmp);
+    gfree(tmp);
+}
+
+uint32_t skse_form_id_of(uint32_t form_ptr) {
+    return skse_valid_ptr(form_ptr) ? G32(form_ptr + 0x0Cu) : 0u;
+}
+
+static void refresh_mod_cache_locked(void) {
+    if (!MEM) return;
+    uint32_t dh = G32(TESV_DATAHANDLER_PTR);
+    if (!skse_valid_ptr(dh)) return;
+    uint32_t node = dh + 0x694u;
+    int guard = 0;
+    while (skse_valid_ptr(node) && guard++ < 512) {
+        uint32_t mod_info = G32(node + 0u);
+        if (skse_valid_ptr(mod_info)) {
+            uint8_t idx = MEM[mod_info + 0x40Cu];
+            if (idx < 0xFFu) {
+                const char *nm = GSTR(mod_info + 0x20u);
+                if (nm && nm[0]) {
+                    snprintf(g_mod_cache_names[idx], sizeof(g_mod_cache_names[idx]), "%s", nm);
+                    g_mod_cache_present[idx] = 1u;
+                }
+            }
+        }
+        node = G32(node + 4u);
+    }
+}
+
+void skse_refresh_mod_name_cache(void) {
+    pthread_mutex_lock(&g_mod_cache_lock);
+    refresh_mod_cache_locked();
+    pthread_mutex_unlock(&g_mod_cache_lock);
+}
+
+const char *skse_cached_mod_name(uint8_t mod_idx) {
+    if (mod_idx >= 0xFFu) return NULL;
+    pthread_mutex_lock(&g_mod_cache_lock);
+    if (!g_mod_cache_present[mod_idx]) refresh_mod_cache_locked();
+    const char *res = g_mod_cache_present[mod_idx] ? g_mod_cache_names[mod_idx] : NULL;
+    pthread_mutex_unlock(&g_mod_cache_lock);
+    return res;
+}
+
+int skse_cached_mod_index(const char *mod_name) {
+    if (!mod_name || !mod_name[0]) return -1;
+    pthread_mutex_lock(&g_mod_cache_lock);
+    if (!g_mod_cache_present[0]) refresh_mod_cache_locked();
+    int found = -1;
+    for (int i = 0; i < 255; i++) {
+        if (g_mod_cache_present[i] && strcasecmp(g_mod_cache_names[i], mod_name) == 0) {
+            found = i;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_mod_cache_lock);
+    return found;
+}
+
+void skse_set_cached_mod_name_for_test(uint8_t mod_idx, const char *mod_name) {
+    if (mod_idx >= 0xFFu) return;
+    pthread_mutex_lock(&g_mod_cache_lock);
+    if (mod_name && mod_name[0]) {
+        snprintf(g_mod_cache_names[mod_idx], sizeof(g_mod_cache_names[mod_idx]), "%s", mod_name);
+        g_mod_cache_present[mod_idx] = 1u;
+    } else {
+        g_mod_cache_names[mod_idx][0] = '\0';
+        g_mod_cache_present[mod_idx] = 0u;
+    }
+    pthread_mutex_unlock(&g_mod_cache_lock);
 }
 
 void skse_ctx_ret_form_arr(PapyrusCtx *ctx, uint32_t form_type, const uint32_t *forms, uint32_t n) {
@@ -1950,6 +2094,7 @@ void skse_hook_register_papyrus(CPU *c) {
     skse_register_phase4b_papyrus(c, reg);
     skse_register_phase4c_papyrus(c, reg);
     skse_register_native_plugins(c, reg);
+    skse_refresh_mod_name_cache();
 
     fprintf(stderr, "[skse] registered %u native Papyrus functions (v%d.%d.%d.%d)\n",
             g_papyrus_count, SKSE_VERSION_MAJOR, SKSE_VERSION_MINOR,

@@ -10,9 +10,11 @@ typedef struct {
 } PluginRegEntry;
 
 static const PluginRegEntry kNativePlugins[] = {
-    { { "ConsoleUtil",    "ConsoleUtil.dll",    3 }, "ConsoleUtilSSE", NULL },
-    { { "FISS",           "FISS.dll",           1 }, "fisses",         NULL },
-    { { "mfgconsole",     "mfgConsoleFunc.dll", 1 }, "mfgConsoleFunc", "MfgFix" },
+    { { "ConsoleUtil",    "ConsoleUtil.dll",    3  }, "ConsoleUtilSSE", NULL },
+    { { "FISS",           "FISS.dll",           1  }, "fisses",         NULL },
+    { { "mfgconsole",     "mfgConsoleFunc.dll", 1  }, "mfgConsoleFunc", "MfgFix" },
+    { { "PapyrusUtil",    "PapyrusUtil.dll",    33 }, "StorageUtil",    "StorageUtil.dll" },
+    { { "JContainers",    "JContainers.dll",    3  }, "JC",             "JContainers64" },
 };
 
 static const uint32_t kNativePluginCount = (uint32_t)(sizeof(kNativePlugins) / sizeof(kNativePlugins[0]));
@@ -44,10 +46,20 @@ void skse_register_native_plugins(CPU *c, uint32_t reg) {
     skse_register_plugin_consoleutil(c, reg);
     skse_register_plugin_fiss(c, reg);
     skse_register_plugin_mfg(c, reg);
-    fprintf(stderr, "[skse-plugins] registered %u native plugins (ConsoleUtil v3, FISS v1.21, MfgConsoleFunc v1.1)\n",
+    skse_register_plugin_papyrusutil(c, reg);
+    skse_register_plugin_storageutil(c, reg);
+    skse_register_plugin_jsonutil(c, reg);
+    skse_register_plugin_miscutil(c, reg);
+    skse_register_plugin_jcontainers(c, reg);
+    fprintf(stderr, "[skse-plugins] registered %u native plugins (ConsoleUtil v3, FISS v1.21, MfgConsoleFunc v1.1, PapyrusUtil v3.3, JContainers v3.3)\n",
             kNativePluginCount);
 }
 
 void skse_plugins_reset(void) {
     skse_plugin_fiss_reset();
+    skse_plugin_actorutil_reset();
+    skse_plugin_storageutil_reset();
+    skse_plugin_jsonutil_reset();
+    skse_plugin_miscutil_reset();
+    skse_plugin_jcontainers_reset();
 }

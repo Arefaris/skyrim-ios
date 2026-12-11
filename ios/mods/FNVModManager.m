@@ -1012,13 +1012,16 @@ static BOOL DirectoryHasSKSEScriptPex(NSURL *dataRootURL) {
     static NSSet<NSString *> *names;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        names = [NSSet setWithObjects:@"consoleutil.dll", @"fiss.dll", @"mfgconsolefunc.dll", nil];
+        names = [NSSet setWithObjects:
+                 @"consoleutil.dll", @"fiss.dll", @"mfgconsolefunc.dll",
+                 @"papyrusutil.dll", @"storageutil.dll", @"jcontainers.dll",
+                 nil];
     });
     return names;
 }
 
 + (NSString *)bundledSKSEPluginPackVersion {
-    return @"1.0";
+    return @"2.0";
 }
 
 + (nullable NSURL *)bundledSKSEPluginPackURL {
@@ -1036,7 +1039,17 @@ static BOOL DirectoryHasSKSEScriptPex(NSURL *dataRootURL) {
         if ([fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"FISS.esp"].path] &&
             [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/ConsoleUtil.pex"].path] &&
             [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/FISSFactory.pex"].path] &&
-            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/MfgConsoleFunc.pex"].path]) {
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/MfgConsoleFunc.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/PapyrusUtil.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/StorageUtil.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JsonUtil.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/MiscUtil.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/ActorUtil.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JContainers.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JValue.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JMap.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JArray.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JDB.pex"].path]) {
             return YES;
         }
     }

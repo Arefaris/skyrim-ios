@@ -78,10 +78,8 @@ static void fn_ConsoleUtil_SetSelectedReference(PapyrusCtx *ctx) {
     gfree(out_handle);
 }
 
-static void fn_ConsoleUtil_ExecuteCommand(PapyrusCtx *ctx) {
-    if (!ctx || !ctx->c || !MEM) return;
-    const char *cmd = skse_ctx_str(ctx, 0);
-    if (!cmd || !cmd[0]) return;
+void skse_console_execute(CPU *c, const char *cmd) {
+    if (!c || !MEM || !cmd || !cmd[0]) return;
 
     size_t cmd_len = strlen(cmd);
     uint32_t script = gmalloc(0x50u);
@@ -97,20 +95,25 @@ static void fn_ConsoleUtil_ExecuteCommand(PapyrusCtx *ctx) {
     memset(MEM + compiler, 0, 0x40u);
     memcpy(MEM + cmd_buf, cmd, cmd_len + 1u);
 
-    skse_call_thiscall(ctx->c, TESV_SCRIPT_CTOR, script, 0, NULL);
-    skse_call_thiscall(ctx->c, TESV_SCRIPT_INIT_ITEM, script, 0, NULL);
-    skse_call_thiscall(ctx->c, TESV_SCRIPT_SET_COMMAND, script, 1, &cmd_buf);
+    skse_call_thiscall(c, TESV_SCRIPT_CTOR, script, 0, NULL);
+    skse_call_thiscall(c, TESV_SCRIPT_INIT_ITEM, script, 0, NULL);
+    skse_call_thiscall(c, TESV_SCRIPT_SET_COMMAND, script, 1, &cmd_buf);
     P32(script + 0x3Cu, G32(TESV_CONSOLE_CONTEXT));
 
-    uint32_t target_ref = console_retain_selected_ref(ctx->c);
+    uint32_t target_ref = console_retain_selected_ref(c);
     uint32_t run_args[3] = { compiler, 1u, target_ref };
-    skse_call_thiscall(ctx->c, TESV_SCRIPT_COMPILE_AND_RUN, script, 3, run_args);
-    if (target_ref) console_release_ref(ctx->c, target_ref);
+    skse_call_thiscall(c, TESV_SCRIPT_COMPILE_AND_RUN, script, 3, run_args);
+    if (target_ref) console_release_ref(c, target_ref);
 
-    skse_call_thiscall(ctx->c, TESV_SCRIPT_DTOR, script, 0, NULL);
+    skse_call_thiscall(c, TESV_SCRIPT_DTOR, script, 0, NULL);
     gfree(cmd_buf);
     gfree(compiler);
     gfree(script);
+}
+
+static void fn_ConsoleUtil_ExecuteCommand(PapyrusCtx *ctx) {
+    if (!ctx || !ctx->c || !MEM) return;
+    skse_console_execute(ctx->c, skse_ctx_str(ctx, 0));
 }
 
 static void fn_ConsoleUtil_ReadMessage(PapyrusCtx *ctx) {
@@ -134,9 +137,8 @@ static void fn_ConsoleUtil_ReadMessage(PapyrusCtx *ctx) {
     skse_ctx_ret_str(ctx, buf);
 }
 
-static void fn_ConsoleUtil_PrintMessage(PapyrusCtx *ctx) {
-    if (!ctx || !ctx->c || !MEM) return;
-    const char *msg = skse_ctx_str(ctx, 0);
+void skse_console_print(CPU *c, const char *msg) {
+    if (!c || !MEM) return;
     if (!msg) msg = "";
     uint32_t log = G32(TESV_CONSOLELOG_PTR);
     if (!skse_valid_ptr(log)) return;
@@ -153,9 +155,14 @@ static void fn_ConsoleUtil_PrintMessage(PapyrusCtx *ctx) {
     memcpy(MEM + msg_buf, msg, msg_len + 1u);
 
     uint32_t args[3] = { log, fmt_buf, msg_buf };
-    skse_call_cdecl(ctx->c, TESV_CONSOLELOG_PRINT, 3, args);
+    skse_call_cdecl(c, TESV_CONSOLELOG_PRINT, 3, args);
     gfree(msg_buf);
     gfree(fmt_buf);
+}
+
+static void fn_ConsoleUtil_PrintMessage(PapyrusCtx *ctx) {
+    if (!ctx || !ctx->c || !MEM) return;
+    skse_console_print(ctx->c, skse_ctx_str(ctx, 0));
 }
 
 void skse_register_plugin_consoleutil(CPU *c, uint32_t reg) {

@@ -413,7 +413,18 @@ static void TestModManagerConflictsLoadOrderAndVFS(NSString *fixtureDir) {
     }];
     WaitRunLoopUntil(^BOOL{ return donePack; }, 10.0);
     CHECK(packMod != nil && packErr == nil, "SKSE Plugin Pack install failed: %s", packErr.localizedDescription.UTF8String);
+    CHECK([packMod.version isEqualToString:@"2.0"], "expected SKSEPluginPack v2.0, got %s", packMod.version.UTF8String);
     CHECK(mgr.hasLatestSKSEPluginPackInstalled, "hasLatestSKSEPluginPackInstalled should be YES after install");
+    if (packMod) {
+        NSURL *pdir = [mgr modFolderURLForEntry:packMod];
+        for (NSString *rel in @[@"Scripts/PapyrusUtil.pex", @"Scripts/StorageUtil.pex", @"Scripts/JsonUtil.pex",
+                               @"Scripts/MiscUtil.pex", @"Scripts/ActorUtil.pex",
+                               @"Scripts/JContainers.pex", @"Scripts/JValue.pex", @"Scripts/JMap.pex",
+                               @"Scripts/JArray.pex", @"Scripts/JDB.pex", @"Scripts/JFormDB.pex", @"Scripts/JString.pex"]) {
+            CHECK([NSFileManager.defaultManager fileExistsAtPath:[pdir.path stringByAppendingPathComponent:rel]],
+                  "missing pack file %s", rel.UTF8String);
+        }
+    }
     CHECK(mgr.mods.count >= 2 && mgr.mods[1] == packMod, "SKSE Native Plugin Pack should sit right after SKSE 1.7.3 Scripts (index 1)");
     NSUInteger fissIdx = [mgr.plugins indexOfObjectPassingTest:^BOOL(FNVPluginEntry *p, NSUInteger i, BOOL *s) {
         (void)i; (void)s; return [p.filename.lowercaseString isEqualToString:@"fiss.esp"];
