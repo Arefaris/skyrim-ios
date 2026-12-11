@@ -361,6 +361,64 @@ static void TestModManagerConflictsLoadOrderAndVFS(NSString *fixtureDir) {
               ".psc source should NOT be extracted into mod folder");
     }
     CHECK(mgr.hasSKSEScriptsInstalled, "hasSKSEScriptsInstalled should be YES after install");
+
+    // 6. Verify native SKSE DLL whitelist (supported DLLs emit no warning; unknown DLLs still warn)
+    __block FNVModEntry *natMod = nil;
+    __block BOOL doneNat = NO;
+    [mgr installArchiveAtURL:[NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"mod_native_dll.zip"]]
+               suggestedName:@"Native DLL Bundle"
+                  nexusModID:0
+                 nexusFileID:0
+                     version:@"1.0"
+                  pathMapper:nil
+                    progress:nil
+                  completion:^(FNVModEntry *mod, NSError *err) {
+        (void)err;
+        natMod = mod;
+        doneNat = YES;
+    }];
+    WaitRunLoopUntil(^BOOL{ return doneNat; }, 10.0);
+    CHECK(natMod != nil && !natMod.hasSKSEDll && !natMod.seCompatibilityWarning,
+          "whitelisted native SKSE DLLs should not warn (hasDll=%d warn=%s)",
+          natMod.hasSKSEDll, natMod.seCompatibilityWarning.UTF8String);
+
+    __block FNVModEntry *unkMod = nil;
+    __block BOOL doneUnk = NO;
+    [mgr installArchiveAtURL:[NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"mod_unknown_dll.zip"]]
+               suggestedName:@"Unknown DLL Mod"
+                  nexusModID:0
+                 nexusFileID:0
+                     version:@"1.0"
+                  pathMapper:nil
+                    progress:nil
+                  completion:^(FNVModEntry *mod, NSError *err) {
+        (void)err;
+        unkMod = mod;
+        doneUnk = YES;
+    }];
+    WaitRunLoopUntil(^BOOL{ return doneUnk; }, 10.0);
+    CHECK(unkMod != nil && unkMod.hasSKSEDll && [unkMod.seCompatibilityWarning containsString:@"DLL"],
+          "unknown SKSE DLL should emit warning");
+
+    // 7. Verify SKSE Native Plugin Pack installer (places after SKSE scripts, enables FISS.esp)
+    CHECK(!mgr.hasLatestSKSEPluginPackInstalled, "hasLatestSKSEPluginPackInstalled should start NO");
+    __block FNVModEntry *packMod = nil;
+    __block NSError *packErr = nil;
+    __block BOOL donePack = NO;
+    [mgr installSKSEPluginPackFromArchiveAtURL:[NSURL fileURLWithPath:[fixtureDir stringByAppendingPathComponent:@"SKSEPluginPack.zip"]]
+                                    completion:^(FNVModEntry *mod, NSError *err) {
+        packMod = mod;
+        packErr = err;
+        donePack = YES;
+    }];
+    WaitRunLoopUntil(^BOOL{ return donePack; }, 10.0);
+    CHECK(packMod != nil && packErr == nil, "SKSE Plugin Pack install failed: %s", packErr.localizedDescription.UTF8String);
+    CHECK(mgr.hasLatestSKSEPluginPackInstalled, "hasLatestSKSEPluginPackInstalled should be YES after install");
+    CHECK(mgr.mods.count >= 2 && mgr.mods[1] == packMod, "SKSE Native Plugin Pack should sit right after SKSE 1.7.3 Scripts (index 1)");
+    NSUInteger fissIdx = [mgr.plugins indexOfObjectPassingTest:^BOOL(FNVPluginEntry *p, NSUInteger i, BOOL *s) {
+        (void)i; (void)s; return [p.filename.lowercaseString isEqualToString:@"fiss.esp"];
+    }];
+    CHECK(fissIdx != NSNotFound && mgr.plugins[fissIdx].enabled, "FISS.esp should be present and enabled after pack install");
 }
 
 int main(int argc, char **argv) {

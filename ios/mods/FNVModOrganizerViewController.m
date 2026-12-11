@@ -268,6 +268,10 @@ static NSString *FormatByteCount(uint64_t bytes) {
 @property (nonatomic, strong) UIImageView *skseStatusIcon;
 @property (nonatomic, strong) UILabel *skseStatusLabel;
 @property (nonatomic, strong) UIButton *skseInstallButton;
+@property (nonatomic, strong) UIView *pluginPackBanner;
+@property (nonatomic, strong) UIImageView *pluginPackIcon;
+@property (nonatomic, strong) UILabel *pluginPackLabel;
+@property (nonatomic, strong) UIButton *pluginPackInstallButton;
 @property (nonatomic, strong) UITableView *modsTableView;
 @property (nonatomic, strong) UIView *modsEmptyView;
 
@@ -457,6 +461,30 @@ static NSString *FormatByteCount(uint64_t bytes) {
     skseSep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     [self.skseStatusBanner addSubview:skseSep];
 
+    self.pluginPackBanner = [UIView new];
+    self.pluginPackBanner.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pluginPackBanner.backgroundColor = [UIColor colorWithRed:0.12 green:0.15 blue:0.22 alpha:1.0];
+    [self.modsContainer addSubview:self.pluginPackBanner];
+
+    self.pluginPackIcon = [UIImageView new];
+    self.pluginPackIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pluginPackIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [self.pluginPackBanner addSubview:self.pluginPackIcon];
+
+    self.pluginPackLabel = [UILabel new];
+    self.pluginPackLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pluginPackLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    self.pluginPackLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.pluginPackBanner addSubview:self.pluginPackLabel];
+
+    self.pluginPackInstallButton = [self makeToolbarPillWithTitle:@"Install Pack" symbol:@"shippingbox.fill" gold:YES action:@selector(installPluginPackTapped)];
+    [self.pluginPackBanner addSubview:self.pluginPackInstallButton];
+
+    UIView *packSep = [UIView new];
+    packSep.translatesAutoresizingMaskIntoConstraints = NO;
+    packSep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    [self.pluginPackBanner addSubview:packSep];
+
     self.modsTableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     self.modsTableView.translatesAutoresizingMaskIntoConstraints = NO;
     self.modsTableView.backgroundColor = MO2BgColor();
@@ -536,12 +564,30 @@ static NSString *FormatByteCount(uint64_t bytes) {
         [skseSep.bottomAnchor constraintEqualToAnchor:self.skseStatusBanner.bottomAnchor],
         [skseSep.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale],
 
-        [self.modsTableView.topAnchor constraintEqualToAnchor:self.skseStatusBanner.bottomAnchor],
+        [self.pluginPackBanner.topAnchor constraintEqualToAnchor:self.skseStatusBanner.bottomAnchor],
+        [self.pluginPackBanner.leadingAnchor constraintEqualToAnchor:self.modsContainer.leadingAnchor],
+        [self.pluginPackBanner.trailingAnchor constraintEqualToAnchor:self.modsContainer.trailingAnchor],
+        [self.pluginPackBanner.heightAnchor constraintEqualToConstant:42],
+        [self.pluginPackIcon.leadingAnchor constraintEqualToAnchor:self.pluginPackBanner.leadingAnchor constant:pad],
+        [self.pluginPackIcon.centerYAnchor constraintEqualToAnchor:self.pluginPackBanner.centerYAnchor],
+        [self.pluginPackIcon.widthAnchor constraintEqualToConstant:18],
+        [self.pluginPackIcon.heightAnchor constraintEqualToConstant:18],
+        [self.pluginPackInstallButton.trailingAnchor constraintEqualToAnchor:self.pluginPackBanner.trailingAnchor constant:-pad],
+        [self.pluginPackInstallButton.centerYAnchor constraintEqualToAnchor:self.pluginPackBanner.centerYAnchor],
+        [self.pluginPackLabel.leadingAnchor constraintEqualToAnchor:self.pluginPackIcon.trailingAnchor constant:8],
+        [self.pluginPackLabel.centerYAnchor constraintEqualToAnchor:self.pluginPackBanner.centerYAnchor],
+        [self.pluginPackLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.pluginPackInstallButton.leadingAnchor constant:-8],
+        [packSep.leadingAnchor constraintEqualToAnchor:self.pluginPackBanner.leadingAnchor],
+        [packSep.trailingAnchor constraintEqualToAnchor:self.pluginPackBanner.trailingAnchor],
+        [packSep.bottomAnchor constraintEqualToAnchor:self.pluginPackBanner.bottomAnchor],
+        [packSep.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale],
+
+        [self.modsTableView.topAnchor constraintEqualToAnchor:self.pluginPackBanner.bottomAnchor],
         [self.modsTableView.leadingAnchor constraintEqualToAnchor:self.modsContainer.leadingAnchor],
         [self.modsTableView.trailingAnchor constraintEqualToAnchor:self.modsContainer.trailingAnchor],
         [self.modsTableView.bottomAnchor constraintEqualToAnchor:self.modsContainer.bottomAnchor],
 
-        [self.modsEmptyView.topAnchor constraintEqualToAnchor:self.skseStatusBanner.bottomAnchor],
+        [self.modsEmptyView.topAnchor constraintEqualToAnchor:self.pluginPackBanner.bottomAnchor],
         [self.modsEmptyView.leadingAnchor constraintEqualToAnchor:self.modsContainer.leadingAnchor],
         [self.modsEmptyView.trailingAnchor constraintEqualToAnchor:self.modsContainer.trailingAnchor],
         [self.modsEmptyView.bottomAnchor constraintEqualToAnchor:self.modsContainer.bottomAnchor],
@@ -834,6 +880,52 @@ static NSString *FormatByteCount(uint64_t bytes) {
         self.skseStatusLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
         self.skseInstallButton.hidden = NO;
     }
+
+    BOOL packReady = [self.modManager hasLatestSKSEPluginPackInstalled];
+    NSString *packVer = [FNVModManager bundledSKSEPluginPackVersion];
+    if (packReady) {
+        self.pluginPackBanner.backgroundColor = [UIColor colorWithRed:0.10 green:0.18 blue:0.15 alpha:1.0];
+        self.pluginPackIcon.image = [UIImage systemImageNamed:@"checkmark.seal.fill"];
+        self.pluginPackIcon.tintColor = [UIColor colorWithRed:0.42 green:0.88 blue:0.56 alpha:1.0];
+        self.pluginPackLabel.text = [NSString stringWithFormat:@"Native Plugin Pack v%@ Ready · ConsoleUtil · FISS · MfgConsole", packVer];
+        self.pluginPackLabel.textColor = [UIColor colorWithRed:0.68 green:0.95 blue:0.76 alpha:1.0];
+        self.pluginPackInstallButton.hidden = YES;
+    } else {
+        BOOL hasOlderPack = NO;
+        for (FNVModEntry *m in self.modManager.mods) {
+            if ([m.name isEqualToString:@"SKSE Native Plugin Pack"]) { hasOlderPack = YES; break; }
+        }
+        self.pluginPackBanner.backgroundColor = [UIColor colorWithRed:0.13 green:0.16 blue:0.24 alpha:1.0];
+        self.pluginPackIcon.image = [UIImage systemImageNamed:@"shippingbox.fill"];
+        self.pluginPackIcon.tintColor = MO2GoldColor();
+        self.pluginPackLabel.text = [NSString stringWithFormat:@"Native Plugin Pack v%@ · ConsoleUtil · FISS · MfgConsole", packVer];
+        self.pluginPackLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+        UIButtonConfiguration *pcfg = self.pluginPackInstallButton.configuration;
+        pcfg.title = hasOlderPack ? @"Update Pack" : @"Install Pack";
+        self.pluginPackInstallButton.configuration = pcfg;
+        self.pluginPackInstallButton.hidden = NO;
+    }
+}
+
+- (void)installPluginPackTapped {
+    __weak typeof(self) weakSelf = self;
+    [self showTransferWithTitle:@"Installing SKSE Native Plugin Pack..."
+                         detail:@"ConsoleUtil v3 · FISS v1.21 · MfgConsoleFunc v1.1"
+                       progress:0.35f
+                    actionTitle:@"Cancel"];
+    [self.modManager installBundledSKSEPluginPackWithCompletion:^(FNVModEntry * _Nullable mod, NSError * _Nullable error) {
+        FNVModOrganizerViewController *s = weakSelf;
+        if (!s) return;
+        [s hideTransferCard];
+        if (error || !mod) {
+            [s presentSimpleAlertWithTitle:@"Install Failed"
+                                   message:error.localizedDescription ?: @"Could not install SKSE Native Plugin Pack."];
+            return;
+        }
+        [s refreshAllLists];
+        [s presentSimpleAlertWithTitle:[NSString stringWithFormat:@"Native Plugin Pack v%@ Installed", [FNVModManager bundledSKSEPluginPackVersion]]
+                               message:@"Built-in native support enabled for:\n• ConsoleUtil v3\n• FISS v1.21 (XML presets + FISS.esp)\n• Mfg Console v1.1"];
+    }];
 }
 
 - (void)installSKSEScriptsTapped {

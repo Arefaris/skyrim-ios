@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <TargetConditionals.h>
 #import "FNVSurface.h"
 #import "FNVGameplayTouchView.h"
 #import "FNVPad.h"
@@ -100,7 +101,10 @@ CAMetalLayer *fnv_surface(id<MTLDevice> device, CGSize size) {
     });
     return screenLayer;
 }
-void fnv_resize_surface(CGSize size) { onMain(^{ screenLayer.drawableSize = size; }); }
+void fnv_resize_surface(CGSize size) {
+    if (!screenLayer) return;
+    onMain(^{ screenLayer.drawableSize = size; });
+}
 
 #ifndef FNV_PROBE
 static NSString *exeHash(NSURL *url) {
@@ -575,6 +579,95 @@ static uint16_t fnv_key_button(long code) {
 #endif
 @end
 
+#if TARGET_OS_MACCATALYST && !defined(FNV_PROBE)
+static int runHeadlessCatalyst(void) {
+    setenv("FNV_HEADLESS", "1", 1);
+
+    const char *envRoot = getenv("SKYRIM_ROOT");
+    if (!envRoot || !envRoot[0]) envRoot = getenv("FNV_ROOT");
+    NSURL *root = nil;
+    if (envRoot && envRoot[0]) {
+        root = [NSURL fileURLWithPath:[NSString stringWithUTF8String:envRoot]];
+    } else {
+        NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+        root = [docs URLByAppendingPathComponent:@"Skyrim" isDirectory:YES];
+    }
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *exe = [root URLByAppendingPathComponent:@"TESV.exe"];
+    if (![fm fileExistsAtPath:[root URLByAppendingPathComponent:@"Data/Skyrim.esm"].path] ||
+        ![fm fileExistsAtPath:exe.path]) {
+        fprintf(stderr, "[headless] missing TESV.exe or Data/Skyrim.esm under %s\n", root.fileSystemRepresentation);
+        return 2;
+    }
+    if (chdir(root.fileSystemRepresentation) != 0) {
+        fprintf(stderr, "[headless] chdir failed for %s\n", root.fileSystemRepresentation);
+        return 2;
+    }
+
+    const char *logStderr = getenv("SKYRIM_LOG_STDERR");
+    if (!logStderr || strcmp(logStderr, "1") != 0) {
+        NSURL *log = [root URLByAppendingPathComponent:@"fnv.log"];
+        freopen(log.fileSystemRepresentation, "w", stderr);
+        setvbuf(stderr, NULL, _IONBF, 0);
+    }
+
+    setenv("SKYRIM_ROOT", root.fileSystemRepresentation, 1);
+    setenv("FNV_ROOT", root.fileSystemRepresentation, 1);
+    FNVApplyEnvFile(root);
+
+    NSString *expected = [NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVExecutableSHA256"];
+    if (expected.length && ![expected isEqualToString:exeHash(exe)]) {
+        fprintf(stderr, "[headless] TESV.exe hash mismatch under %s\n", root.fileSystemRepresentation);
+        return 3;
+    }
+
+    NSString *revision = [NSBundle.mainBundle objectForInfoDictionaryKey:@"FNVBuildSourceCommit"] ?: @"unknown";
+    NSString *buildVersion = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"unknown";
+    fprintf(stderr, "[build] source=%s version=%s (headless)\n", revision.UTF8String, buildVersion.UTF8String);
+
+    CGSize headlessSize = CGSizeMake(1280, 720);
+    fnv_display_configure((unsigned)headlessSize.width, (unsigned)headlessSize.height);
+    fnv_use_analog(1);
+    setActive(YES);
+
+    FNVPrepareGameDirectory(root);
+    [[FNVModManager shared] applyToVFS];
+
+    NSString *prefs = FNVPrefsPathForGameRoot(root);
+    FNVSettingsConfigureDisplay(headlessSize, prefs, root.path);
+    fprintf(stderr, "[display] render %ux%u -> output %ux%u (headless)\n",
+            fnv_display_width(), fnv_display_height(), fnv_output_width(), fnv_output_height());
+
+    dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
+    __block int gameRc = 0;
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            extern int fnv_run_game(int, char **);
+            char *gameArgv[] = {"skyrim-ios", "TESV.exe", NULL};
+            gameRc = fnv_run_game(2, gameArgv);
+            dispatch_semaphore_signal(doneSem);
+        }
+    }];
+    thread.stackSize = 8 * 1024 * 1024;
+    [thread start];
+
+    while (dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) != 0) {
+        @autoreleasepool {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+        }
+    }
+    return gameRc;
+}
+#endif
+
 int main(int argc, char **argv) {
+#if TARGET_OS_MACCATALYST && !defined(FNV_PROBE)
+    const char *hl = getenv("SKYRIM_HEADLESS");
+    if (!hl || !hl[0]) hl = getenv("FNV_HEADLESS");
+    if (hl && hl[0] && strcmp(hl, "0") != 0) {
+        @autoreleasepool { return runHeadlessCatalyst(); }
+    }
+#endif
     @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(App.class)); }
 }

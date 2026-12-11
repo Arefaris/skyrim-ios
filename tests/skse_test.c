@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include "host.h"
 #include "mod_vfs.h"
@@ -181,6 +182,13 @@ static uint32_t g_mock_ench_area0 = 0;
 static uint32_t g_mock_ench_dur0 = 0;
 static uint32_t g_mock_texset_calls = 0;
 static uint32_t g_mock_texset_last_bs = 0;
+static uint32_t g_mock_script_ctor_calls = 0;
+static uint32_t g_mock_script_init_calls = 0;
+static uint32_t g_mock_script_run_calls = 0;
+static uint32_t g_mock_script_dtor_calls = 0;
+static uint32_t g_mock_script_ctx_seen = 0;
+static uint32_t g_mock_script_target_seen = 0;
+static char     g_mock_script_last_cmd[128] = "";
 
 #define MOCK_DELETE_THIS_VA   0x00F11004u
 #define MOCK_NI_UPDATE_VA     0x00F11010u
@@ -735,6 +743,46 @@ void rt_fallback(CPU *c, uint32_t a) {
     } else if (a == 0x00C89DD0u) {
         g_mock_texset_calls++;
         RET(c, 0u, 1);
+    } else if (a == 0x0065CC00u) {
+        /* CreateRefHandle(uint32 *outHandle, TESObjectREFR *ref) __cdecl */
+        uint32_t out_h = ARG(c, 0);
+        uint32_t refr  = ARG(c, 1);
+        if (refr) {
+            g_mock_handle_target_va = refr;
+            P32(refr + 0x18u, 1u);
+            if (out_h) P32(out_h, 0x00100001u);
+        } else if (out_h) {
+            P32(out_h, 0u);
+        }
+        SETREG(c, R_EAX, 0u);
+    } else if (a == 0x005140C0u) {
+        g_mock_script_ctor_calls++;
+        RET(c, REG(c, R_ECX), 0);
+    } else if (a == 0x00451D20u) {
+        g_mock_script_init_calls++;
+        RET(c, 0u, 0);
+    } else if (a == 0x00514420u) {
+        uint32_t cmd_va = ARG(c, 0);
+        snprintf(g_mock_script_last_cmd, sizeof(g_mock_script_last_cmd), "%s", cmd_va ? GSTR(cmd_va) : "");
+        RET(c, 0u, 1);
+    } else if (a == 0x00515D60u) {
+        uint32_t scr = REG(c, R_ECX);
+        g_mock_script_ctx_seen = scr ? G32(scr + 0x3Cu) : 0u;
+        g_mock_script_target_seen = ARG(c, 2);
+        g_mock_script_run_calls++;
+        RET(c, 1u, 3);
+    } else if (a == 0x005166B0u) {
+        g_mock_script_dtor_calls++;
+        RET(c, 0u, 0);
+    } else if (a == 0x00848820u) {
+        /* ConsoleLog::Print(ConsoleLog *this, const char *fmt, ...) __cdecl */
+        uint32_t clog = ARG(c, 0);
+        uint32_t fmt  = ARG(c, 1);
+        uint32_t msg  = ARG(c, 2);
+        if (clog && fmt && msg && strcmp(GSTR(fmt), "%s") == 0) {
+            snprintf((char *)(MEM + clog + 0x01u), 0x400u, "%s", GSTR(msg));
+        }
+        SETREG(c, R_EAX, 0u);
     } else {
         fprintf(stderr, "Unexpected guest call %#x\n", a);
         abort();
@@ -1976,6 +2024,159 @@ int main(void) {
         assert(strcmp(g_queued[0].name, "OnPlayerCameraState") == 0 && g_queued[0].ints[0] == 0 && g_queued[0].ints[1] == 9);
         assert(strcmp(g_queued[1].name, "OnCrosshairRefChange") == 0);
         assert(strcmp(g_queued[2].name, "OnActorAction") == 0 && g_queued[2].ints[0] == 7);
+    }
+
+    /* Group J: Native SKSE Plugins (SKSE.GetPluginVersion, ConsoleUtil, FISS, MfgConsoleFunc) */
+    {
+        /* 1. Plugin Registry via SKSE.GetPluginVersion */
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("ConsoleUtil") }, res);
+        assert((int32_t)G32(res + 4u) == 3);
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("consoleutil") }, res);
+        assert((int32_t)G32(res + 4u) == 3);
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("FISS") }, res);
+        assert((int32_t)G32(res + 4u) == 1);
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("mfgconsole") }, res);
+        assert((int32_t)G32(res + 4u) == 1);
+        call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("NonExistentPlugin") }, res);
+        assert((int32_t)G32(res + 4u) == -1);
+
+        /* 2. ConsoleUtil */
+        P32(0x01310630u, 0u);       /* invalid handle sentinel */
+        P32(0x01B3E6ECu, 0u);       /* g_consoleSelectedRefHandle */
+        P32(0x01B3E6E4u, 0xCAFEBABEu);
+        uint32_t clog = gmalloc(0x410u);
+        P32(0x01B10B58u, clog);
+
+        call_papyrus(&cpu, "ConsoleUtil", "GetVersion", 0, 0, NULL, res);
+        assert((int32_t)G32(res + 4u) == 3);
+
+        call_papyrus(&cpu, "ConsoleUtil", "SetSelectedReference", 0, 1, (uint32_t[1]){ act_v }, res);
+        assert(G32(0x01B3E6ECu) == 0x00100001u);
+        call_papyrus(&cpu, "ConsoleUtil", "GetSelectedReference", 0, 0, NULL, res);
+        assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == MOCK_PLAYER_FORM_VA);
+
+        g_mock_script_ctor_calls = g_mock_script_init_calls = g_mock_script_run_calls = g_mock_script_dtor_calls = 0;
+        g_mock_script_ctx_seen = g_mock_script_target_seen = 0;
+        call_papyrus(&cpu, "ConsoleUtil", "ExecuteCommand", 0, 1, (uint32_t[1]){ make_vm_val_str("player.additem f 77") }, res);
+        assert(g_mock_script_ctor_calls == 1u && g_mock_script_init_calls == 1u &&
+               g_mock_script_run_calls == 1u && g_mock_script_dtor_calls == 1u);
+        assert(strcmp(g_mock_script_last_cmd, "player.additem f 77") == 0);
+        assert(g_mock_script_ctx_seen == 0xCAFEBABEu && g_mock_script_target_seen == MOCK_PLAYER_FORM_VA);
+
+        call_papyrus(&cpu, "ConsoleUtil", "PrintMessage", 0, 1, (uint32_t[1]){ make_vm_val_str("msg %s 100%") }, res);
+        call_papyrus(&cpu, "ConsoleUtil", "ReadMessage", 0, 0, NULL, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "msg %s 100%") == 0);
+
+        uint32_t none_v = gmalloc(8u);
+        P32(none_v, 0u); P32(none_v + 4u, 0u);
+        call_papyrus(&cpu, "ConsoleUtil", "SetSelectedReference", 0, 1, (uint32_t[1]){ none_v }, res);
+        assert(G32(0x01B3E6ECu) == 0u);
+        call_papyrus(&cpu, "ConsoleUtil", "GetSelectedReference", 0, 0, NULL, res);
+        assert(skse_unpack_form(&cpu, res, MOCK_REG_VA) == 0u);
+
+        /* 3. FISS */
+        char fiss_root[256];
+        snprintf(fiss_root, sizeof(fiss_root), "/tmp/skse_fiss_unit_%d", (int)getpid());
+        setenv("SKYRIM_ROOT", fiss_root, 1);
+        uint32_t fiss_q = gmalloc(0x40u);
+        MEM[fiss_q + 0x12u] = 0x4Du; /* QUST */
+        uint32_t fiss_self = make_vm_val_obj_handle(0x4099ULL, fiss_q);
+
+        call_papyrus(&cpu, "FISSInterface", "getVersion", fiss_self, 0, NULL, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "1.21") == 0);
+
+        call_papyrus(&cpu, "FISSInterface", "beginSave", fiss_self, 2,
+                     (uint32_t[2]){ make_vm_val_str("sub/test.xml"), make_vm_val_str("UnitMod & <Co>") }, res);
+        call_papyrus(&cpu, "FISSInterface", "saveBool", fiss_self, 2,
+                     (uint32_t[2]){ make_vm_val_str("bFlag"), make_vm_val_bool(1) }, res);
+        call_papyrus(&cpu, "FISSInterface", "saveInt", fiss_self, 2,
+                     (uint32_t[2]){ make_vm_val_str("iCount"), make_vm_val_int(-42) }, res);
+        call_papyrus(&cpu, "FISSInterface", "saveFloat", fiss_self, 2,
+                     (uint32_t[2]){ make_vm_val_str("fRatio"), make_vm_val_float(3.25f) }, res);
+        call_papyrus(&cpu, "FISSInterface", "saveString", fiss_self, 2,
+                     (uint32_t[2]){ make_vm_val_str("sText"), make_vm_val_str("A & <B> \"C\" 'D'") }, res);
+        call_papyrus(&cpu, "FISSInterface", "xmlToString", fiss_self, 0, NULL, res);
+        assert(strstr(GSTR(G32(res + 4u)), "<ModName>UnitMod &amp; &lt;Co&gt;</ModName>") != NULL);
+        call_papyrus(&cpu, "FISSInterface", "endSave", fiss_self, 0, NULL, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "") == 0);
+
+        call_papyrus(&cpu, "FISSInterface", "beginLoad", fiss_self, 1,
+                     (uint32_t[1]){ make_vm_val_str("sub/test.xml") }, res);
+        call_papyrus(&cpu, "FISSInterface", "loadBool", fiss_self, 1,
+                     (uint32_t[1]){ make_vm_val_str("bflag") }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "FISSInterface", "loadInt", fiss_self, 1,
+                     (uint32_t[1]){ make_vm_val_str("iCount") }, res);
+        assert((int32_t)G32(res + 4u) == -42);
+        call_papyrus(&cpu, "FISSInterface", "loadFloat", fiss_self, 1,
+                     (uint32_t[1]){ make_vm_val_str("fRatio") }, res);
+        { float lf = 0.0f; memcpy(&lf, MEM + res + 4u, 4); assert(fabsf(lf - 3.25f) < 0.001f); }
+        call_papyrus(&cpu, "FISSInterface", "loadString", fiss_self, 1,
+                     (uint32_t[1]){ make_vm_val_str("sText") }, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "A & <B> \"C\" 'D'") == 0);
+        call_papyrus(&cpu, "FISSInterface", "endLoad", fiss_self, 0, NULL, res);
+        assert(strcmp(GSTR(G32(res + 4u)), "") == 0);
+
+        /* Path traversal & missing file error paths */
+        call_papyrus(&cpu, "FISSInterface", "beginSave", fiss_self, 2,
+                     (uint32_t[2]){ make_vm_val_str("../../escape.xml"), make_vm_val_str("Bad") }, res);
+        call_papyrus(&cpu, "FISSInterface", "endSave", fiss_self, 0, NULL, res);
+        assert(strlen(GSTR(G32(res + 4u))) > 0);
+        call_papyrus(&cpu, "FISSInterface", "beginLoad", fiss_self, 1,
+                     (uint32_t[1]){ make_vm_val_str("missing_file_xyz.xml") }, res);
+        call_papyrus(&cpu, "FISSInterface", "endLoad", fiss_self, 0, NULL, res);
+        assert(strlen(GSTR(G32(res + 4u))) > 0);
+
+        {
+            char rm_cmd[320];
+            snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", fiss_root);
+            if (system(rm_cmd) != 0) assert(0);
+        }
+
+        /* 4. MfgConsoleFunc */
+        uint32_t expr_vals = gmalloc(17u * 4u), mod_vals = gmalloc(17u * 4u), ph_vals = gmalloc(16u * 4u);
+        P32(MOCK_FG_ANIM_DATA_VA + 0x88u + 0x0Cu, expr_vals); P32(MOCK_FG_ANIM_DATA_VA + 0x88u + 0x10u, 17u);
+        P32(MOCK_FG_ANIM_DATA_VA + 0xA0u + 0x0Cu, mod_vals);  P32(MOCK_FG_ANIM_DATA_VA + 0xA0u + 0x10u, 17u);
+        P32(MOCK_FG_ANIM_DATA_VA + 0xD0u + 0x0Cu, ph_vals);   P32(MOCK_FG_ANIM_DATA_VA + 0xD0u + 0x10u, 16u);
+        {
+            float e3 = 0.65f; uint32_t eb = 0; memcpy(&eb, &e3, 4);
+            P32(expr_vals + 3u * 4u, eb);
+        }
+        call_papyrus(&cpu, "MfgConsoleFunc", "GetExpression", 0, 1, (uint32_t[1]){ act_v }, res);
+        assert((int32_t)G32(res + 4u) == 3);
+        call_papyrus(&cpu, "MfgConsoleFunc", "GetExpressionValue", 0, 1, (uint32_t[1]){ act_v }, res);
+        assert((int32_t)G32(res + 4u) == 65);
+
+        call_papyrus(&cpu, "MfgConsoleFunc", "SetPhonemeModifier", 0, 4,
+                     (uint32_t[4]){ act_v, make_vm_val_int(0), make_vm_val_int(5), make_vm_val_int(75) }, res);
+        assert(G32(res + 4u) == 1u && MEM[MOCK_FG_ANIM_DATA_VA + 0xD0u + 0x14u] == 1u);
+        call_papyrus(&cpu, "MfgConsoleFunc", "GetPhoneme", 0, 2,
+                     (uint32_t[2]){ act_v, make_vm_val_int(5) }, res);
+        assert((int32_t)G32(res + 4u) == 75);
+
+        call_papyrus(&cpu, "MfgConsoleFunc", "SetModifier", 0, 3,
+                     (uint32_t[3]){ act_v, make_vm_val_int(3), make_vm_val_int(40) }, res);
+        assert(G32(res + 4u) == 1u);
+        call_papyrus(&cpu, "MfgConsoleFunc", "GetPhonemeModifier", 0, 3,
+                     (uint32_t[3]){ act_v, make_vm_val_int(1), make_vm_val_int(3) }, res);
+        assert((int32_t)G32(res + 4u) == 40);
+
+        /* Out-of-bounds id returns false / -1 */
+        call_papyrus(&cpu, "MfgConsoleFunc", "SetPhonemeModifier", 0, 4,
+                     (uint32_t[4]){ act_v, make_vm_val_int(0), make_vm_val_int(99), make_vm_val_int(50) }, res);
+        assert(G32(res + 4u) == 0u);
+        call_papyrus(&cpu, "MfgConsoleFunc", "GetPhoneme", 0, 2,
+                     (uint32_t[2]){ act_v, make_vm_val_int(-1) }, res);
+        assert((int32_t)G32(res + 4u) == -1);
+
+        g_mock_fg_reset_expr_count = 0;
+        MEM[MOCK_FG_ANIM_DATA_VA + 0x1A6u] = 1u;
+        call_papyrus(&cpu, "MfgConsoleFunc", "Reset", 0, 1, (uint32_t[1]){ act_v }, res);
+        assert(G32(res + 4u) == 1u && MEM[MOCK_FG_ANIM_DATA_VA + 0x1A6u] == 0u && g_mock_fg_reset_expr_count == 1u);
+        call_papyrus(&cpu, "MfgConsoleFunc", "GetPhoneme", 0, 2, (uint32_t[2]){ act_v, make_vm_val_int(5) }, res);
+        assert((int32_t)G32(res + 4u) == 0);
+        call_papyrus(&cpu, "MfgConsoleFunc", "GetModifier", 0, 2, (uint32_t[2]){ act_v, make_vm_val_int(3) }, res);
+        assert((int32_t)G32(res + 4u) == 0);
     }
 
     /* papyrus_error hook */

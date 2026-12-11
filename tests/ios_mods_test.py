@@ -8,10 +8,13 @@ FNVNexusAPI (nxm:// parsing), and FNVModOrganizerViewController UI layout."""
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / 'tools'))
+import build_skse_plugin_pack
 
 
 def build_tes4_plugin(is_master=False, form_version=43, masters=()):
@@ -129,6 +132,16 @@ def main():
             zf.writestr('skse_1_07_03/Data/Scripts/SKSE.pex', b'FAUXPEX1')
             zf.writestr('skse_1_07_03/Data/Scripts/SkyUI.pex', b'FAUXPEX2')
             zf.writestr('skse_1_07_03/Data/Scripts/Source/SKSE.psc', b'Scriptname SKSE')
+
+        # 7. Native-supported SKSE DLL mod vs unsupported SKSE DLL mod + bundled SKSEPluginPack.zip
+        with zipfile.ZipFile(tdir / 'mod_native_dll.zip', 'w') as zf:
+            zf.writestr('SKSE/Plugins/ConsoleUtil.dll', b'MZ')
+            zf.writestr('SKSE/Plugins/FISS.dll', b'MZ')
+            zf.writestr('SKSE/Plugins/mfgConsoleFunc.dll', b'MZ')
+            zf.writestr('Textures/ok.dds', b'DDS ')
+        with zipfile.ZipFile(tdir / 'mod_unknown_dll.zip', 'w') as zf:
+            zf.writestr('SKSE/Plugins/UnknownCustom.dll', b'MZ')
+        build_skse_plugin_pack.build_pack_zip(tdir / 'SKSEPluginPack.zip')
 
         binary = tdir / 'ios-mods-test'
         sources = [

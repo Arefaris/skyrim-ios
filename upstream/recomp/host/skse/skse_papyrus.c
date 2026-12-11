@@ -1,5 +1,6 @@
 #include "skse_papyrus.h"
 #include "skse_papyrus_internal.h"
+#include "skse_plugins.h"
 #include "skse_guest.h"
 #include "skse_events.h"
 #include "skse_scaleform.h"
@@ -42,6 +43,7 @@ void skse_papyrus_reset(void) {
     g_custom_menu_flags = 0;
     pthread_mutex_unlock(&g_custom_menu_lock);
     skse_p4b_reset();
+    skse_plugins_reset();
 }
 
 uint32_t skse_papyrus_registered_count(void) {
@@ -391,7 +393,7 @@ static void fn_SKSE_GetVersion(PapyrusCtx *ctx)              { ctx_ret_int(ctx, 
 static void fn_SKSE_GetVersionMinor(PapyrusCtx *ctx)         { ctx_ret_int(ctx, SKSE_VERSION_MINOR); }
 static void fn_SKSE_GetVersionBeta(PapyrusCtx *ctx)          { ctx_ret_int(ctx, SKSE_VERSION_BETA); }
 static void fn_SKSE_GetVersionRelease(PapyrusCtx *ctx)       { ctx_ret_int(ctx, SKSE_VERSION_RELEASE_IDX); }
-static void fn_SKSE_GetPluginVersion(PapyrusCtx *ctx)        { (void)ctx_str(ctx, 0); ctx_ret_int(ctx, -1); }
+static void fn_SKSE_GetPluginVersion(PapyrusCtx *ctx)        { ctx_ret_int(ctx, skse_plugin_get_version(ctx_str(ctx, 0))); }
 
 // ---- StringUtil Script ----
 
@@ -1947,6 +1949,7 @@ void skse_hook_register_papyrus(CPU *c) {
     skse_register_phase4a_papyrus(c, reg);
     skse_register_phase4b_papyrus(c, reg);
     skse_register_phase4c_papyrus(c, reg);
+    skse_register_native_plugins(c, reg);
 
     fprintf(stderr, "[skse] registered %u native Papyrus functions (v%d.%d.%d.%d)\n",
             g_papyrus_count, SKSE_VERSION_MAJOR, SKSE_VERSION_MINOR,

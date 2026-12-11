@@ -118,6 +118,21 @@ FOUNDATION_EXPORT FNVTES4PluginInfo * _Nullable FNVParseTES4PluginAtPath(NSStrin
                                                               uint64_t totalBytes))progress
                                 completion:(void (^)(FNVModEntry * _Nullable mod, NSError * _Nullable error))completion;
 
+/// Lowercase basenames of SKSE DLL plugins implemented natively in SKYgame.
++ (NSSet<NSString *> *)supportedNativeSKSEDllNames;
+
+/// Version string and bundle resource URL of the built-in SKSE Native Plugin Pack.
++ (NSString *)bundledSKSEPluginPackVersion;
++ (nullable NSURL *)bundledSKSEPluginPackURL;
+
+/// Returns YES if an enabled "SKSE Native Plugin Pack" matching the latest bundled version is installed.
+- (BOOL)hasLatestSKSEPluginPackInstalled;
+
+/// Installs or updates the built-in SKSE Native Plugin Pack (from the app bundle or a given archive URL).
+- (void)installBundledSKSEPluginPackWithCompletion:(void (^)(FNVModEntry * _Nullable mod, NSError * _Nullable error))completion;
+- (void)installSKSEPluginPackFromArchiveAtURL:(NSURL *)archiveURL
+                                   completion:(void (^)(FNVModEntry * _Nullable mod, NSError * _Nullable error))completion;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -626,7 +626,10 @@ static NSString *SanitizedFolderComponent(NSString *name) {
             NSString *relLow = rel.lowercaseString;
 
             if ([relLow hasPrefix:@"skse/plugins/"] && [relLow hasSuffix:@".dll"]) {
-                hasSKSEDll = YES;
+                NSString *dllBase = relLow.lastPathComponent;
+                if (![[self.class supportedNativeSKSEDllNames] containsObject:dllBase]) {
+                    hasSKSEDll = YES;
+                }
             }
             if (![rel containsString:@"/"]) {
                 if ([relLow hasSuffix:@".esl"]) {
@@ -1000,6 +1003,111 @@ static BOOL DirectoryHasSKSEScriptPex(NSURL *dataRootURL) {
         NSUInteger newIdx = [self.mutableMods indexOfObjectIdenticalTo:mod];
         if (newIdx != NSNotFound && newIdx != 0) {
             [self moveModFromIndex:newIdx toIndex:0];
+        }
+        if (completion) completion(mod, nil);
+    }];
+}
+
++ (NSSet<NSString *> *)supportedNativeSKSEDllNames {
+    static NSSet<NSString *> *names;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        names = [NSSet setWithObjects:@"consoleutil.dll", @"fiss.dll", @"mfgconsolefunc.dll", nil];
+    });
+    return names;
+}
+
++ (NSString *)bundledSKSEPluginPackVersion {
+    return @"1.0";
+}
+
++ (nullable NSURL *)bundledSKSEPluginPackURL {
+    return [NSBundle.mainBundle URLForResource:@"SKSEPluginPack" withExtension:@"zip"];
+}
+
+- (BOOL)hasLatestSKSEPluginPackInstalled {
+    NSString *wantVer = [self.class bundledSKSEPluginPackVersion];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (FNVModEntry *m in self.mutableMods) {
+        if (!m.enabled) continue;
+        if (![m.name isEqualToString:@"SKSE Native Plugin Pack"]) continue;
+        if (![m.version isEqualToString:wantVer]) continue;
+        NSURL *dir = [self modFolderURLForEntry:m];
+        if ([fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"FISS.esp"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/ConsoleUtil.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/FISSFactory.pex"].path] &&
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/MfgConsoleFunc.pex"].path]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)installBundledSKSEPluginPackWithCompletion:(void (^)(FNVModEntry * _Nullable mod, NSError * _Nullable error))completion {
+    NSURL *packURL = [self.class bundledSKSEPluginPackURL];
+    if (!packURL) {
+        NSError *err = [NSError errorWithDomain:@"FNVModManager"
+                                           code:404
+                                       userInfo:@{NSLocalizedDescriptionKey: @"SKSEPluginPack.zip is missing from the app bundle."}];
+        if (completion) completion(nil, err);
+        return;
+    }
+    [self installSKSEPluginPackFromArchiveAtURL:packURL completion:completion];
+}
+
+- (void)installSKSEPluginPackFromArchiveAtURL:(NSURL *)archiveURL
+                                   completion:(void (^)(FNVModEntry * _Nullable mod, NSError * _Nullable error))completion {
+    static NSString * const kPackModName = @"SKSE Native Plugin Pack";
+    if (!archiveURL) {
+        NSError *err = [NSError errorWithDomain:@"FNVModManager"
+                                           code:404
+                                       userInfo:@{NSLocalizedDescriptionKey: @"Invalid SKSE Plugin Pack archive URL."}];
+        if (completion) completion(nil, err);
+        return;
+    }
+    NSString *packVer = [self.class bundledSKSEPluginPackVersion];
+    [self installArchiveAtURL:archiveURL
+                suggestedName:kPackModName
+                   nexusModID:0
+                  nexusFileID:0
+                      version:packVer
+                   pathMapper:^NSString * _Nullable(NSString *archivePath) {
+        NSString *norm = [archivePath stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
+        while ([norm hasPrefix:@"./"] || [norm hasPrefix:@"/"]) {
+            norm = [norm substringFromIndex:([norm hasPrefix:@"./"] ? 2 : 1)];
+        }
+        if (!norm.length || [norm containsString:@".."]) return nil;
+        return norm;
+    }
+                     progress:nil
+                   completion:^(FNVModEntry * _Nullable mod, NSError * _Nullable error) {
+        if (!mod || error) {
+            if (completion) completion(mod, error);
+            return;
+        }
+        for (NSInteger i = (NSInteger)self.mutableMods.count - 1; i >= 0; i--) {
+            FNVModEntry *existing = self.mutableMods[(NSUInteger)i];
+            if (![existing.modID isEqualToString:mod.modID] &&
+                [existing.name isEqualToString:kPackModName]) {
+                [self uninstallModAtIndex:(NSUInteger)i error:NULL];
+            }
+        }
+        // Keep SKSE Native Plugin Pack right after SKSE 1.7.3 Scripts (or at 0 if absent).
+        NSUInteger targetIdx = 0;
+        if (self.mutableMods.count > 0 && [self.mutableMods[0].name isEqualToString:@"SKSE 1.7.3 Scripts"]) {
+            targetIdx = 1;
+        }
+        NSUInteger newIdx = [self.mutableMods indexOfObjectIdenticalTo:mod];
+        if (newIdx != NSNotFound && targetIdx < self.mutableMods.count && newIdx != targetIdx) {
+            [self moveModFromIndex:newIdx toIndex:targetIdx];
+        }
+        // Ensure FISS.esp is enabled in the load order.
+        for (NSUInteger pi = 0; pi < self.mutablePlugins.count; pi++) {
+            FNVPluginEntry *pe = self.mutablePlugins[pi];
+            if ([pe.filename.lowercaseString isEqualToString:@"fiss.esp"] && !pe.enabled) {
+                [self setPluginAtIndex:pi enabled:YES];
+                break;
+            }
         }
         if (completion) completion(mod, nil);
     }];

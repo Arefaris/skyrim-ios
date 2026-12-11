@@ -15,6 +15,7 @@ from state_probes import normalize,instrument
 from native_codecs import validate as validate_codecs
 import hybrid_input
 import skse_hooks
+import build_skse_plugin_pack
 
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / 'upstream/recomp'
@@ -248,6 +249,10 @@ def main():
             res_dir=(app/'Contents'/'Resources') if args.catalyst else app
             res_dir.mkdir(parents=True,exist_ok=True)
             shutil.copy2(bg,res_dir/'LauncherBackground.jpg')
+        if not probe:
+            res_dir=(app/'Contents'/'Resources') if args.catalyst else app
+            res_dir.mkdir(parents=True,exist_ok=True)
+            build_skse_plugin_pack.build_pack_zip(res_dir/'SKSEPluginPack.zip')
         icon_info={}
         icon_png=I/'Assets'/'AppIcon.png'
         if not probe and icon_png.is_file():

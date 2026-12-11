@@ -509,14 +509,18 @@ def build_suite_quest_script():
     ev_ku.label(lbl_ku_done)
     ev_ku.ret()
 
-    # OnInit() -> orchestrates all modules + async checks (guarded against duplicate OnInit)
-    init = s.add_fn('OnInit')
-    already = init.prop_get(self, 'HasRun', 'Bool')
+    # OnInit() -> coalesce duplicate StartGameEnabled quest inits into a single OnUpdate()
+    on_init = s.add_fn('OnInit')
+    on_init.call_method(self, 'RegisterForSingleUpdate', 0.5)
+    on_init.ret()
+
+    # OnUpdate() -> orchestrates all modules + async checks once
+    init = s.add_fn('OnUpdate')
     lbl_first = init.new_label('first_run')
-    init.jmpf(already, lbl_first)
+    init.jmpf(Ident('::HasRun_var'), lbl_first)
     init.ret()
     init.label(lbl_first)
-    init.prop_set(self, 'HasRun', True)
+    init.assign(Ident('::HasRun_var'), True)
     init.call_static('Debug', 'OpenUserLog', 'SKSETest', ret='Bool')
     init.call_method(self, 'LogLine', '[SKSE-TEST] Starting SKSE 1.7.3 behavioral test suite...')
     init.call_static('Utility', 'Wait', 1.0)
@@ -536,6 +540,7 @@ def build_suite_quest_script():
     init.call_static('SKSETestForms1', 'RunAll', self)
     init.call_static('SKSETestForms2', 'RunAll', self)
     init.call_static('SKSETestActorWorld', 'RunAll', self)
+    init.call_static('SKSETestPlugins', 'RunAll', self)
 
     # Trigger ActiveMagicEffect spell on PlayerRef + QueueNiNodeUpdate + ModEvent
     player = init.call_static('Game', 'GetPlayer', ret='Actor')
@@ -1752,6 +1757,107 @@ def build_actor_world_script():
     return s
 
 
+def build_plugins_script():
+    s = PexScript('SKSETestPlugins', parent='')
+    fn = s.add_fn('RunAll', params=[('suite', 'SKSETestSuite')], is_static=True)
+    h = Helper(fn, Ident('suite'))
+    fn.call_method(Ident('suite'), 'LogLine', '[SKSE-TEST] Phase 5: SKSE Plugins (ConsoleUtil, FISS, MfgConsoleFunc)')
+
+    player = fn.call_static('Game', 'GetPlayer', ret='Actor')
+    p_ref = fn.cast(player, 'ObjectReference')
+
+    # 1. Plugin Registry via SKSE.GetPluginVersion
+    h.c_int('Plugins.GetPluginVersion(ConsoleUtil)', fn.call_static('SKSE', 'GetPluginVersion', 'ConsoleUtil', ret='Int'), 3)
+    h.c_int('Plugins.GetPluginVersion(FISS)', fn.call_static('SKSE', 'GetPluginVersion', 'FISS', ret='Int'), 1)
+    h.c_int('Plugins.GetPluginVersion(mfgconsole)', fn.call_static('SKSE', 'GetPluginVersion', 'mfgconsole', ret='Int'), 1)
+    h.c_int('Plugins.GetPluginVersion(Missing)', fn.call_static('SKSE', 'GetPluginVersion', 'NoSuchPlugin_XYZ', ret='Int'), -1)
+
+    # 2. ConsoleUtil
+    h.c_int('ConsoleUtil.GetVersion', fn.call_static('ConsoleUtil', 'GetVersion', ret='Int'), 3)
+    fn.call_static('ConsoleUtil', 'SetSelectedReference', p_ref)
+    h.c_form_eq('ConsoleUtil.GetSelectedReference(player)', fn.call_static('ConsoleUtil', 'GetSelectedReference', ret='ObjectReference'), p_ref)
+
+    gold = h.get_form(0x0000000F, 'Skyrim.esm')
+    gold0 = fn.call_method(p_ref, 'GetItemCount', gold, ret='Int')
+    fn.call_static('ConsoleUtil', 'ExecuteCommand', 'player.additem f 77')
+    h.c_int('ConsoleUtil.ExecuteCommand(player.additem f 77)', fn.call_method(p_ref, 'GetItemCount', gold, ret='Int'), fn.iadd(gold0, 77))
+    fn.call_static('ConsoleUtil', 'ExecuteCommand', 'player.removeitem f 77')
+    h.c_int('ConsoleUtil.ExecuteCommand(player.removeitem f 77)', fn.call_method(p_ref, 'GetItemCount', gold, ret='Int'), gold0)
+
+    # Targeted console command using selected reference
+    fn.call_static('ConsoleUtil', 'SetSelectedReference', p_ref)
+    fn.call_static('ConsoleUtil', 'ExecuteCommand', 'additem f 13')
+    h.c_int('ConsoleUtil.ExecuteCommand(selected.additem f 13)', fn.call_method(p_ref, 'GetItemCount', gold, ret='Int'), fn.iadd(gold0, 13))
+    fn.call_static('ConsoleUtil', 'ExecuteCommand', 'removeitem f 13')
+    h.c_int('ConsoleUtil.ExecuteCommand(selected.removeitem f 13)', fn.call_method(p_ref, 'GetItemCount', gold, ret='Int'), gold0)
+
+    fn.call_static('ConsoleUtil', 'PrintMessage', 'SKSE_CU_TEST_OK')
+    cu_msg = fn.call_static('ConsoleUtil', 'ReadMessage', ret='String')
+    cu_pos = fn.call_static('StringUtil', 'Find', cu_msg, 'SKSE_CU_TEST_OK', 0, ret='Int')
+    h.c_true('ConsoleUtil.Print/ReadMessage', fn.cmp_ge(cu_pos, 0))
+
+    none_ref = fn.local('none_ref', 'ObjectReference')
+    fn.assign(none_ref, None)
+    fn.call_static('ConsoleUtil', 'SetSelectedReference', none_ref)
+    h.c_none('ConsoleUtil.SetSelectedReference(None)', fn.call_static('ConsoleUtil', 'GetSelectedReference', ret='ObjectReference'))
+
+    # 3. FISS
+    fiss = fn.local('fiss', 'FISSInterface')
+    fn.assign(fiss, fn.call_static('FISSFactory', 'getFISS', ret='FISSInterface'))
+    h.c_not_none('FISSFactory.getFISS', fiss)
+    lbl_fiss_done = fn.new_label('fiss_done')
+    fn.jmpt(fn.cmp_eq(fiss, None), lbl_fiss_done)
+
+    h.c_str('FISS.getVersion', fn.call_method(fiss, 'getVersion', ret='String'), '1.21')
+    fn.call_method(fiss, 'beginSave', 'SKSEPluginTest/roundtrip.xml', 'SKSETestSuite')
+    fn.call_method(fiss, 'saveBool', 'bTrue', True)
+    fn.call_method(fiss, 'saveBool', 'bFalse', False)
+    fn.call_method(fiss, 'saveInt', 'iNeg', -12345)
+    fn.call_method(fiss, 'saveFloat', 'fPi', 3.14159)
+    fn.call_method(fiss, 'saveString', 'sEsc', 'Dragons & <Nords> "Rule"')
+    h.c_str_nonempty('FISS.xmlToString', fn.call_method(fiss, 'xmlToString', ret='String'))
+    h.c_str('FISS.endSave', fn.call_method(fiss, 'endSave', ret='String'), '')
+
+    fn.call_method(fiss, 'beginLoad', 'SKSEPluginTest/roundtrip.xml')
+    h.c_true('FISS.loadBool(bTrue)', fn.call_method(fiss, 'loadBool', 'bTrue', ret='Bool'))
+    h.c_true('FISS.loadBool(bFalse)', fn.not_(fn.call_method(fiss, 'loadBool', 'bFalse', ret='Bool')))
+    h.c_int('FISS.loadInt(iNeg)', fn.call_method(fiss, 'loadInt', 'iNeg', ret='Int'), -12345)
+    h.c_flt('FISS.loadFloat(fPi)', fn.call_method(fiss, 'loadFloat', 'fPi', ret='Float'), 3.14159, tol=0.001)
+    h.c_str('FISS.loadString(sEsc)', fn.call_method(fiss, 'loadString', 'sEsc', ret='String'), 'Dragons & <Nords> "Rule"')
+    h.c_str('FISS.endLoad', fn.call_method(fiss, 'endLoad', ret='String'), '')
+
+    fn.call_method(fiss, 'beginLoad', 'SKSEPluginTest/missing_xyz.xml')
+    h.c_str_nonempty('FISS.endLoad(missing)', fn.call_method(fiss, 'endLoad', ret='String'))
+    fn.label(lbl_fiss_done)
+
+    # 4. MfgConsoleFunc
+    h.c_true('MfgConsoleFunc.Reset(init)', fn.call_static('MfgConsoleFunc', 'Reset', player, ret='Bool'))
+    h.c_true('MfgConsoleFunc.SetPhonemeModifier(0,2,80)', fn.call_static('MfgConsoleFunc', 'SetPhonemeModifier', player, 0, 2, 80, ret='Bool'))
+    h.c_int('MfgConsoleFunc.GetPhoneme(2)', fn.call_static('MfgConsoleFunc', 'GetPhoneme', player, 2, ret='Int'), 80)
+    h.c_int('MfgConsoleFunc.GetPhonemeModifier(0,2)', fn.call_static('MfgConsoleFunc', 'GetPhonemeModifier', player, 0, 2, ret='Int'), 80)
+
+    h.c_true('MfgConsoleFunc.SetPhonemeModifier(1,4,55)', fn.call_static('MfgConsoleFunc', 'SetPhonemeModifier', player, 1, 4, 55, ret='Bool'))
+    h.c_int('MfgConsoleFunc.GetModifier(4)', fn.call_static('MfgConsoleFunc', 'GetModifier', player, 4, ret='Int'), 55)
+    h.c_int('MfgConsoleFunc.GetPhonemeModifier(1,4)', fn.call_static('MfgConsoleFunc', 'GetPhonemeModifier', player, 1, 4, ret='Int'), 55)
+
+    h.c_true('MfgConsoleFunc.SetPhoneme(3,60)', fn.call_static('MfgConsoleFunc', 'SetPhoneme', player, 3, 60, ret='Bool'))
+    h.c_int('MfgConsoleFunc.GetPhoneme(3)', fn.call_static('MfgConsoleFunc', 'GetPhoneme', player, 3, ret='Int'), 60)
+    h.c_true('MfgConsoleFunc.SetModifier(5,35)', fn.call_static('MfgConsoleFunc', 'SetModifier', player, 5, 35, ret='Bool'))
+    h.c_int('MfgConsoleFunc.GetModifier(5)', fn.call_static('MfgConsoleFunc', 'GetModifier', player, 5, ret='Int'), 35)
+
+    h.c_true('MfgConsoleFunc.GetExpression>=0', fn.cmp_ge(fn.call_static('MfgConsoleFunc', 'GetExpression', player, ret='Int'), 0))
+    h.c_true('MfgConsoleFunc.GetExpressionValue>=0', fn.cmp_ge(fn.call_static('MfgConsoleFunc', 'GetExpressionValue', player, ret='Int'), 0))
+
+    h.c_true('MfgConsoleFunc.Reset(end)', fn.call_static('MfgConsoleFunc', 'Reset', player, ret='Bool'))
+    h.c_int('MfgConsoleFunc.GetPhoneme(2)@reset', fn.call_static('MfgConsoleFunc', 'GetPhoneme', player, 2, ret='Int'), 0)
+    h.c_int('MfgConsoleFunc.GetPhoneme(3)@reset', fn.call_static('MfgConsoleFunc', 'GetPhoneme', player, 3, ret='Int'), 0)
+    h.c_int('MfgConsoleFunc.GetModifier(4)@reset', fn.call_static('MfgConsoleFunc', 'GetModifier', player, 4, ret='Int'), 0)
+    h.c_int('MfgConsoleFunc.GetModifier(5)@reset', fn.call_static('MfgConsoleFunc', 'GetModifier', player, 5, ret='Int'), 0)
+
+    fn.ret()
+    return s
+
+
 # ---------------------------------------------------------------------------
 # Coverage Audit against all implemented C functions
 # ---------------------------------------------------------------------------
@@ -1818,6 +1924,7 @@ def collect_called_in_scripts(scripts):
         'textureset': 'form', 'treeobject': 'form', 'weather': 'form', 'wordofpower': 'form',
         'actorbase': 'form', 'referencealias': 'alias', 'activemagiceffect': '',
         'actorvalueinfo': 'form', 'sksetestsuite': 'quest', 'sksetestame': 'activemagiceffect',
+        'fissinterface': 'quest',
     }
     for s in scripts:
         vtypes = {x[0].lower(): x[1].lower() for x in s.vars}
@@ -1882,6 +1989,21 @@ def verify_script_calls(scripts, skse_pex_dir, misc_bsa=''):
                 sigs[(f['cls'].lower(), f['name'].lower())] = (
                     f['static'], f['ret'].lower(), [(a[0], a[1].lower()) for a in f['params']]
                 )
+    import tempfile, build_skse_plugin_pack
+    with tempfile.TemporaryDirectory() as pk_td:
+        pk_zip = build_skse_plugin_pack.build_pack_zip(os.path.join(pk_td, 'pack.zip'))
+        with zipfile.ZipFile(pk_zip, 'r') as zf:
+            for nm in zf.namelist():
+                if nm.lower().endswith('.pex'):
+                    outp = os.path.join(pk_td, os.path.basename(nm))
+                    open(outp, 'wb').write(zf.read(nm))
+                    d = papyrus_pex.parse(outp)
+                    for oname, par in d['objects']:
+                        parents[oname.lower()] = par.lower()
+                    for f in d['functions']:
+                        sigs[(f['cls'].lower(), f['name'].lower())] = (
+                            f['static'], f['ret'].lower(), [(a[0], a[1].lower()) for a in f['params']]
+                        )
     for s in scripts:
         parents[s.name.lower()] = s.parent.lower() if s.parent else ''
         for fns in s.states.values():
@@ -1900,7 +2022,7 @@ def verify_script_calls(scripts, skse_pex_dir, misc_bsa=''):
         ('scroll', 'form'), ('shout', 'form'), ('sounddescriptor', 'form'), ('spell', 'form'),
         ('textureset', 'form'), ('treeobject', 'form'), ('weather', 'form'), ('wordofpower', 'form'),
         ('actorbase', 'form'), ('referencealias', 'alias'), ('sound', 'form'), ('projectile', 'form'),
-        ('activator', 'form'), ('container', 'form'), ('actorvalueinfo', 'form'),
+        ('activator', 'form'), ('container', 'form'), ('actorvalueinfo', 'form'), ('fissinterface', 'quest'),
     ]:
         parents.setdefault(k, v)
 
@@ -1988,6 +2110,7 @@ def main():
         build_forms1_script(),
         build_forms2_script(),
         build_actor_world_script(),
+        build_plugins_script(),
     ]
     for s in scripts:
         pex_path = os.path.join(scripts_dir, f'{s.name}.pex')

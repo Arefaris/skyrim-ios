@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import "FNVNativeMedia.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <TargetConditionals.h>
 void fnv_video_all_active(int active);
@@ -8,7 +9,17 @@ void fnv_dshow_all_active(int active);
 static AVAudioEngine *audioEngine;
 static AVAudioSourceNode *audioSource;
 static BOOL mediaActive=YES;
+static int fnv_is_headless(void){
+    const char *v=getenv("FNV_HEADLESS");
+    if(!v || !v[0]) v=getenv("SKYRIM_HEADLESS");
+    return v && v[0] && strcmp(v,"0")!=0;
+}
 int fnv_audio_start(void){
+    if(fnv_is_headless()){
+        static int logged=0;
+        if(!logged){ logged=1; fprintf(stderr,"[audio] headless mode: audio output disabled\n"); }
+        return 1;
+    }
     @synchronized(AVAudioEngine.class){
         NSError *error=nil;
 #if TARGET_OS_IPHONE
@@ -33,6 +44,7 @@ int fnv_audio_start(void){
     }
 }
 void fnv_media_active(int active){
+    if(fnv_is_headless()) return;
     @synchronized(AVAudioEngine.class){mediaActive=!!active;if(!active)[audioEngine pause];else if(audioEngine)fnv_audio_start();}
     fnv_video_all_active(active);
     fnv_dshow_all_active(active);

@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import "FNVNativeMedia.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 @interface FNVNativeMovie:NSObject
@@ -20,6 +21,9 @@ static uintptr_t nextMovie=1;
 static BOOL videosActive=YES;
 static FNVNativeMovie *movieFor(uintptr_t handle){@synchronized(FNVNativeMovie.class){return movies[@(handle)];}}
 uintptr_t fnv_video_open(const char *path){
+    const char *hl=getenv("FNV_HEADLESS");
+    if(!hl || !hl[0]) hl=getenv("SKYRIM_HEADLESS");
+    if(hl && hl[0] && strcmp(hl,"0")!=0) return 0;
     @autoreleasepool{
         if(!path || ![NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithUTF8String:path]])return 0;
         FNVNativeMovie *movie=[FNVNativeMovie new];
