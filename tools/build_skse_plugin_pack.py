@@ -43,7 +43,7 @@ if str(ROOT / 'tools') not in sys.path:
 import papyrus_pex
 from pex_asm import PexScript, Ident
 
-PACK_VERSION = '3.0'
+PACK_VERSION = '3.1'
 PACK_PLUGINS = ['ConsoleUtil', 'FISS', 'MfgConsoleFunc', 'PapyrusUtil', 'JContainers', 'NiOverride', 'CharGen']
 
 
@@ -480,7 +480,19 @@ def build_nioverride_pex(tmp_dir: Path) -> bytes:
     s = PexScript('NiOverride', parent='')
 
     fn_ver = s.add_fn('GetScriptVersion', ret='Int', params=[], is_static=True)
-    fn_ver.ret(5)
+    fn_ver.ret(6)
+
+    # Legacy morph wrappers (RaceMenu 3.4.5 compatibility)
+    fn_smv = s.add_fn('SetMorphValue', ret='None', params=[('ref', 'ObjectReference'), ('morphName', 'String'), ('value', 'Float')], is_static=True)
+    fn_smv.call_static('NiOverride', 'SetBodyMorph', Ident('ref'), Ident('morphName'), 'RSMLegacy', Ident('value'))
+    fn_smv.ret()
+
+    fn_gmv = s.add_fn('GetMorphValue', ret='Float', params=[('ref', 'ObjectReference'), ('morphName', 'String')], is_static=True)
+    fn_gmv.ret(fn_gmv.call_static('NiOverride', 'GetBodyMorph', Ident('ref'), Ident('morphName'), 'RSMLegacy', ret='Float'))
+
+    fn_cmv = s.add_fn('ClearMorphValue', ret='None', params=[('ref', 'ObjectReference'), ('morphName', 'String')], is_static=True)
+    fn_cmv.call_static('NiOverride', 'ClearBodyMorph', Ident('ref'), Ident('morphName'), 'RSMLegacy')
+    fn_cmv.ret()
 
     # Overlay counts (8)
     for nm in ('GetNumBodyOverlays', 'GetNumHandOverlays', 'GetNumFeetOverlays', 'GetNumFaceOverlays',
@@ -658,7 +670,7 @@ def build_chargen_pex(tmp_dir: Path) -> bytes:
     s = PexScript('CharGen', parent='')
 
     fn_ver = s.add_fn('GetScriptVersion', ret='Int', params=[], is_static=True)
-    fn_ver.ret(5)
+    fn_ver.ret(4)
 
     _add_native(s, 'SaveCharacter', 'None', [('strFile', 'String')])
     _add_native(s, 'LoadCharacterEx', 'Bool', [('akTarget', 'Actor'), ('akRace', 'Race'), ('strFile', 'String'), ('flags', 'Int')])
@@ -675,16 +687,32 @@ def build_chargen_pex(tmp_dir: Path) -> bytes:
     _add_native(s, 'SaveCharacterPreset', 'None', [('akTarget', 'Actor'), ('strFile', 'String')])
 
     fn_lc = s.add_fn('LoadCharacter', ret='Bool', params=[('akTarget', 'Actor'), ('akRace', 'Race'), ('strFile', 'String')], is_static=True)
-    r = fn_lc.call_static('CharGen', 'LoadCharacterEx', Ident('akTarget'), Ident('akRace'), Ident('strFile'), 0x0F, ret='Bool')
+    r = fn_lc.call_static('CharGen', 'LoadCharacterEx', Ident('akTarget'), Ident('akRace'), Ident('strFile'), 0, ret='Bool')
     fn_lc.ret(r)
 
     fn_lec = s.add_fn('LoadExternalCharacter', ret='Bool', params=[('akTarget', 'Actor'), ('akRace', 'Race'), ('strFile', 'String')], is_static=True)
-    r = fn_lec.call_static('CharGen', 'LoadExternalCharacterEx', Ident('akTarget'), Ident('akRace'), Ident('strFile'), 0x0F, ret='Bool')
+    r = fn_lec.call_static('CharGen', 'LoadExternalCharacterEx', Ident('akTarget'), Ident('akRace'), Ident('strFile'), 0, ret='Bool')
     fn_lec.ret(r)
 
     fn_lcp = s.add_fn('LoadCharacterPreset', ret='Bool', params=[('akTarget', 'Actor'), ('strFile', 'String'), ('hairColor', 'ColorForm')], is_static=True)
-    r = fn_lcp.call_static('CharGen', 'LoadCharacterPresetEx', Ident('akTarget'), Ident('strFile'), Ident('hairColor'), 0x0F, ret='Bool')
+    r = fn_lcp.call_static('CharGen', 'LoadCharacterPresetEx', Ident('akTarget'), Ident('strFile'), Ident('hairColor'), -1, ret='Bool')
     fn_lcp.ret(r)
+
+    fn_sp = s.add_fn('SavePreset', ret='None', params=[('characterName', 'String')], is_static=True)
+    sp_player = fn_sp.call_static('Game', 'GetPlayer', ret='Actor')
+    fn_sp.call_static('CharGen', 'SaveCharacterPreset', sp_player, Ident('characterName'))
+    fn_sp.ret()
+
+    fn_lp = s.add_fn('LoadPreset', ret='Bool', params=[('characterName', 'String')], is_static=True)
+    lp_player = fn_lp.call_static('Game', 'GetPlayer', ret='Actor')
+    lp_hc_raw = fn_lp.call_static('Game', 'GetFormFromFile', 2049, 'RaceMenu.esp', ret='Form')
+    lp_hc = fn_lp.cast(lp_hc_raw, 'ColorForm')
+    lp_ret = fn_lp.call_static('CharGen', 'LoadCharacterPreset', lp_player, Ident('characterName'), lp_hc, ret='Bool')
+    lbl_lp_done = fn_lp.new_label('lp_done')
+    fn_lp.jmpf(lp_ret, lbl_lp_done)
+    fn_lp.call_method(lp_player, 'SendModEvent', 'RSM_RequestTintSave', '', 0.0)
+    fn_lp.label(lbl_lp_done)
+    fn_lp.ret(lp_ret)
 
     return _write_and_check(s, tmp_dir, allow_non_native=True)
 

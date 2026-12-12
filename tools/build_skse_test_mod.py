@@ -3019,7 +3019,7 @@ def build_nioverride_test_script():
     h.c_int('SKSE.GetPluginVersion(nioverride)', fn.call_static('SKSE', 'GetPluginVersion', 'nioverride', ret='Int'), 6)
     h.c_int('SKSE.GetPluginVersion(NiOverride)', fn.call_static('SKSE', 'GetPluginVersion', 'NiOverride', ret='Int'), 6)
     h.c_int('SKSE.GetPluginVersion(skee)', fn.call_static('SKSE', 'GetPluginVersion', 'skee', ret='Int'), 6)
-    h.c_int('NiOverride.GetScriptVersion', fn.call_static('NiOverride', 'GetScriptVersion', ret='Int'), 5)
+    h.c_int('NiOverride.GetScriptVersion', fn.call_static('NiOverride', 'GetScriptVersion', ret='Int'), 6)
 
     # 1. Overlay counts (8)
     h.c_true('NiO.GetNumBodyOverlays>0', fn.cmp_gt(fn.call_static('NiOverride', 'GetNumBodyOverlays', ret='Int'), 0))
@@ -3263,7 +3263,7 @@ def build_chargen_test_script():
 
     h.c_int('SKSE.GetPluginVersion(chargen)', fn.call_static('SKSE', 'GetPluginVersion', 'chargen', ret='Int'), 6)
     h.c_int('SKSE.GetPluginVersion(CharGen)', fn.call_static('SKSE', 'GetPluginVersion', 'CharGen', ret='Int'), 6)
-    h.c_int('CharGen.GetScriptVersion', fn.call_static('CharGen', 'GetScriptVersion', ret='Int'), 5)
+    h.c_int('CharGen.GetScriptVersion', fn.call_static('CharGen', 'GetScriptVersion', ret='Int'), 4)
 
     # Seed distinct NiOverride state + save .jslot preset -> wipe -> LoadCharacterPresetEx -> verify restore
     fn.call_static('NiOverride', 'AddNodeOverrideFloat', p_ref, is_fem, 'NPC Head [Head]', 2, -1, 18.5, True)

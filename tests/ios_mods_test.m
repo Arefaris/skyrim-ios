@@ -413,7 +413,7 @@ static void TestModManagerConflictsLoadOrderAndVFS(NSString *fixtureDir) {
     }];
     WaitRunLoopUntil(^BOOL{ return donePack; }, 10.0);
     CHECK(packMod != nil && packErr == nil, "SKSE Plugin Pack install failed: %s", packErr.localizedDescription.UTF8String);
-    CHECK([packMod.version isEqualToString:@"3.0"], "expected SKSEPluginPack v3.0, got %s", packMod.version.UTF8String);
+    CHECK([packMod.version isEqualToString:@"3.1"], "expected SKSEPluginPack v3.1, got %s", packMod.version.UTF8String);
     CHECK(mgr.hasLatestSKSEPluginPackInstalled, "hasLatestSKSEPluginPackInstalled should be YES after install");
     if (packMod) {
         NSURL *pdir = [mgr modFolderURLForEntry:packMod];

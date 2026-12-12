@@ -1022,7 +1022,7 @@ static BOOL DirectoryHasSKSEScriptPex(NSURL *dataRootURL) {
 }
 
 + (NSString *)bundledSKSEPluginPackVersion {
-    return @"3.0";
+    return @"3.1";
 }
 
 + (nullable NSURL *)bundledSKSEPluginPackURL {
