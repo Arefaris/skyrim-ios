@@ -323,17 +323,17 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     cfg.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     cfg.baseBackgroundColor = [UIColor colorWithRed:0.83 green:0.62 blue:0.30 alpha:1.0];
     cfg.baseForegroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:1.0];
-    cfg.contentInsets = NSDirectionalEdgeInsetsMake(compactPhone ? 10 : 14, 18, compactPhone ? 10 : 14, 18);
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(compactPhone ? 8 : 14, compactPhone ? 16 : 18, compactPhone ? 8 : 14, compactPhone ? 16 : 18);
     cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
         NSMutableDictionary *d = [attrs mutableCopy];
-        d[NSFontAttributeName] = [UIFont systemFontOfSize:(compactPhone ? 16 : 18) weight:UIFontWeightBold];
+        d[NSFontAttributeName] = [UIFont systemFontOfSize:(compactPhone ? 15.5 : 18) weight:UIFontWeightBold];
         return d;
     };
     UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
     [btn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
-    [btn.heightAnchor constraintGreaterThanOrEqualToConstant:(compactPhone ? 44 : 52)].active = YES;
+    [btn.heightAnchor constraintGreaterThanOrEqualToConstant:(compactPhone ? 40 : 52)].active = YES;
     return btn;
 }
 
@@ -346,10 +346,10 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     cfg.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     cfg.baseBackgroundColor = [[UIColor colorWithRed:0.12 green:0.15 blue:0.20 alpha:1.0] colorWithAlphaComponent:0.78];
     cfg.baseForegroundColor = [UIColor colorWithWhite:0.96 alpha:1.0];
-    cfg.contentInsets = NSDirectionalEdgeInsetsMake(compactPhone ? 10 : 12, 16, compactPhone ? 10 : 12, 16);
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(compactPhone ? 8 : 12, compactPhone ? 14 : 16, compactPhone ? 8 : 12, compactPhone ? 14 : 16);
     cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
         NSMutableDictionary *d = [attrs mutableCopy];
-        d[NSFontAttributeName] = [UIFont systemFontOfSize:(compactPhone ? 15 : 16) weight:UIFontWeightSemibold];
+        d[NSFontAttributeName] = [UIFont systemFontOfSize:(compactPhone ? 14.5 : 16) weight:UIFontWeightSemibold];
         return d;
     };
     UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
@@ -359,7 +359,7 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
     [btn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
-    [btn.heightAnchor constraintGreaterThanOrEqualToConstant:(compactPhone ? 42 : 46)].active = YES;
+    [btn.heightAnchor constraintGreaterThanOrEqualToConstant:(compactPhone ? 38 : 46)].active = YES;
     return btn;
 }
 
@@ -624,13 +624,21 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     BOOL compactPhone = [self isCompactPhone];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
 
-    // --- Left Column ---
+    // --- Left Column (scrollable so tall states never clip or crush on iPhone landscape) ---
+    UIScrollView *leftScroll = [UIScrollView new];
+    leftScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    leftScroll.alwaysBounceVertical = NO;
+    leftScroll.showsVerticalScrollIndicator = YES;
+    leftScroll.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    leftScroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [self.view addSubview:leftScroll];
+
     UIStackView *leftCol = [[UIStackView alloc] init];
     leftCol.axis = UILayoutConstraintAxisVertical;
-    leftCol.spacing = compactPhone ? 10 : 14;
+    leftCol.spacing = compactPhone ? 8 : 14;
     leftCol.alignment = UIStackViewAlignmentFill;
     leftCol.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:leftCol];
+    [leftScroll addSubview:leftCol];
 
     UILabel *kicker = [UILabel new];
     kicker.text = @"THE ELDER SCROLLS V";
@@ -674,8 +682,8 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         self.playButton, self.graphicsButton, self.modsButton, self.footerSummaryLabel
     ]];
     self.menuStack.axis = UILayoutConstraintAxisVertical;
-    self.menuStack.spacing = compactPhone ? 8 : 10;
-    [self.menuStack setCustomSpacing:(compactPhone ? 8 : 12) afterView:self.modsButton];
+    self.menuStack.spacing = compactPhone ? 6 : 10;
+    [self.menuStack setCustomSpacing:(compactPhone ? 6 : 12) afterView:self.modsButton];
     [leftCol addArrangedSubview:self.menuStack];
 
     // Missing / mismatch guide & actions
@@ -747,14 +755,15 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
         self.astcTitleLabel, self.astcStatusLabel, self.astcProgressView, self.astcDetailLabel, self.astcSkipButton
     ]];
     astcStack.axis = UILayoutConstraintAxisVertical;
-    astcStack.spacing = 8;
+    astcStack.spacing = compactPhone ? 6 : 8;
     astcStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.astcCard addSubview:astcStack];
+    CGFloat astcPad = compactPhone ? 10.0 : 14.0;
     [NSLayoutConstraint activateConstraints:@[
-        [astcStack.topAnchor constraintEqualToAnchor:self.astcCard.topAnchor constant:14],
-        [astcStack.bottomAnchor constraintEqualToAnchor:self.astcCard.bottomAnchor constant:-14],
-        [astcStack.leadingAnchor constraintEqualToAnchor:self.astcCard.leadingAnchor constant:14],
-        [astcStack.trailingAnchor constraintEqualToAnchor:self.astcCard.trailingAnchor constant:-14],
+        [astcStack.topAnchor constraintEqualToAnchor:self.astcCard.topAnchor constant:astcPad],
+        [astcStack.bottomAnchor constraintEqualToAnchor:self.astcCard.bottomAnchor constant:-astcPad],
+        [astcStack.leadingAnchor constraintEqualToAnchor:self.astcCard.leadingAnchor constant:astcPad],
+        [astcStack.trailingAnchor constraintEqualToAnchor:self.astcCard.trailingAnchor constant:-astcPad],
     ]];
     [leftCol addArrangedSubview:self.astcCard];
 
@@ -890,9 +899,16 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
     CGFloat cardPad = compactPhone ? 14.0 : 20.0;
     CGFloat qrSize = compactPhone ? 132.0 : 176.0;
 
-    NSLayoutConstraint *leftWidthProp = [leftCol.widthAnchor constraintEqualToAnchor:safe.widthAnchor
-                                                                          multiplier:(compactPhone ? 0.42 : 0.36)];
+    NSLayoutConstraint *leftWidthProp = [leftScroll.widthAnchor constraintEqualToAnchor:safe.widthAnchor
+                                                                             multiplier:(compactPhone ? 0.42 : 0.36)];
     leftWidthProp.priority = UILayoutPriorityDefaultHigh;
+
+    NSLayoutConstraint *leftContentHeight = [leftScroll.heightAnchor
+        constraintEqualToAnchor:leftScroll.contentLayoutGuide.heightAnchor];
+    leftContentHeight.priority = UILayoutPriorityDefaultHigh - 50; // 700: hugs content without crushing subviews
+
+    NSLayoutConstraint *leftCenterY = [leftScroll.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor];
+    leftCenterY.priority = UILayoutPriorityDefaultLow; // 250
 
     NSLayoutConstraint *cardContentHeight = [self.steamCardScrollView.heightAnchor
         constraintEqualToAnchor:self.steamCardScrollView.contentLayoutGuide.heightAnchor];
@@ -905,16 +921,23 @@ static void FNVLauncherAstcProgress(uint32_t done, uint32_t total, const char *n
                                                                                            constant:-outerPad];
 
     [NSLayoutConstraint activateConstraints:@[
-        // Left column anchors (landscape-first)
-        [leftCol.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:(compactPhone ? 16 : 32)],
-        [leftCol.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-        [leftCol.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:outerPad],
-        [leftCol.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-outerPad],
-        [leftCol.widthAnchor constraintLessThanOrEqualToConstant:350],
+        // Left column anchors (landscape-first, scrollable when tall)
+        [leftScroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:(compactPhone ? 16 : 32)],
+        leftCenterY,
+        [leftScroll.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:outerPad],
+        [leftScroll.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-outerPad],
+        [leftScroll.widthAnchor constraintLessThanOrEqualToConstant:350],
         leftWidthProp,
+        leftContentHeight,
+
+        [leftCol.topAnchor constraintEqualToAnchor:leftScroll.contentLayoutGuide.topAnchor],
+        [leftCol.bottomAnchor constraintEqualToAnchor:leftScroll.contentLayoutGuide.bottomAnchor],
+        [leftCol.leadingAnchor constraintEqualToAnchor:leftScroll.contentLayoutGuide.leadingAnchor],
+        [leftCol.trailingAnchor constraintEqualToAnchor:leftScroll.contentLayoutGuide.trailingAnchor],
+        [leftCol.widthAnchor constraintEqualToAnchor:leftScroll.frameLayoutGuide.widthAnchor],
 
         // Right Steam card
-        [self.steamCard.leadingAnchor constraintGreaterThanOrEqualToAnchor:leftCol.trailingAnchor constant:(compactPhone ? 16 : 28)],
+        [self.steamCard.leadingAnchor constraintGreaterThanOrEqualToAnchor:leftScroll.trailingAnchor constant:(compactPhone ? 16 : 28)],
         [self.steamCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-(compactPhone ? 16 : 28)],
         self.steamCardCenterYConstraint,
         [self.steamCard.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:outerPad],
