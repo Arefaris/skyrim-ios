@@ -1576,6 +1576,16 @@ static uint32_t player_tint_nth(int32_t n) {
     return valid_ptr(tm) ? tm : 0u;
 }
 
+uint32_t skse_player_tint_count(void) {
+    uint32_t cnt = 0u;
+    player_tint_array(&cnt);
+    return cnt;
+}
+
+uint32_t skse_player_tint_at(uint32_t idx) {
+    return (idx <= 0x7FFFFFFFu) ? player_tint_nth((int32_t)idx) : 0u;
+}
+
 static uint32_t player_tint_by_type(int32_t type, int32_t idx) {
     if (idx < 0) return 0u;
     uint32_t cnt = 0u, data = player_tint_array(&cnt);

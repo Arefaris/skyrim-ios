@@ -37,3 +37,7 @@ SKSEJson *skse_storageutil_export_json(void);
 void      skse_storageutil_import_json(const SKSEJson *root);
 SKSEJson *skse_jcontainers_export_json(void);
 void      skse_jcontainers_import_json(const SKSEJson *root);
+SKSEJson *skse_nioverride_export_json(void);
+void      skse_nioverride_import_json(const SKSEJson *root);
+SKSEJson *skse_chargen_export_json(void);
+void      skse_chargen_import_json(const SKSEJson *root);

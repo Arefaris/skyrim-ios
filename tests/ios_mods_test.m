@@ -413,14 +413,15 @@ static void TestModManagerConflictsLoadOrderAndVFS(NSString *fixtureDir) {
     }];
     WaitRunLoopUntil(^BOOL{ return donePack; }, 10.0);
     CHECK(packMod != nil && packErr == nil, "SKSE Plugin Pack install failed: %s", packErr.localizedDescription.UTF8String);
-    CHECK([packMod.version isEqualToString:@"2.0"], "expected SKSEPluginPack v2.0, got %s", packMod.version.UTF8String);
+    CHECK([packMod.version isEqualToString:@"3.0"], "expected SKSEPluginPack v3.0, got %s", packMod.version.UTF8String);
     CHECK(mgr.hasLatestSKSEPluginPackInstalled, "hasLatestSKSEPluginPackInstalled should be YES after install");
     if (packMod) {
         NSURL *pdir = [mgr modFolderURLForEntry:packMod];
         for (NSString *rel in @[@"Scripts/PapyrusUtil.pex", @"Scripts/StorageUtil.pex", @"Scripts/JsonUtil.pex",
                                @"Scripts/MiscUtil.pex", @"Scripts/ActorUtil.pex",
                                @"Scripts/JContainers.pex", @"Scripts/JValue.pex", @"Scripts/JMap.pex",
-                               @"Scripts/JArray.pex", @"Scripts/JDB.pex", @"Scripts/JFormDB.pex", @"Scripts/JString.pex"]) {
+                               @"Scripts/JArray.pex", @"Scripts/JDB.pex", @"Scripts/JFormDB.pex", @"Scripts/JString.pex",
+                               @"Scripts/NiOverride.pex", @"Scripts/CharGen.pex"]) {
             CHECK([NSFileManager.defaultManager fileExistsAtPath:[pdir.path stringByAppendingPathComponent:rel]],
                   "missing pack file %s", rel.UTF8String);
         }

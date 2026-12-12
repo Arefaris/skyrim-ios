@@ -972,6 +972,13 @@ static uint32_t ni_resolve(PapyrusCtx *ctx, int ref_arg, int name_arg, int fp_ar
     return ni_find_in_root(ctx->c, root, name);
 }
 
+uint32_t skse_ni_find_node(CPU *c, uint32_t ref, const char *name, int first_person) {
+    if (!c || !MEM || !valid_ptr(ref) || !name) return 0u;
+    uint32_t fp = first_person ? 1u : 0u;
+    uint32_t root = skse_call_vtable(c, ref, REF_VT_GET_NI_ROOT_NODE, 1, &fp);
+    return ni_find_in_root(c, root, name);
+}
+
 static void ni_update_node(CPU *c, uint32_t node) {
     if (!valid_ptr(node)) return;
     uint32_t ud = gmalloc(8u);
@@ -981,6 +988,10 @@ static void ni_update_node(CPU *c, uint32_t node) {
     uint32_t args[2] = { ud, 0u };
     skse_call_vtable(c, node, NIAV_VT_UPDATE_DOWNWARD, 2, args);
     gfree(ud);
+}
+
+void skse_ni_update_node(CPU *c, uint32_t node) {
+    ni_update_node(c, node);
 }
 
 // Fills the first n elements of the Float[] argument. False (and no write) unless the argument
@@ -1225,6 +1236,11 @@ static void fn_NetImmerse_SetNodeTextureSet(PapyrusCtx *ctx) {
     uint32_t tset = p_form(ctx, 2);
     if (!node || !valid_ptr(tset) || MEM[tset + 0x12u] != 0x07u) return;
     ni_apply_texture_set_rec(ctx->c, node, tset, 0);
+}
+
+void skse_ni_apply_texture_set(CPU *c, uint32_t node, uint32_t tset) {
+    if (!c || !MEM || !valid_ptr(node) || !valid_ptr(tset) || MEM[tset + 0x12u] != 0x07u) return;
+    ni_apply_texture_set_rec(c, node, tset, 0);
 }
 void skse_register_phase4c_papyrus(CPU *c, uint32_t reg) {
     { // ---- ActorValueInfo (22) ----

@@ -141,6 +141,9 @@ def main():
             zf.writestr('SKSE/Plugins/PapyrusUtil.dll', b'MZ')
             zf.writestr('SKSE/Plugins/StorageUtil.dll', b'MZ')
             zf.writestr('SKSE/Plugins/JContainers.dll', b'MZ')
+            zf.writestr('SKSE/Plugins/nioverride.dll', b'MZ')
+            zf.writestr('SKSE/Plugins/chargen.dll', b'MZ')
+            zf.writestr('SKSE/Plugins/skee.dll', b'MZ')
             zf.writestr('Textures/ok.dds', b'DDS ')
         with zipfile.ZipFile(tdir / 'mod_unknown_dll.zip', 'w') as zf:
             zf.writestr('SKSE/Plugins/UnknownCustom.dll', b'MZ')

@@ -1,6 +1,7 @@
 #include "skse_scaleform.h"
 #include "skse_guest.h"
 #include "skse_events.h"
+#include "skse_plugins.h"
 #include "mod_vfs.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -16,26 +17,32 @@ typedef struct {
     double values[32];
 } StoredIndexEntry;
 
-#define MAX_STORED_INDICES 64
-#define MAX_GFX_FUNCTIONS  32
-
-typedef void (*SKSEGFxFn)(CPU *c, uint32_t params_ptr);
+#define MAX_STORED_INDICES    64
+#define MAX_GFX_FUNCTIONS     128
+#define MAX_SCALEFORM_PLUGINS 16
 
 typedef struct {
     const char *name;
     SKSEGFxFn fn;
 } SKSEGFxEntry;
 
-static pthread_mutex_t  g_gfx_lock = PTHREAD_MUTEX_INITIALIZER;
-static StoredIndexEntry g_stored_indices[MAX_STORED_INDICES];
-static int              g_stored_count;
-static int              g_log_movies_count;
-static uint32_t         g_gfx_vtbl_va;
-static uint32_t         g_gfx_handler_objs[MAX_GFX_FUNCTIONS];
-static SKSEGFxEntry     g_gfx_funcs[MAX_GFX_FUNCTIONS];
-static int              g_gfx_func_count;
-static uint32_t         g_scaleform_translator;
-static int              g_bsa_trans_loaded;
+typedef struct {
+    char name[64];
+    SKSEScaleformPluginInitFn init_fn;
+} SKSEScaleformPluginEntry;
+
+static pthread_mutex_t         g_gfx_lock = PTHREAD_MUTEX_INITIALIZER;
+static StoredIndexEntry        g_stored_indices[MAX_STORED_INDICES];
+static int                     g_stored_count;
+static int                     g_log_movies_count;
+static uint32_t                g_gfx_vtbl_va;
+static uint32_t                g_gfx_handler_objs[MAX_GFX_FUNCTIONS];
+static SKSEGFxEntry            g_gfx_funcs[MAX_GFX_FUNCTIONS];
+static int                     g_gfx_func_count;
+static SKSEScaleformPluginEntry g_scaleform_plugins[MAX_SCALEFORM_PLUGINS];
+static int                     g_scaleform_plugin_count;
+static uint32_t                g_scaleform_translator;
+static int                     g_bsa_trans_loaded;
 
 void skse_scaleform_reset(void) {
     pthread_mutex_lock(&g_gfx_lock);
@@ -44,6 +51,7 @@ void skse_scaleform_reset(void) {
     g_log_movies_count = 0;
     g_gfx_vtbl_va = 0;
     memset(g_gfx_handler_objs, 0, sizeof(g_gfx_handler_objs));
+    g_gfx_func_count = 0;
     g_scaleform_translator = 0;
     g_bsa_trans_loaded = 0;
     pthread_mutex_unlock(&g_gfx_lock);
@@ -102,6 +110,12 @@ void skse_gfx_release_val(CPU *c, uint32_t gfx_val) {
     P32(gfx_val + 4u, SKSE_GFX_UNDEFINED);
     P32(gfx_val + 8u, 0);
     P32(gfx_val + 12u, 0);
+}
+
+void skse_gfx_set_null(CPU *c, uint32_t gfx_val) {
+    if (!gfx_val || !MEM) return;
+    skse_gfx_release_val(c, gfx_val);
+    P32(gfx_val + 4u, SKSE_GFX_NULL);
 }
 
 void skse_gfx_set_bool(CPU *c, uint32_t gfx_val, int b) {
@@ -208,6 +222,16 @@ int skse_gfx_get_member(CPU *c, uint32_t obj_val, const char *name, uint32_t out
     return (skse_call_thiscall(c, TESV_GFX_GET_MEMBER, iface, 4, args) & 0xffu) != 0;
 }
 
+int skse_gfx_has_member(CPU *c, uint32_t obj_val, const char *name) {
+    if (!obj_val || !name || !MEM) return 0;
+    uint32_t iface = G32(obj_val + 0u);
+    uint32_t data = G32(obj_val + 8u);
+    if (!iface || !data) return 0;
+    uint32_t is_disp = (gfx_val_type(obj_val) == SKSE_GFX_DISPLAY) ? 1u : 0u;
+    uint32_t args[3] = { data, skse_guest_cstr(name), is_disp };
+    return (skse_call_thiscall(c, TESV_GFX_HAS_MEMBER, iface, 3, args) & 0xffu) != 0;
+}
+
 int skse_gfx_push_back(CPU *c, uint32_t arr_val, uint32_t elem_val) {
     if (!arr_val || !elem_val || !MEM) return 0;
     uint32_t iface = G32(arr_val + 0u);
@@ -246,6 +270,49 @@ static void create_array(CPU *c, uint32_t movie, uint32_t out_val) {
     memset(MEM + out_val, 0, 16);
     uint32_t args[1] = { out_val };
     skse_call_vtable(c, movie, 0x38, 1, args);
+}
+
+void skse_gfx_create_object(CPU *c, uint32_t movie, uint32_t out_val) {
+    if (!c || !movie || !out_val || !MEM) return;
+    create_object(c, movie, out_val);
+}
+
+void skse_gfx_create_array(CPU *c, uint32_t movie, uint32_t out_val) {
+    if (!c || !movie || !out_val || !MEM) return;
+    create_array(c, movie, out_val);
+}
+
+void skse_gfx_set_member_number(CPU *c, uint32_t obj_val, const char *k, double v) {
+    if (!c || !obj_val || !k || !MEM) return;
+    uint32_t tmp = gmalloc(16);
+    if (!tmp) return;
+    memset(MEM + tmp, 0, 16);
+    skse_gfx_set_number(c, tmp, v);
+    skse_gfx_set_member(c, obj_val, k, tmp);
+    skse_gfx_release_val(c, tmp);
+    gfree(tmp);
+}
+
+void skse_gfx_set_member_bool(CPU *c, uint32_t obj_val, const char *k, int b) {
+    if (!c || !obj_val || !k || !MEM) return;
+    uint32_t tmp = gmalloc(16);
+    if (!tmp) return;
+    memset(MEM + tmp, 0, 16);
+    skse_gfx_set_bool(c, tmp, b);
+    skse_gfx_set_member(c, obj_val, k, tmp);
+    skse_gfx_release_val(c, tmp);
+    gfree(tmp);
+}
+
+void skse_gfx_set_member_string(CPU *c, uint32_t movie, uint32_t obj_val, const char *k, const char *s) {
+    if (!c || !obj_val || !k || !MEM) return;
+    uint32_t tmp = gmalloc(16);
+    if (!tmp) return;
+    memset(MEM + tmp, 0, 16);
+    skse_gfx_set_string(c, movie, tmp, s);
+    skse_gfx_set_member(c, obj_val, k, tmp);
+    skse_gfx_release_val(c, tmp);
+    gfree(tmp);
 }
 
 static void set_member_number(CPU *c, uint32_t obj, uint32_t tmp, const char *k, double v) {
@@ -570,6 +637,72 @@ static void ensure_gfx_handlers(void) {
             }
         }
     }
+}
+
+void skse_scaleform_register_plugin(const char *name, SKSEScaleformPluginInitFn init_fn) {
+    if (!name || !name[0] || !init_fn) return;
+    pthread_mutex_lock(&g_gfx_lock);
+    for (int i = 0; i < g_scaleform_plugin_count; i++) {
+        if (strcmp(g_scaleform_plugins[i].name, name) == 0) {
+            g_scaleform_plugins[i].init_fn = init_fn;
+            pthread_mutex_unlock(&g_gfx_lock);
+            return;
+        }
+    }
+    if (g_scaleform_plugin_count < MAX_SCALEFORM_PLUGINS) {
+        snprintf(g_scaleform_plugins[g_scaleform_plugin_count].name,
+                 sizeof(g_scaleform_plugins[g_scaleform_plugin_count].name), "%s", name);
+        g_scaleform_plugins[g_scaleform_plugin_count].init_fn = init_fn;
+        g_scaleform_plugin_count++;
+    }
+    pthread_mutex_unlock(&g_gfx_lock);
+}
+
+int skse_scaleform_plugin_count(void) {
+    pthread_mutex_lock(&g_gfx_lock);
+    int n = g_scaleform_plugin_count;
+    pthread_mutex_unlock(&g_gfx_lock);
+    return n;
+}
+
+int skse_scaleform_bind_fn(CPU *c, uint32_t movie, uint32_t target_obj, const char *fn_name, SKSEGFxFn fn) {
+    if (!c || !movie || !target_obj || !fn_name || !fn_name[0] || !fn || !MEM) return 0;
+    ensure_gfx_handlers();
+    pthread_mutex_lock(&g_gfx_lock);
+    int slot = -1;
+    for (int i = 0; i < g_gfx_func_count; i++) {
+        if (g_gfx_funcs[i].fn == fn) { slot = i; break; }
+    }
+    if (slot < 0) {
+        if (g_gfx_func_count >= MAX_GFX_FUNCTIONS) {
+            pthread_mutex_unlock(&g_gfx_lock);
+            return 0;
+        }
+        slot = g_gfx_func_count++;
+        g_gfx_funcs[slot].name = fn_name;
+        g_gfx_funcs[slot].fn = fn;
+        if (!g_gfx_handler_objs[slot]) {
+            uint32_t obj = gmalloc(8);
+            if (obj) {
+                P32(obj + 0, g_gfx_vtbl_va);
+                P32(obj + 4, 0x00100000u);
+                g_gfx_handler_objs[slot] = obj;
+            }
+        }
+    }
+    uint32_t handler_obj = g_gfx_handler_objs[slot];
+    pthread_mutex_unlock(&g_gfx_lock);
+    if (!handler_obj) return 0;
+
+    uint32_t tmp = gmalloc(16);
+    if (!tmp) return 0;
+    memset(MEM + tmp, 0, 16);
+    uint32_t cf_args[3] = { tmp, handler_obj, (uint32_t)slot };
+    skse_call_vtable(c, movie, 0x3c, 3, cf_args);
+    int ok = skse_gfx_set_member(c, target_obj, fn_name, tmp);
+    skse_gfx_release_val(c, tmp);
+    gfree(tmp);
+    return ok;
 }
 
 void skse_scaleform_call_thunk(CPU *c) {
@@ -915,12 +1048,18 @@ void skse_hook_scaleform_load_movie(CPU *c) {
     if (!movie) return;
 
     ensure_gfx_handlers();
-    uint32_t mem = gmalloc(48);
+    skse_register_native_plugin_scaleform();
+    uint32_t mem = gmalloc(80);
     if (!mem) return;
-    memset(MEM + mem, 0, 48);
-    uint32_t skse_obj = mem + 0u;
-    uint32_t ver_obj  = mem + 16u;
-    uint32_t tmp_val  = mem + 32u;
+    memset(MEM + mem, 0, 80);
+    uint32_t skse_obj    = mem + 0u;
+    uint32_t ver_obj     = mem + 16u;
+    uint32_t tmp_val     = mem + 32u;
+    uint32_t plugins_obj = mem + 48u;
+    uint32_t plug_sub    = mem + 64u;
+
+    int core_count = 23; // Only core SKSE callbacks sit directly on _global.skse
+    if (core_count > g_gfx_func_count) core_count = g_gfx_func_count;
 
     create_object(c, movie, skse_obj);
     if (gfx_val_type(skse_obj) == SKSE_GFX_OBJECT) {
@@ -934,7 +1073,7 @@ void skse_hook_scaleform_load_movie(CPU *c) {
             skse_gfx_release_val(c, ver_obj);
         }
 
-        for (int i = 0; i < g_gfx_func_count; i++) {
+        for (int i = 0; i < core_count; i++) {
             if (!g_gfx_handler_objs[i]) continue;
             memset(MEM + tmp_val, 0, 16);
             uint32_t cf_args[3] = { tmp_val, g_gfx_handler_objs[i], (uint32_t)i };
@@ -943,13 +1082,35 @@ void skse_hook_scaleform_load_movie(CPU *c) {
             skse_gfx_release_val(c, tmp_val);
         }
 
+        create_object(c, movie, plugins_obj);
+        if (gfx_val_type(plugins_obj) == SKSE_GFX_OBJECT) {
+            SKSEScaleformPluginEntry pcopy[MAX_SCALEFORM_PLUGINS];
+            int pcount = 0;
+            pthread_mutex_lock(&g_gfx_lock);
+            pcount = g_scaleform_plugin_count;
+            if (pcount > MAX_SCALEFORM_PLUGINS) pcount = MAX_SCALEFORM_PLUGINS;
+            memcpy(pcopy, g_scaleform_plugins, sizeof(SKSEScaleformPluginEntry) * (size_t)pcount);
+            pthread_mutex_unlock(&g_gfx_lock);
+            for (int i = 0; i < pcount; i++) {
+                memset(MEM + plug_sub, 0, 16);
+                create_object(c, movie, plug_sub);
+                if (gfx_val_type(plug_sub) == SKSE_GFX_OBJECT && pcopy[i].init_fn) {
+                    pcopy[i].init_fn(c, movie, plug_sub);
+                    skse_gfx_set_member(c, plugins_obj, pcopy[i].name, plug_sub);
+                }
+                skse_gfx_release_val(c, plug_sub);
+            }
+            skse_gfx_set_member(c, skse_obj, "plugins", plugins_obj);
+            skse_gfx_release_val(c, plugins_obj);
+        }
+
         skse_gfx_set_var(c, movie, "_global.skse", skse_obj);
         skse_gfx_release_val(c, skse_obj);
 
         g_log_movies_count++;
         if (g_log_movies_count <= 5) {
-            fprintf(stderr, "[skse] injected _global.skse into GFxMovieView %#x (#%d)\n",
-                    movie, g_log_movies_count);
+            fprintf(stderr, "[skse] injected _global.skse (with %d plugin namespaces) into GFxMovieView %#x (#%d)\n",
+                    g_scaleform_plugin_count, movie, g_log_movies_count);
         }
     }
     gfree(mem);

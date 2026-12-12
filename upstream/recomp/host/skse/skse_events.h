@@ -77,6 +77,8 @@ void    skse_ui_callback_release(int32_t handle);
 
 // Direct dispatch helpers (used by Scaleform skse.SendModEvent, Papyrus SendModEvent, UIMessage hook)
 void skse_events_send_mod_event(CPU *c, const char *event_name, const char *str_arg, float num_arg, uint32_t sender_form_id);
+void skse_events_queue_receiver_event(CPU *c, uint32_t receiver_form_ptr, const char *event_name,
+                                      int argc, const SKSEEventArg *args);
 void skse_events_dispatch_menu(CPU *c, const char *menu_name, int opening);
 void skse_events_dispatch_key(CPU *c, uint32_t dx_key, int down, float hold_sec);
 

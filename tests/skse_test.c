@@ -120,15 +120,16 @@ typedef struct {
     double num;
     char str[128];
     uint32_t handler_fn_id;
+    uint8_t bool_val;
 } MockGFxMember;
 
 typedef struct {
     uint32_t data_id;
-    MockGFxMember members[64];
+    MockGFxMember members[128];
     int member_count;
 } MockGFxObj;
 
-static MockGFxObj g_gfx_objs[32];
+static MockGFxObj g_gfx_objs[128];
 static int        g_gfx_obj_count = 0;
 static uint32_t   g_global_skse_obj_data = 0;
 
@@ -418,6 +419,7 @@ void rt_fallback(CPU *c, uint32_t a) {
     } else if (a == MOCK_GFX_CREATEOBJ_VA) {
         uint32_t out = ARG(c, 0);
         uint32_t id = (uint32_t)(0x5000u + g_gfx_obj_count);
+        assert(g_gfx_obj_count < 128);
         g_gfx_objs[g_gfx_obj_count++].data_id = id;
         P32(out + 0u, MOCK_GFX_IFACE_VA);
         P32(out + 4u, SKSE_GFX_OBJECT);
@@ -426,6 +428,7 @@ void rt_fallback(CPU *c, uint32_t a) {
     } else if (a == MOCK_GFX_CREATEARR_VA) {
         uint32_t out = ARG(c, 0);
         uint32_t id = (uint32_t)(0x6000u + g_gfx_obj_count);
+        assert(g_gfx_obj_count < 128);
         g_gfx_objs[g_gfx_obj_count++].data_id = id;
         P32(out + 0u, MOCK_GFX_IFACE_VA);
         P32(out + 4u, SKSE_GFX_ARRAY);
@@ -462,19 +465,107 @@ void rt_fallback(CPU *c, uint32_t a) {
         uint32_t k_va = ARG(c, 1);
         uint32_t v_va = ARG(c, 2);
         MockGFxObj *o = find_gfx_obj(data);
-        if (o && k_va && o->member_count < 64) {
-            MockGFxMember *mb = &o->members[o->member_count++];
-            memset(mb, 0, sizeof(*mb));
-            snprintf(mb->name, sizeof(mb->name), "%s", GSTR(k_va));
-            mb->type = G32(v_va + 4u);
-            if (mb->type == SKSE_GFX_NUMBER) memcpy(&mb->num, MEM + v_va + 8u, 8);
-            else if (mb->type == SKSE_GFX_OBJECT) {
-                uint32_t d = G32(v_va + 8u);
-                if (d >= 0x7000u && d < 0x7100u) mb->handler_fn_id = d - 0x7000u;
-                else mb->num = (double)d;
+        if (o && k_va) {
+            const char *nm = GSTR(k_va);
+            MockGFxMember *mb = NULL;
+            for (int i = 0; i < o->member_count; i++) {
+                if (strcmp(o->members[i].name, nm) == 0) { mb = &o->members[i]; break; }
+            }
+            if (!mb && o->member_count < 128) {
+                mb = &o->members[o->member_count++];
+            }
+            if (mb) {
+                memset(mb, 0, sizeof(*mb));
+                snprintf(mb->name, sizeof(mb->name), "%s", nm);
+                mb->type = G32(v_va + 4u) & 0x8Fu;
+                if (mb->type == SKSE_GFX_NUMBER) {
+                    memcpy(&mb->num, MEM + v_va + 8u, 8);
+                } else if (mb->type == SKSE_GFX_BOOL) {
+                    mb->bool_val = MEM[v_va + 8u] ? 1u : 0u;
+                } else if (mb->type == SKSE_GFX_STRING) {
+                    snprintf(mb->str, sizeof(mb->str), "%s", skse_gfx_val_string(v_va));
+                } else if (mb->type == SKSE_GFX_OBJECT || mb->type == SKSE_GFX_ARRAY) {
+                    uint32_t d = G32(v_va + 8u);
+                    if (d >= 0x7000u && d < 0x7200u) mb->handler_fn_id = d - 0x7000u;
+                    else mb->num = (double)d;
+                }
             }
         }
         RET(c, 1u, 4);
+    } else if (a == TESV_GFX_GET_MEMBER) {
+        uint32_t data   = ARG(c, 0);
+        uint32_t k_va   = ARG(c, 1);
+        uint32_t out_va = ARG(c, 2);
+        MockGFxObj *o = find_gfx_obj(data);
+        uint32_t hit = 0u;
+        if (o && k_va && out_va) {
+            const char *nm = GSTR(k_va);
+            for (int i = 0; i < o->member_count; i++) {
+                if (strcmp(o->members[i].name, nm) == 0) {
+                    MockGFxMember *mb = &o->members[i];
+                    P32(out_va + 0u, MOCK_GFX_IFACE_VA);
+                    P32(out_va + 4u, mb->type);
+                    if (mb->type == SKSE_GFX_NUMBER) memcpy(MEM + out_va + 8u, &mb->num, 8);
+                    else if (mb->type == SKSE_GFX_BOOL) MEM[out_va + 8u] = mb->bool_val;
+                    else if (mb->type == SKSE_GFX_STRING) P32(out_va + 8u, skse_guest_cstr(mb->str));
+                    else if (mb->type == SKSE_GFX_OBJECT || mb->type == SKSE_GFX_ARRAY) P32(out_va + 8u, (uint32_t)mb->num);
+                    hit = 1u;
+                    break;
+                }
+            }
+        }
+        RET(c, hit, 4);
+    } else if (a == TESV_GFX_HAS_MEMBER) {
+        uint32_t data = ARG(c, 0);
+        uint32_t k_va = ARG(c, 1);
+        MockGFxObj *o = find_gfx_obj(data);
+        uint32_t hit = 0u;
+        if (o && k_va) {
+            const char *nm = GSTR(k_va);
+            for (int i = 0; i < o->member_count; i++) {
+                if (strcmp(o->members[i].name, nm) == 0) { hit = 1u; break; }
+            }
+        }
+        RET(c, hit, 3);
+    } else if (a == TESV_GFX_PUSH_BACK) {
+        uint32_t data = ARG(c, 0);
+        uint32_t v_va = ARG(c, 1);
+        MockGFxObj *o = find_gfx_obj(data);
+        uint32_t ok = 0u;
+        if (o && v_va && o->member_count < 128) {
+            MockGFxMember *mb = &o->members[o->member_count++];
+            memset(mb, 0, sizeof(*mb));
+            snprintf(mb->name, sizeof(mb->name), "[%d]", o->member_count - 1);
+            mb->type = G32(v_va + 4u) & 0x8Fu;
+            if (mb->type == SKSE_GFX_NUMBER) memcpy(&mb->num, MEM + v_va + 8u, 8);
+            else if (mb->type == SKSE_GFX_BOOL) mb->bool_val = MEM[v_va + 8u] ? 1u : 0u;
+            else if (mb->type == SKSE_GFX_STRING) snprintf(mb->str, sizeof(mb->str), "%s", skse_gfx_val_string(v_va));
+            else if (mb->type == SKSE_GFX_OBJECT || mb->type == SKSE_GFX_ARRAY) mb->num = (double)G32(v_va + 8u);
+            ok = 1u;
+        }
+        RET(c, ok, 2);
+    } else if (a == TESV_GFX_GET_ARRAY_SIZE) {
+        MockGFxObj *o = find_gfx_obj(ARG(c, 0));
+        RET(c, o ? (uint32_t)o->member_count : 0u, 1);
+    } else if (a == TESV_GFX_GET_ELEMENT) {
+        uint32_t data   = ARG(c, 0);
+        uint32_t idx    = ARG(c, 1);
+        uint32_t out_va = ARG(c, 2);
+        MockGFxObj *o = find_gfx_obj(data);
+        uint32_t hit = 0u;
+        if (o && out_va && idx < (uint32_t)o->member_count) {
+            MockGFxMember *mb = &o->members[idx];
+            P32(out_va + 0u, MOCK_GFX_IFACE_VA);
+            P32(out_va + 4u, mb->type);
+            if (mb->type == SKSE_GFX_NUMBER) memcpy(MEM + out_va + 8u, &mb->num, 8);
+            else if (mb->type == SKSE_GFX_BOOL) MEM[out_va + 8u] = mb->bool_val;
+            else if (mb->type == SKSE_GFX_STRING) P32(out_va + 8u, skse_guest_cstr(mb->str));
+            else if (mb->type == SKSE_GFX_OBJECT || mb->type == SKSE_GFX_ARRAY) P32(out_va + 8u, (uint32_t)mb->num);
+            hit = 1u;
+        }
+        RET(c, hit, 3);
+    } else if (a == TESV_GFX_MOVIE_INVOKE) {
+        RET(c, 1u, 3);
     } else if (a == TESV_GFX_OBJECT_RELEASE) {
         RET(c, 0u, 2);
     } else if (a == TESV_BSFIXEDSTRINGW_CTOR) {
@@ -533,6 +624,8 @@ void rt_fallback(CPU *c, uint32_t a) {
                     to_rtti == TESV_RTTI_BGSBipedObjectForm ||
                     to_rtti == TESV_RTTI_TESContainer)) {
             out = ptr + 0x200u; /* Mock subobject stored alongside form */
+        } else if (ptr && G32(ptr) == to_rtti) {
+            out = ptr;
         }
         SETREG(c, R_EAX, out);
     } else if (a == TESV_FORM_TO_KEYWORDFORM) {
@@ -785,6 +878,22 @@ void rt_fallback(CPU *c, uint32_t a) {
             snprintf((char *)(MEM + clog + 0x01u), 0x400u, "%s", GSTR(msg));
         }
         SETREG(c, R_EAX, 0u);
+    } else if (a == 0x00561180u) {
+        /* TESNPC::SetFaceMorph(uint32 idx, float val) __thiscall RET 8 */
+        uint32_t npc_p = REG(c, R_ECX);
+        uint32_t idx   = ARG(c, 0);
+        uint32_t vb    = ARG(c, 1);
+        uint32_t fm = npc_p ? G32(npc_p + 0x15Cu) : 0u;
+        if (fm && idx < 19u) P32(fm + idx * 4u, vb);
+        RET(c, 0u, 2);
+    } else if (a == 0x005611E0u) {
+        /* TESNPC::SetFacePreset(uint32 idx, int32 val) __thiscall RET 8 */
+        uint32_t npc_p = REG(c, R_ECX);
+        uint32_t idx   = ARG(c, 0);
+        uint32_t val   = ARG(c, 1);
+        uint32_t fm = npc_p ? G32(npc_p + 0x15Cu) : 0u;
+        if (fm && idx < 4u) P32(fm + 0x4Cu + idx * 4u, val);
+        RET(c, 0u, 2);
     } else {
         fprintf(stderr, "Unexpected guest call %#x\n", a);
         abort();
@@ -2597,6 +2706,338 @@ int main(void) {
         assert((int32_t)G32(res + 4u) == 15);
         call_papyrus(&cpu, "JValue", "release", 0, 1, (uint32_t[1]){ make_vm_val_int(jmap_id) }, res);
         assert(G32(res + 4u) == 0u);
+
+        /* 8. RaceMenu NiOverride & CharGen Papyrus + Scaleform Plugins + ExtraData + .jslot + Cosave */
+        {
+            /* 8a. Plugin versions & aliases */
+            call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("nioverride") }, res);
+            assert((int32_t)G32(res + 4u) == 6);
+            call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("NiOverride") }, res);
+            assert((int32_t)G32(res + 4u) == 6);
+            call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("skee") }, res);
+            assert((int32_t)G32(res + 4u) == 6);
+            call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("chargen") }, res);
+            assert((int32_t)G32(res + 4u) == 6);
+            call_papyrus(&cpu, "SKSE", "GetPluginVersion", 0, 1, (uint32_t[1]){ make_vm_val_str("CharGen") }, res);
+            assert((int32_t)G32(res + 4u) == 6);
+
+            /* Ensure TESNPC on Player has faceMorph block (+0x15C) and sex/weight */
+            uint32_t p_npc = G32(MOCK_PLAYER_FORM_VA + 0x24u);
+            assert(p_npc != 0u);
+            uint32_t fm_blk = gmalloc(0x60u);
+            P32(p_npc + 0x15Cu, fm_blk);
+            MEM[p_npc + 0x24u] = 1u; /* isFemale = true */
+            float w_init = 0.5f;
+            memcpy(MEM + p_npc + 0x12Cu, &w_init, 4);
+
+            /* 8b. NiOverride Overlays, Armor/Node/Weapon/Skin Overrides, Removal, BodyMorphs, Dye, Transforms, ExtraData */
+            {
+                const MockRegFn *aof = find_reg_fn("NiOverride", "AddOverrideFloat");
+                assert(aof != NULL && aof->nargs == 9u);
+                uint32_t p_arr = G32(aof->fn_obj + 0x18u);
+                assert(p_arr != 0u && G32(p_arr + 8u * 8u + 4u) == SKSE_VM_BOOL);
+            }
+            call_papyrus(&cpu, "NiOverride", "GetNumBodyOverlays", 0, 0, NULL, res);
+            assert((int32_t)G32(res + 4u) > 0);
+            call_papyrus(&cpu, "NiOverride", "HasOverlays", 0, 1, (uint32_t[1]){ player_val }, res);
+            assert(G32(res + 4u) == 0u);
+            call_papyrus(&cpu, "NiOverride", "AddOverlays", 0, 1, (uint32_t[1]){ player_val }, res);
+            call_papyrus(&cpu, "NiOverride", "HasOverlays", 0, 1, (uint32_t[1]){ player_val }, res);
+            assert(G32(res + 4u) == 1u);
+            call_papyrus(&cpu, "NiOverride", "RemoveOverlays", 0, 1, (uint32_t[1]){ player_val }, res);
+            call_papyrus(&cpu, "NiOverride", "HasOverlays", 0, 1, (uint32_t[1]){ player_val }, res);
+            assert(G32(res + 4u) == 0u);
+
+            uint32_t node_head = make_vm_val_str("NPC Head [Head]");
+            call_papyrus(&cpu, "NiOverride", "AddNodeOverrideFloat", 0, 7,
+                         (uint32_t[7]){ player_val, make_vm_val_bool(1), node_head, make_vm_val_int(8), make_vm_val_int(-1), make_vm_val_float(0.625f), make_vm_val_bool(1) }, res);
+            call_papyrus(&cpu, "NiOverride", "HasNodeOverride", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(1), node_head, make_vm_val_int(8), make_vm_val_int(-1) }, res);
+            assert(G32(res + 4u) == 1u);
+            call_papyrus(&cpu, "NiOverride", "GetNodeOverrideFloat", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(1), node_head, make_vm_val_int(8), make_vm_val_int(-1) }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 0.625f) < 1e-4f); }
+
+            uint32_t arm_f = gmalloc(0x40u), arma_f = gmalloc(0x40u), tset_f = gmalloc(0x40u), wpn_f = gmalloc(0x40u);
+            P32(arm_f + 0x0Cu, 0x00020001u); MEM[arm_f + 0x12u] = 0x1Au;
+            P32(arma_f + 0x0Cu, 0x00020002u); MEM[arma_f + 0x12u] = 0x66u;
+            P32(tset_f + 0x0Cu, 0x00020003u); MEM[tset_f + 0x12u] = 0x07u;
+            P32(wpn_f + 0x0Cu, 0x00020004u); MEM[wpn_f + 0x12u] = 0x29u;
+            uint32_t arm_v = make_vm_val_obj_handle(0x20001ULL, arm_f);
+            uint32_t arma_v = make_vm_val_obj_handle(0x20002ULL, arma_f);
+            uint32_t tset_v = make_vm_val_obj_handle(0x20003ULL, tset_f);
+            uint32_t wpn_v = make_vm_val_obj_handle(0x20004ULL, wpn_f);
+            call_papyrus(&cpu, "NiOverride", "AddOverrideInt", 0, 9,
+                         (uint32_t[9]){ player_val, make_vm_val_bool(1), arm_v, arma_v, make_vm_val_str("Body"), make_vm_val_int(7), make_vm_val_int(-1), make_vm_val_int(0x112233), make_vm_val_bool(1) }, res);
+            call_papyrus(&cpu, "NiOverride", "GetOverrideInt", 0, 7,
+                         (uint32_t[7]){ player_val, make_vm_val_bool(1), arm_v, arma_v, make_vm_val_str("Body"), make_vm_val_int(7), make_vm_val_int(-1) }, res);
+            assert((int32_t)G32(res + 4u) == 0x112233);
+            call_papyrus(&cpu, "NiOverride", "AddOverrideTextureSet", 0, 9,
+                         (uint32_t[9]){ player_val, make_vm_val_bool(1), arm_v, arma_v, make_vm_val_str("Body"), make_vm_val_int(6), make_vm_val_int(-1), tset_v, make_vm_val_bool(1) }, res);
+            call_papyrus(&cpu, "NiOverride", "HasOverride", 0, 7,
+                         (uint32_t[7]){ player_val, make_vm_val_bool(1), arm_v, arma_v, make_vm_val_str("Body"), make_vm_val_int(6), make_vm_val_int(-1) }, res);
+            assert(G32(res + 4u) == 1u);
+            call_papyrus(&cpu, "NiOverride", "AddWeaponOverrideString", 0, 9,
+                         (uint32_t[9]){ player_val, make_vm_val_bool(1), make_vm_val_bool(0), wpn_v, make_vm_val_str("Blade"), make_vm_val_int(9), make_vm_val_int(0), make_vm_val_str("tex/blade.dds"), make_vm_val_bool(1) }, res);
+            call_papyrus(&cpu, "NiOverride", "GetWeaponOverrideString", 0, 7,
+                         (uint32_t[7]){ player_val, make_vm_val_bool(1), make_vm_val_bool(0), wpn_v, make_vm_val_str("Blade"), make_vm_val_int(9), make_vm_val_int(0) }, res);
+            assert(strcmp(GSTR(G32(res + 4u)), "tex/blade.dds") == 0);
+            call_papyrus(&cpu, "NiOverride", "AddSkinOverrideFloat", 0, 8,
+                         (uint32_t[8]){ player_val, make_vm_val_bool(1), make_vm_val_bool(0), make_vm_val_int(4), make_vm_val_int(2), make_vm_val_int(-1), make_vm_val_float(22.5f), make_vm_val_bool(1) }, res);
+            call_papyrus(&cpu, "NiOverride", "GetSkinOverrideFloat", 0, 6,
+                         (uint32_t[6]){ player_val, make_vm_val_bool(1), make_vm_val_bool(0), make_vm_val_int(4), make_vm_val_int(2), make_vm_val_int(-1) }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 22.5f) < 1e-4f); }
+
+            /* BodyMorphs + ForEachMorphedReference */
+            call_papyrus(&cpu, "NiOverride", "SetBodyMorph", 0, 4,
+                         (uint32_t[4]){ player_val, make_vm_val_str("Breasts"), make_vm_val_str("rm_key"), make_vm_val_float(0.45f) }, res);
+            call_papyrus(&cpu, "NiOverride", "GetBodyMorph", 0, 3,
+                         (uint32_t[3]){ player_val, make_vm_val_str("Breasts"), make_vm_val_str("rm_key") }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 0.45f) < 1e-4f); }
+            call_papyrus(&cpu, "NiOverride", "GetMorphNames", 0, 1, (uint32_t[1]){ player_val }, res);
+            assert(G32(G32(res + 4u) + 0x08u) == 1u);
+            g_queued_count = 0;
+            call_papyrus(&cpu, "NiOverride", "ForEachMorphedReference", 0, 2,
+                         (uint32_t[2]){ make_vm_val_str("OnMorphedRef"), player_val }, res);
+            assert(g_queued_count == 1 && strcmp(g_queued[0].name, "OnMorphedRef") == 0);
+
+            /* UniqueID & Dyeing */
+            call_papyrus(&cpu, "NiOverride", "GetObjectUniqueID", 0, 2, (uint32_t[2]){ ring_self, make_vm_val_bool(1) }, res);
+            int32_t uid = (int32_t)G32(res + 4u);
+            assert(uid != 0);
+            call_papyrus(&cpu, "NiOverride", "SetItemDyeColor", 0, 3,
+                         (uint32_t[3]){ make_vm_val_int(uid), make_vm_val_int(0), make_vm_val_int(0x00FF8040) }, res);
+            call_papyrus(&cpu, "NiOverride", "GetItemDyeColor", 0, 2,
+                         (uint32_t[2]){ make_vm_val_int(uid), make_vm_val_int(0) }, res);
+            assert((int32_t)G32(res + 4u) == 0x00FF8040);
+            call_papyrus(&cpu, "NiOverride", "RegisterFormDyeColor", 0, 2,
+                         (uint32_t[2]){ arm_v, make_vm_val_int(0x00112233) }, res);
+            call_papyrus(&cpu, "NiOverride", "IsFormDye", 0, 1, (uint32_t[1]){ arm_v }, res);
+            assert(G32(res + 4u) == 1u);
+
+            /* Node Transforms + GetInverseTransform */
+            call_papyrus(&cpu, "NiOverride", "AddNodeTransformScale", 0, 6,
+                         (uint32_t[6]){ player_val, make_vm_val_bool(0), make_vm_val_bool(1), node_head, make_vm_val_str("unit_xf"), make_vm_val_float(1.25f) }, res);
+            call_papyrus(&cpu, "NiOverride", "GetNodeTransformScale", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(0), make_vm_val_bool(1), node_head, make_vm_val_str("unit_xf") }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 1.25f) < 1e-4f); }
+            call_papyrus(&cpu, "NiOverride", "UpdateNodeTransform", 0, 4,
+                         (uint32_t[4]){ player_val, make_vm_val_bool(0), make_vm_val_bool(1), node_head }, res);
+            call_papyrus(&cpu, "NiOverride", "SetNodeDestination", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(0), make_vm_val_bool(1), node_head, make_vm_val_str("NPC Spine2 [Spn2]") }, res);
+            call_papyrus(&cpu, "NiOverride", "GetNodeDestination", 0, 4,
+                         (uint32_t[4]){ player_val, make_vm_val_bool(0), make_vm_val_bool(1), node_head }, res);
+            assert(strcmp(GSTR(G32(res + 4u)), "NPC Spine2 [Spn2]") == 0);
+            {
+                uint32_t inv_p = gmalloc(0x14u + 3u * 8u), inv_r = gmalloc(0x14u + 9u * 8u);
+                P32(inv_p + 0x08u, 3u);
+                float pvals[3] = { 2.0f, 0.0f, 0.0f };
+                for (int k = 0; k < 3; k++) {
+                    uint32_t b = 0u; memcpy(&b, &pvals[k], 4);
+                    P32(inv_p + 0x14u + (uint32_t)(k * 8), SKSE_VM_FLOAT);
+                    P32(inv_p + 0x14u + (uint32_t)(k * 8 + 4), b);
+                }
+                P32(inv_r + 0x08u, 9u);
+                float rvals[9] = { 1,0,0, 0,1,0, 0,0,1 };
+                for (int k = 0; k < 9; k++) {
+                    uint32_t b = 0u; memcpy(&b, &rvals[k], 4);
+                    P32(inv_r + 0x14u + (uint32_t)(k * 8), SKSE_VM_FLOAT);
+                    P32(inv_r + 0x14u + (uint32_t)(k * 8 + 4), b);
+                }
+                uint32_t pv = gmalloc(8u), rv = gmalloc(8u);
+                P32(pv, SKSE_VM_FLOAT_ARR); P32(pv + 4u, inv_p);
+                P32(rv, SKSE_VM_FLOAT_ARR); P32(rv + 4u, inv_r);
+                call_papyrus(&cpu, "NiOverride", "GetInverseTransform", 0, 3,
+                             (uint32_t[3]){ pv, rv, make_vm_val_float(2.0f) }, res);
+                float inv_s = 0.0f; uint32_t ib = G32(res + 4u); memcpy(&inv_s, &ib, 4);
+                assert(fabsf(inv_s - 0.5f) < 1e-4f);
+            }
+
+            /* ExtraData on root NiNode via verified NiExtraData RTTI offsets */
+            {
+                uint32_t ex_arr = gmalloc(16u);
+                uint32_t ex_s = gmalloc(0x18u), ex_i = gmalloc(0x18u), ex_f = gmalloc(0x18u), ex_b = gmalloc(0x18u);
+                P32(ex_s + 0x00u, 0x012C5DDCu); P32(ex_s + 0x08u, skse_guest_cstr("ED_STR")); P32(ex_s + 0x0Cu, skse_guest_cstr("hello_ed"));
+                P32(ex_i + 0x00u, 0x012C789Cu); P32(ex_i + 0x08u, skse_guest_cstr("ED_INT")); P32(ex_i + 0x0Cu, 77u);
+                float ed_fv = 3.25f; uint32_t ed_fb = 0u; memcpy(&ed_fb, &ed_fv, 4);
+                P32(ex_f + 0x00u, 0x012C78DCu); P32(ex_f + 0x08u, skse_guest_cstr("ED_FLT")); P32(ex_f + 0x0Cu, ed_fb);
+                P32(ex_b + 0x00u, 0x012C791Cu); P32(ex_b + 0x08u, skse_guest_cstr("ED_BL"));  MEM[ex_b + 0x0Cu] = 1u;
+                P32(ex_arr + 0u, ex_s); P32(ex_arr + 4u, ex_i); P32(ex_arr + 8u, ex_f); P32(ex_arr + 12u, ex_b);
+                P32(g_mock_ni_root_va + 0x10u, ex_arr);
+                MEM[g_mock_ni_root_va + 0x14u] = 4u; MEM[g_mock_ni_root_va + 0x15u] = 0u;
+                call_papyrus(&cpu, "NiOverride", "GetStringExtraData", 0, 4,
+                             (uint32_t[4]){ player_val, make_vm_val_bool(0), make_vm_val_str(""), make_vm_val_str("ED_STR") }, res);
+                assert(strcmp(GSTR(G32(res + 4u)), "hello_ed") == 0);
+                call_papyrus(&cpu, "NiOverride", "GetIntegerExtraData", 0, 4,
+                             (uint32_t[4]){ player_val, make_vm_val_bool(0), make_vm_val_str(""), make_vm_val_str("ED_INT") }, res);
+                assert((int32_t)G32(res + 4u) == 77);
+                call_papyrus(&cpu, "NiOverride", "GetFloatExtraData", 0, 4,
+                             (uint32_t[4]){ player_val, make_vm_val_bool(0), make_vm_val_str(""), make_vm_val_str("ED_FLT") }, res);
+                { float gf = 0.0f; uint32_t gb = G32(res + 4u); memcpy(&gf, &gb, 4); assert(fabsf(gf - 3.25f) < 1e-4f); }
+                call_papyrus(&cpu, "NiOverride", "GetBooleanExtraData", 0, 4,
+                             (uint32_t[4]){ player_val, make_vm_val_bool(0), make_vm_val_str(""), make_vm_val_str("ED_BL") }, res);
+                assert(G32(res + 4u) == 1u);
+                MEM[g_mock_ni_root_va + 0x14u] = 0u; P32(g_mock_ni_root_va + 0x10u, 0u);
+            }
+
+            /* 8c. CharGen .jslot SaveCharacterPreset -> mutate -> LoadCharacterPresetEx -> verify restore */
+            float m0 = 0.77f;
+            memcpy(MEM + fm_blk + 0u, &m0, 4);
+            call_papyrus(&cpu, "CharGen", "SaveCharacterPreset", 0, 2,
+                         (uint32_t[2]){ player_val, make_vm_val_str("unit_preset.jslot") }, res);
+            char jslot_host[320];
+            snprintf(jslot_host, sizeof(jslot_host), "%s/UserDocuments/My Games/Skyrim/Data/SKSE/Plugins/CharGen/Presets/unit_preset.jslot", st2_root);
+            assert(access(jslot_host, F_OK) == 0);
+            SKSEJson *jp = skse_json_load_file(jslot_host, NULL, 0u);
+            assert(jp != NULL && skse_json_type(jp) == SKSE_JSON_OBJECT);
+            SKSEJson *jver = skse_json_obj_get(jp, "version", 0);
+            assert((uint32_t)skse_json_as_int(skse_json_obj_get(jver, "signature", 0), 0) == 0x45534B53u);
+            assert(skse_json_as_int(skse_json_obj_get(jver, "formatVersion", 0), 0) == 3);
+            skse_json_free(jp);
+
+            /* Wipe/mutate live state */
+            P32(fm_blk + 0u, 0u);
+            call_papyrus(&cpu, "NiOverride", "ClearMorphs", 0, 1, (uint32_t[1]){ player_val }, res);
+            call_papyrus(&cpu, "NiOverride", "RemoveAllReferenceTransforms", 0, 1, (uint32_t[1]){ player_val }, res);
+            call_papyrus(&cpu, "NiOverride", "RemoveAllReferenceNodeOverrides", 0, 1, (uint32_t[1]){ player_val }, res);
+            call_papyrus(&cpu, "NiOverride", "GetBodyMorph", 0, 3,
+                         (uint32_t[3]){ player_val, make_vm_val_str("Breasts"), make_vm_val_str("rm_key") }, res);
+            assert(G32(res + 4u) == 0u);
+
+            call_papyrus(&cpu, "CharGen", "LoadCharacterPresetEx", 0, 4,
+                         (uint32_t[4]){ player_val, make_vm_val_str("unit_preset.jslot"), none_form_val, make_vm_val_int(0x0F) }, res);
+            assert(G32(res + 4u) == 1u);
+            {
+                float fm0_restored = 0.0f;
+                memcpy(&fm0_restored, MEM + fm_blk + 0u, 4);
+                assert(fabsf(fm0_restored - 0.77f) < 1e-4f);
+            }
+            call_papyrus(&cpu, "NiOverride", "GetBodyMorph", 0, 3,
+                         (uint32_t[3]){ player_val, make_vm_val_str("Breasts"), make_vm_val_str("rm_key") }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 0.45f) < 1e-4f); }
+            call_papyrus(&cpu, "NiOverride", "GetNodeTransformScale", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(0), make_vm_val_bool(1), node_head, make_vm_val_str("unit_xf") }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 1.25f) < 1e-4f); }
+            call_papyrus(&cpu, "NiOverride", "GetNodeOverrideFloat", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(1), node_head, make_vm_val_int(8), make_vm_val_int(-1) }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 0.625f) < 1e-4f); }
+
+            /* 8d. Scaleform _global.skse.plugins.{NiOverride,CharGen} */
+            MockGFxObj *plugins_obj = NULL;
+            for (int i = 0; i < skse_obj->member_count; i++) {
+                if (strcmp(skse_obj->members[i].name, "plugins") == 0) {
+                    plugins_obj = find_gfx_obj((uint32_t)skse_obj->members[i].num);
+                    break;
+                }
+            }
+            assert(plugins_obj != NULL);
+            MockGFxObj *nio_plg = NULL, *cg_plg = NULL;
+            for (int i = 0; i < plugins_obj->member_count; i++) {
+                if (strcmp(plugins_obj->members[i].name, "NiOverride") == 0)
+                    nio_plg = find_gfx_obj((uint32_t)plugins_obj->members[i].num);
+                else if (strcmp(plugins_obj->members[i].name, "CharGen") == 0)
+                    cg_plg = find_gfx_obj((uint32_t)plugins_obj->members[i].num);
+            }
+            assert(nio_plg != NULL && nio_plg->member_count == 8);
+            assert(cg_plg != NULL && cg_plg->member_count == 41);
+
+            /* Invoke CharGen Scaleform SavePreset -> false (no error), ReadPreset -> false, Set/GetMeshCameraRadius */
+            uint32_t cg_save_id = 0, cg_read_id = 0, cg_setcam_id = 0, cg_getcam_id = 0;
+            for (int i = 0; i < cg_plg->member_count; i++) {
+                if (strcmp(cg_plg->members[i].name, "SavePreset") == 0) cg_save_id = cg_plg->members[i].handler_fn_id;
+                else if (strcmp(cg_plg->members[i].name, "ReadPreset") == 0) cg_read_id = cg_plg->members[i].handler_fn_id;
+                else if (strcmp(cg_plg->members[i].name, "SetMeshCameraRadius") == 0) cg_setcam_id = cg_plg->members[i].handler_fn_id;
+                else if (strcmp(cg_plg->members[i].name, "GetMeshCameraRadius") == 0) cg_getcam_id = cg_plg->members[i].handler_fn_id;
+            }
+            assert(cg_save_id && cg_read_id && cg_setcam_id && cg_getcam_id);
+            {
+                uint32_t gp = gmalloc(0x20u), ga = gmalloc(32u), gr = gmalloc(16u), robj = gmalloc(16u);
+                P32(gp + 0x00u, gr); P32(gp + 0x04u, MOCK_MOVIE_VA); P32(gp + 0x10u, ga);
+                P32(ga + 4u, SKSE_GFX_STRING); P32(ga + 8u, skse_guest_cstr("gfx_preset.jslot"));
+                P32(gp + 0x14u, 1u); P32(gp + 0x18u, cg_save_id);
+                skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gp);
+                assert(skse_gfx_val_bool(gr) == 0); /* false = success */
+
+                skse_gfx_create_object(&cpu, MOCK_MOVIE_VA, robj);
+                P32(ga + 16u + 0u, G32(robj + 0u)); P32(ga + 16u + 4u, G32(robj + 4u)); P32(ga + 16u + 8u, G32(robj + 8u));
+                P32(gp + 0x14u, 2u); P32(gp + 0x18u, cg_read_id);
+                skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gp);
+                assert(skse_gfx_val_bool(gr) == 0);
+
+                double cam_r = 42.5;
+                P32(ga + 4u, SKSE_GFX_NUMBER); memcpy(MEM + ga + 8u, &cam_r, 8);
+                P32(gp + 0x14u, 1u); P32(gp + 0x18u, cg_setcam_id);
+                skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gp);
+                P32(gp + 0x14u, 0u); P32(gp + 0x18u, cg_getcam_id);
+                skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gp);
+                assert(fabs(skse_gfx_val_number(gr) - 42.5) < 1e-6);
+
+                /* Additional Scaleform callbacks: Undo/Redo/ActionLimit, Brushes, GetExternalFiles, NiOverride Dye */
+                uint32_t cg_lim = 0, cg_brushes = 0, cg_getbr = 0, cg_setbr = 0, cg_extf = 0;
+                for (int i = 0; i < cg_plg->member_count; i++) {
+                    if (strcmp(cg_plg->members[i].name, "GetActionLimit") == 0) cg_lim = cg_plg->members[i].handler_fn_id;
+                    else if (strcmp(cg_plg->members[i].name, "GetBrushes") == 0) cg_brushes = cg_plg->members[i].handler_fn_id;
+                    else if (strcmp(cg_plg->members[i].name, "GetCurrentBrush") == 0) cg_getbr = cg_plg->members[i].handler_fn_id;
+                    else if (strcmp(cg_plg->members[i].name, "SetCurrentBrush") == 0) cg_setbr = cg_plg->members[i].handler_fn_id;
+                    else if (strcmp(cg_plg->members[i].name, "GetExternalFiles") == 0) cg_extf = cg_plg->members[i].handler_fn_id;
+                }
+                assert(cg_lim && cg_brushes && cg_getbr && cg_setbr && cg_extf);
+                P32(gp + 0x14u, 0u); P32(gp + 0x18u, cg_lim);
+                skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gp);
+                assert(skse_gfx_val_number(gr) >= 1.0);
+
+                uint32_t pat_arr = gmalloc(16u), pat_el = gmalloc(16u);
+                skse_gfx_create_array(&cpu, MOCK_MOVIE_VA, pat_arr);
+                skse_gfx_set_string(&cpu, MOCK_MOVIE_VA, pat_el, "*.jslot");
+                skse_gfx_push_back(&cpu, pat_arr, pat_el);
+                P32(ga + 4u, SKSE_GFX_STRING); P32(ga + 8u, skse_guest_cstr("Data\\SKSE\\Plugins\\CharGen\\Presets"));
+                P32(ga + 16u + 0u, G32(pat_arr + 0u)); P32(ga + 16u + 4u, G32(pat_arr + 4u)); P32(ga + 16u + 8u, G32(pat_arr + 8u));
+                P32(gp + 0x14u, 2u); P32(gp + 0x18u, cg_extf);
+                skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gp);
+                assert(skse_gfx_get_array_size(&cpu, gr) >= 1u);
+
+                uint32_t nio_getdye = 0, nio_dyeable = 0, nio_setdye = 0;
+                for (int i = 0; i < nio_plg->member_count; i++) {
+                    if (strcmp(nio_plg->members[i].name, "GetDyeItems") == 0) nio_getdye = nio_plg->members[i].handler_fn_id;
+                    else if (strcmp(nio_plg->members[i].name, "GetDyeableItems") == 0) nio_dyeable = nio_plg->members[i].handler_fn_id;
+                    else if (strcmp(nio_plg->members[i].name, "SetItemDyeColor") == 0) nio_setdye = nio_plg->members[i].handler_fn_id;
+                }
+                assert(nio_getdye && nio_dyeable && nio_setdye);
+                P32(gp + 0x14u, 0u); P32(gp + 0x18u, nio_getdye);
+                skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gp);
+                assert((G32(gr + 4u) & 0x8Fu) == SKSE_GFX_ARRAY);
+                P32(gp + 0x14u, 0u); P32(gp + 0x18u, nio_dyeable);
+                skse_call_thiscall(&cpu, SKSE_THUNK_GFX_CALL, 0u, 1, &gp);
+                assert((G32(gr + 4u) & 0x8Fu) == SKSE_GFX_ARRAY);
+
+                /* CharGen slot APIs */
+                call_papyrus(&cpu, "CharGen", "SaveCharacter", 0, 1, (uint32_t[1]){ make_vm_val_str("unit_slot") }, res);
+                call_papyrus(&cpu, "CharGen", "DeleteCharacter", 0, 1, (uint32_t[1]){ make_vm_val_str("unit_slot") }, res);
+                call_papyrus(&cpu, "CharGen", "IsExternalEnabled", 0, 0, NULL, res);
+                call_papyrus(&cpu, "CharGen", "ClearPresets", 0, 0, NULL, res);
+            }
+
+            /* 8e. Cosave sidecar round-trip for NiOverride + CharGen */
+            char ess2[256];
+            snprintf(ess2, sizeof(ess2), "%s/UserDocuments/My Games/Skyrim/Saves/nio_unit.ess", st2_root);
+            skse_cosave_notify_save(ess2);
+            call_papyrus(&cpu, "NiOverride", "RemoveAllNodeOverrides", 0, 0, NULL, res);
+            call_papyrus(&cpu, "NiOverride", "ClearMorphs", 0, 1, (uint32_t[1]){ player_val }, res);
+            call_papyrus(&cpu, "NiOverride", "RemoveAllTransforms", 0, 0, NULL, res);
+            call_papyrus(&cpu, "NiOverride", "HasNodeOverride", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(1), node_head, make_vm_val_int(8), make_vm_val_int(-1) }, res);
+            assert(G32(res + 4u) == 0u);
+            skse_cosave_notify_load(ess2);
+            call_papyrus(&cpu, "NiOverride", "GetNodeOverrideFloat", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(1), node_head, make_vm_val_int(8), make_vm_val_int(-1) }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 0.625f) < 1e-4f); }
+            call_papyrus(&cpu, "NiOverride", "GetBodyMorph", 0, 3,
+                         (uint32_t[3]){ player_val, make_vm_val_str("Breasts"), make_vm_val_str("rm_key") }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 0.45f) < 1e-4f); }
+            call_papyrus(&cpu, "NiOverride", "GetNodeTransformScale", 0, 5,
+                         (uint32_t[5]){ player_val, make_vm_val_bool(0), make_vm_val_bool(1), node_head, make_vm_val_str("unit_xf") }, res);
+            { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 1.25f) < 1e-4f); }
+        }
 
         if (prev_root2[0]) setenv("SKYRIM_ROOT", prev_root2, 1); else unsetenv("SKYRIM_ROOT");
         {

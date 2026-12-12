@@ -21,6 +21,8 @@ Produces:
   - Scripts/JDB.pex
   - Scripts/JFormDB.pex
   - Scripts/JString.pex
+  - Scripts/NiOverride.pex
+  - Scripts/CharGen.pex
   - skse_plugin_pack.json
 
 All .pex files are generated deterministically via tools/pex_asm.py and
@@ -39,10 +41,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'tools') not in sys.path:
     sys.path.insert(0, str(ROOT / 'tools'))
 import papyrus_pex
-from pex_asm import PexScript
+from pex_asm import PexScript, Ident
 
-PACK_VERSION = '2.0'
-PACK_PLUGINS = ['ConsoleUtil', 'FISS', 'MfgConsoleFunc', 'PapyrusUtil', 'JContainers']
+PACK_VERSION = '3.0'
+PACK_PLUGINS = ['ConsoleUtil', 'FISS', 'MfgConsoleFunc', 'PapyrusUtil', 'JContainers', 'NiOverride', 'CharGen']
 
 
 def _sub(tag: str, payload: bytes) -> bytes:
@@ -98,12 +100,13 @@ def _add_native(script: PexScript, name: str, ret: str, params, is_static: bool 
     return fn
 
 
-def _write_and_check(s: PexScript, tmp_dir: Path, expect_static: bool = True) -> bytes:
+def _write_and_check(s: PexScript, tmp_dir: Path, expect_static: bool = True, allow_non_native: bool = False) -> bytes:
     out_path = tmp_dir / f'{s.name}.pex'
     parsed = s.write(str(out_path))
     assert parsed['functions'], f'{s.name}: expected functions'
+    assert any(f['native'] for f in parsed['functions']), f'{s.name}: expected native functions'
     if expect_static:
-        assert all(f['native'] and f['static'] for f in parsed['functions']), s.name
+        assert all(f['static'] and (allow_non_native or f['native']) for f in parsed['functions']), s.name
     return out_path.read_bytes()
 
 
@@ -473,6 +476,219 @@ def build_jstring_pex(tmp_dir: Path) -> bytes:
     return _write_and_check(s, tmp_dir)
 
 
+def build_nioverride_pex(tmp_dir: Path) -> bytes:
+    s = PexScript('NiOverride', parent='')
+
+    fn_ver = s.add_fn('GetScriptVersion', ret='Int', params=[], is_static=True)
+    fn_ver.ret(5)
+
+    # Overlay counts (8)
+    for nm in ('GetNumBodyOverlays', 'GetNumHandOverlays', 'GetNumFeetOverlays', 'GetNumFaceOverlays',
+               'GetNumSpellBodyOverlays', 'GetNumSpellHandOverlays', 'GetNumSpellFeetOverlays', 'GetNumSpellFaceOverlays'):
+        _add_native(s, nm, 'Int', [])
+
+    # Overlays (7)
+    p_ref = [('akRef', 'ObjectReference')]
+    _add_native(s, 'AddOverlays', 'None', p_ref)
+    _add_native(s, 'HasOverlays', 'Bool', p_ref)
+    _add_native(s, 'RemoveOverlays', 'None', p_ref)
+    _add_native(s, 'RevertOverlays', 'None', p_ref)
+    _add_native(s, 'RevertOverlay', 'None', [('akRef', 'ObjectReference'), ('nodeName', 'String'), ('key', 'Int'), ('index', 'Int')])
+    _add_native(s, 'RevertHeadOverlays', 'None', p_ref)
+    _add_native(s, 'RevertHeadOverlay', 'None', [('akRef', 'ObjectReference'), ('nodeName', 'String'), ('key', 'Int'), ('index', 'Int')])
+
+    # Armor overrides (17)
+    p_a7 = [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('akArmor', 'Armor'), ('akAddon', 'ArmorAddon'),
+            ('nodeName', 'String'), ('key', 'Int'), ('index', 'Int')]
+    _add_native(s, 'HasOverride', 'Bool', p_a7)
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String'), ('TextureSet', 'TextureSet')):
+        _add_native(s, f'AddOverride{suf}', 'None', p_a7 + [('value', t), ('persist', 'Bool')])
+    _add_native(s, 'ApplyOverrides', 'None', p_ref)
+    _add_native(s, 'HasArmorAddonNode', 'Bool', [
+        ('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('akArmor', 'Armor'),
+        ('akAddon', 'ArmorAddon'), ('nodeName', 'String'), ('debug', 'Bool'),
+    ])
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String'), ('TextureSet', 'TextureSet')):
+        _add_native(s, f'GetOverride{suf}', t, p_a7)
+    p_p7 = [('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('akArmor', 'Armor'), ('akAddon', 'ArmorAddon'),
+            ('nodeName', 'String'), ('key', 'Int'), ('index', 'Int')]
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String')):
+        _add_native(s, f'GetProperty{suf}', t, p_p7)
+
+    # Node overrides (16)
+    p_n5 = [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('nodeName', 'String'), ('key', 'Int'), ('index', 'Int')]
+    _add_native(s, 'HasNodeOverride', 'Bool', p_n5)
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String'), ('TextureSet', 'TextureSet')):
+        _add_native(s, f'AddNodeOverride{suf}', 'None', p_n5 + [('value', t), ('persist', 'Bool')])
+    _add_native(s, 'ApplyNodeOverrides', 'None', p_ref)
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String'), ('TextureSet', 'TextureSet')):
+        _add_native(s, f'GetNodeOverride{suf}', t, p_n5)
+    p_np5 = [('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('nodeName', 'String'), ('key', 'Int'), ('index', 'Int')]
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String')):
+        _add_native(s, f'GetNodeProperty{suf}', t, p_np5)
+
+    # Weapon overrides (17)
+    p_w7 = [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('firstPerson', 'Bool'), ('akWeapon', 'Weapon'),
+            ('nodeName', 'String'), ('key', 'Int'), ('index', 'Int')]
+    _add_native(s, 'HasWeaponOverride', 'Bool', p_w7)
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String'), ('TextureSet', 'TextureSet')):
+        _add_native(s, f'AddWeaponOverride{suf}', 'None', p_w7 + [('value', t), ('persist', 'Bool')])
+    _add_native(s, 'ApplyWeaponOverrides', 'None', p_ref)
+    _add_native(s, 'HasWeaponNode', 'Bool', [
+        ('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('akWeapon', 'Weapon'),
+        ('nodeName', 'String'), ('debug', 'Bool'),
+    ])
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String'), ('TextureSet', 'TextureSet')):
+        _add_native(s, f'GetWeaponOverride{suf}', t, p_w7)
+    p_wp6 = [('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('akWeapon', 'Weapon'),
+             ('nodeName', 'String'), ('key', 'Int'), ('index', 'Int')]
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String')):
+        _add_native(s, f'GetWeaponProperty{suf}', t, p_wp6)
+
+    # Skin overrides (16)
+    p_s6 = [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('firstPerson', 'Bool'),
+            ('slotMask', 'Int'), ('key', 'Int'), ('index', 'Int')]
+    _add_native(s, 'HasSkinOverride', 'Bool', p_s6)
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String'), ('TextureSet', 'TextureSet')):
+        _add_native(s, f'AddSkinOverride{suf}', 'None', p_s6 + [('value', t), ('persist', 'Bool')])
+    _add_native(s, 'ApplySkinOverrides', 'None', p_ref)
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String'), ('TextureSet', 'TextureSet')):
+        _add_native(s, f'GetSkinOverride{suf}', t, p_s6)
+    p_sp5 = [('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('slotMask', 'Int'), ('key', 'Int'), ('index', 'Int')]
+    for suf, t in (('Float', 'Float'), ('Int', 'Int'), ('Bool', 'Bool'), ('String', 'String')):
+        _add_native(s, f'GetSkinProperty{suf}', t, p_sp5)
+
+    # Remove functions (19)
+    _add_native(s, 'RemoveAllOverrides', 'None', [])
+    _add_native(s, 'RemoveAllReferenceOverrides', 'None', p_ref)
+    _add_native(s, 'RemoveAllArmorOverrides', 'None', [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('akArmor', 'Armor')])
+    _add_native(s, 'RemoveAllArmorAddonOverrides', 'None', [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('akArmor', 'Armor'), ('akAddon', 'ArmorAddon')])
+    _add_native(s, 'RemoveAllArmorAddonNodeOverrides', 'None', [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('akArmor', 'Armor'), ('akAddon', 'ArmorAddon'), ('nodeName', 'String')])
+    _add_native(s, 'RemoveOverride', 'None', p_a7)
+
+    _add_native(s, 'RemoveAllNodeOverrides', 'None', [])
+    _add_native(s, 'RemoveAllReferenceNodeOverrides', 'None', p_ref)
+    _add_native(s, 'RemoveAllNodeNameOverrides', 'None', [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('nodeName', 'String')])
+    _add_native(s, 'RemoveNodeOverride', 'None', p_n5)
+
+    _add_native(s, 'RemoveAllWeaponBasedOverrides', 'None', [])
+    _add_native(s, 'RemoveAllReferenceWeaponOverrides', 'None', p_ref)
+    _add_native(s, 'RemoveAllWeaponOverrides', 'None', [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('firstPerson', 'Bool'), ('akWeapon', 'Weapon')])
+    _add_native(s, 'RemoveAllWeaponNodeOverrides', 'None', [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('firstPerson', 'Bool'), ('akWeapon', 'Weapon'), ('nodeName', 'String')])
+    _add_native(s, 'RemoveWeaponOverride', 'None', p_w7)
+
+    _add_native(s, 'RemoveAllSkinBasedOverrides', 'None', [])
+    _add_native(s, 'RemoveAllReferenceSkinOverrides', 'None', p_ref)
+    _add_native(s, 'RemoveAllSkinOverrides', 'None', [('akRef', 'ObjectReference'), ('isFemale', 'Bool'), ('firstPerson', 'Bool'), ('slotMask', 'Int')])
+    _add_native(s, 'RemoveSkinOverride', 'None', p_s6)
+
+    # BodyMorphs (14)
+    _add_native(s, 'HasBodyMorph', 'Bool', [('akRef', 'ObjectReference'), ('morphName', 'String'), ('keyName', 'String')])
+    _add_native(s, 'SetBodyMorph', 'None', [('akRef', 'ObjectReference'), ('morphName', 'String'), ('keyName', 'String'), ('value', 'Float')])
+    _add_native(s, 'GetBodyMorph', 'Float', [('akRef', 'ObjectReference'), ('morphName', 'String'), ('keyName', 'String')])
+    _add_native(s, 'ClearBodyMorph', 'None', [('akRef', 'ObjectReference'), ('morphName', 'String'), ('keyName', 'String')])
+    _add_native(s, 'HasBodyMorphKey', 'Bool', [('akRef', 'ObjectReference'), ('keyName', 'String')])
+    _add_native(s, 'ClearBodyMorphKeys', 'None', [('akRef', 'ObjectReference'), ('keyName', 'String')])
+    _add_native(s, 'HasBodyMorphName', 'Bool', [('akRef', 'ObjectReference'), ('morphName', 'String')])
+    _add_native(s, 'ClearBodyMorphNames', 'None', [('akRef', 'ObjectReference'), ('morphName', 'String')])
+    _add_native(s, 'ClearMorphs', 'None', p_ref)
+    _add_native(s, 'UpdateModelWeight', 'None', p_ref)
+    _add_native(s, 'GetMorphNames', 'String[]', p_ref)
+    _add_native(s, 'GetMorphKeys', 'String[]', [('akRef', 'ObjectReference'), ('morphName', 'String')])
+    _add_native(s, 'GetMorphedReferences', 'ObjectReference[]', [])
+    _add_native(s, 'ForEachMorphedReference', 'None', [('callback', 'String'), ('receiver', 'Form')])
+
+    # Unique Items & Dyeing & TintCache (14)
+    _add_native(s, 'GetItemUniqueID', 'Int', [('akRef', 'ObjectReference'), ('weaponSlot', 'Int'), ('slotMask', 'Int'), ('makeUnique', 'Bool')])
+    _add_native(s, 'GetObjectUniqueID', 'Int', [('akRef', 'ObjectReference'), ('makeUnique', 'Bool')])
+    _add_native(s, 'GetFormFromUniqueID', 'Form', [('uniqueId', 'Int')])
+    _add_native(s, 'GetOwnerOfUniqueID', 'Form', [('uniqueId', 'Int')])
+    _add_native(s, 'SetItemDyeColor', 'None', [('uniqueId', 'Int'), ('maskIndex', 'Int'), ('color', 'Int')])
+    _add_native(s, 'GetItemDyeColor', 'Int', [('uniqueId', 'Int'), ('maskIndex', 'Int')])
+    _add_native(s, 'ClearItemDyeColor', 'None', [('uniqueId', 'Int'), ('maskIndex', 'Int')])
+    _add_native(s, 'UpdateItemDyeColor', 'None', [('akRef', 'ObjectReference'), ('uniqueId', 'Int')])
+    _add_native(s, 'EnableTintTextureCache', 'None', [])
+    _add_native(s, 'ReleaseTintTextureCache', 'None', [])
+    _add_native(s, 'IsFormDye', 'Bool', [('akForm', 'Form')])
+    _add_native(s, 'GetFormDyeColor', 'Int', [('akForm', 'Form')])
+    _add_native(s, 'RegisterFormDyeColor', 'None', [('akForm', 'Form'), ('color', 'Int')])
+    _add_native(s, 'UnregisterFormDyeColor', 'None', [('akForm', 'Form')])
+
+    # Node Transforms (22)
+    p_xf3 = [('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('isFemale', 'Bool')]
+    p_xf4 = p_xf3 + [('nodeName', 'String')]
+    p_xf5 = p_xf4 + [('key', 'String')]
+    _add_native(s, 'HasNodeTransformPosition', 'Bool', p_xf5)
+    _add_native(s, 'AddNodeTransformPosition', 'None', p_xf5 + [('pos', 'Float[]')])
+    _add_native(s, 'GetNodeTransformPosition', 'Float[]', p_xf5)
+    _add_native(s, 'RemoveNodeTransformPosition', 'Bool', p_xf5)
+    _add_native(s, 'HasNodeTransformScale', 'Bool', p_xf5)
+    _add_native(s, 'AddNodeTransformScale', 'None', p_xf5 + [('scale', 'Float')])
+    _add_native(s, 'GetNodeTransformScale', 'Float', p_xf5)
+    _add_native(s, 'RemoveNodeTransformScale', 'Bool', p_xf5)
+    _add_native(s, 'HasNodeTransformRotation', 'Bool', p_xf5)
+    _add_native(s, 'AddNodeTransformRotation', 'None', p_xf5 + [('rot', 'Float[]')])
+    _add_native(s, 'GetNodeTransformRotation', 'Float[]', p_xf5 + [('type', 'Int')])
+    _add_native(s, 'RemoveNodeTransformRotation', 'Bool', p_xf5)
+    _add_native(s, 'UpdateAllReferenceTransforms', 'None', p_ref)
+    _add_native(s, 'UpdateNodeTransform', 'None', p_xf4)
+    _add_native(s, 'RemoveAllReferenceTransforms', 'None', p_ref)
+    _add_native(s, 'RemoveAllTransforms', 'None', [])
+    _add_native(s, 'GetInverseTransform', 'Float', [('inPosition', 'Float[]'), ('inRotation', 'Float[]'), ('inScale', 'Float')])
+    _add_native(s, 'SetNodeDestination', 'None', [('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('isFemale', 'Bool'), ('nodeName', 'String'), ('destination', 'String')])
+    _add_native(s, 'RemoveNodeDestination', 'Bool', p_xf4)
+    _add_native(s, 'GetNodeDestination', 'String', p_xf4)
+    _add_native(s, 'GetNodeTransformNames', 'String[]', p_xf3)
+    _add_native(s, 'GetNodeTransformKeys', 'String[]', p_xf4)
+
+    # Extra Data (7)
+    p_ed4 = [('akRef', 'ObjectReference'), ('firstPerson', 'Bool'), ('nodeName', 'String'), ('key', 'String')]
+    _add_native(s, 'GetBooleanExtraData', 'Bool', p_ed4)
+    _add_native(s, 'GetIntegerExtraData', 'Int', p_ed4)
+    _add_native(s, 'GetIntegersExtraData', 'Int[]', p_ed4)
+    _add_native(s, 'GetFloatExtraData', 'Float', p_ed4)
+    _add_native(s, 'GetFloatsExtraData', 'Float[]', p_ed4)
+    _add_native(s, 'GetStringExtraData', 'String', p_ed4)
+    _add_native(s, 'GetStringsExtraData', 'String[]', p_ed4)
+
+    return _write_and_check(s, tmp_dir, allow_non_native=True)
+
+
+def build_chargen_pex(tmp_dir: Path) -> bytes:
+    s = PexScript('CharGen', parent='')
+
+    fn_ver = s.add_fn('GetScriptVersion', ret='Int', params=[], is_static=True)
+    fn_ver.ret(5)
+
+    _add_native(s, 'SaveCharacter', 'None', [('strFile', 'String')])
+    _add_native(s, 'LoadCharacterEx', 'Bool', [('akTarget', 'Actor'), ('akRace', 'Race'), ('strFile', 'String'), ('flags', 'Int')])
+    _add_native(s, 'DeleteCharacter', 'None', [('strFile', 'String')])
+    _add_native(s, 'DeleteFaceGenData', 'Int', [('akNPC', 'ActorBase')])
+    _add_native(s, 'SaveExternalCharacter', 'None', [('strFile', 'String')])
+    _add_native(s, 'LoadExternalCharacterEx', 'Bool', [('akTarget', 'Actor'), ('akRace', 'Race'), ('strFile', 'String'), ('flags', 'Int')])
+    _add_native(s, 'ClearPreset', 'Bool', [('akNPC', 'ActorBase')])
+    _add_native(s, 'ClearPresets', 'None', [])
+    _add_native(s, 'IsExternalEnabled', 'Bool', [])
+    _add_native(s, 'ExportHead', 'None', [('strFile', 'String')])
+    _add_native(s, 'ExportSlot', 'None', [('strFile', 'String')])
+    _add_native(s, 'LoadCharacterPresetEx', 'Bool', [('akTarget', 'Actor'), ('strFile', 'String'), ('hairColor', 'ColorForm'), ('flags', 'Int')])
+    _add_native(s, 'SaveCharacterPreset', 'None', [('akTarget', 'Actor'), ('strFile', 'String')])
+
+    fn_lc = s.add_fn('LoadCharacter', ret='Bool', params=[('akTarget', 'Actor'), ('akRace', 'Race'), ('strFile', 'String')], is_static=True)
+    r = fn_lc.call_static('CharGen', 'LoadCharacterEx', Ident('akTarget'), Ident('akRace'), Ident('strFile'), 0x0F, ret='Bool')
+    fn_lc.ret(r)
+
+    fn_lec = s.add_fn('LoadExternalCharacter', ret='Bool', params=[('akTarget', 'Actor'), ('akRace', 'Race'), ('strFile', 'String')], is_static=True)
+    r = fn_lec.call_static('CharGen', 'LoadExternalCharacterEx', Ident('akTarget'), Ident('akRace'), Ident('strFile'), 0x0F, ret='Bool')
+    fn_lec.ret(r)
+
+    fn_lcp = s.add_fn('LoadCharacterPreset', ret='Bool', params=[('akTarget', 'Actor'), ('strFile', 'String'), ('hairColor', 'ColorForm')], is_static=True)
+    r = fn_lcp.call_static('CharGen', 'LoadCharacterPresetEx', Ident('akTarget'), Ident('strFile'), Ident('hairColor'), 0x0F, ret='Bool')
+    fn_lcp.ret(r)
+
+    return _write_and_check(s, tmp_dir, allow_non_native=True)
+
+
 def build_pack_zip(output_zip: Path) -> Path:
     output_zip = Path(output_zip)
     output_zip.parent.mkdir(parents=True, exist_ok=True)
@@ -498,6 +714,8 @@ def build_pack_zip(output_zip: Path) -> Path:
             'Scripts/JDB.pex': build_jdb_pex(tmp),
             'Scripts/JFormDB.pex': build_jformdb_pex(tmp),
             'Scripts/JString.pex': build_jstring_pex(tmp),
+            'Scripts/NiOverride.pex': build_nioverride_pex(tmp),
+            'Scripts/CharGen.pex': build_chargen_pex(tmp),
         }
         manifest = {
             'version': PACK_VERSION,

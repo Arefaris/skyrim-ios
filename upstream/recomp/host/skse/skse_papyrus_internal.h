@@ -91,6 +91,13 @@ void skse_ctx_ret_str_arr(PapyrusCtx *ctx, const char *const *vals, uint32_t n);
 
 // Worn item lookup shared with phase 3 Actor.GetWornForm (defined in skse_papyrus_p4b.c).
 uint32_t skse_actor_get_worn_form(CPU *c, uint32_t actor, uint32_t slot_mask);
+// Player tint mask array accessors (defined in skse_papyrus_p4b.c).
+uint32_t skse_player_tint_count(void);
+uint32_t skse_player_tint_at(uint32_t idx);
+// NiNode / NiAVObject helpers (defined in skse_papyrus_p4c.c).
+uint32_t skse_ni_find_node(CPU *c, uint32_t ref, const char *name, int first_person);
+void     skse_ni_update_node(CPU *c, uint32_t node);
+void     skse_ni_apply_texture_set(CPU *c, uint32_t node, uint32_t tset);
 
 void skse_reg_papyrus_fn(CPU *c, uint32_t reg, const char *cls, const char *name,
                          int is_static, uint32_t ret_type, int nargs,

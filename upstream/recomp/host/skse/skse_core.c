@@ -34,9 +34,9 @@ static void restore_cpu_state(CPU *c, const SavedCPUState *s) {
     memcpy(c->r + 4352, &s->st0, sizeof(s->st0));
 }
 
-static uint32_t skse_call_raw(CPU *c, uint32_t fn_va, int has_ecx, uint32_t ecx_val,
-                              int has_eax, uint32_t eax_val, int nargs, const uint32_t *args,
-                              double *out_st0, uint32_t *out_edx) {
+uint32_t skse_call_raw(CPU *c, uint32_t fn_va, int has_ecx, uint32_t ecx_val,
+                       int has_eax, uint32_t eax_val, int nargs, const uint32_t *args,
+                       double *out_st0, uint32_t *out_edx) {
     if (out_edx) *out_edx = 0;
     if (!c || !MEM || !fn_va) return 0;
     SavedCPUState saved;

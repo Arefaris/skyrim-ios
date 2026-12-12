@@ -164,6 +164,9 @@ enum {
 };
 
 // Safe guest execution helpers (preserve caller CPU registers)
+uint32_t skse_call_raw(CPU *c, uint32_t fn_va, int has_ecx, uint32_t ecx_val,
+                       int has_eax, uint32_t eax_val, int nargs, const uint32_t *args,
+                       double *out_st0, uint32_t *out_edx);
 uint32_t skse_call_cdecl(CPU *c, uint32_t fn_va, int nargs, const uint32_t *args);
 uint32_t skse_call_thiscall(CPU *c, uint32_t fn_va, uint32_t this_ptr, int nargs, const uint32_t *args);
 uint32_t skse_call_thiscall_eax(CPU *c, uint32_t fn_va, uint32_t this_ptr, uint32_t eax_arg, int nargs, const uint32_t *args);

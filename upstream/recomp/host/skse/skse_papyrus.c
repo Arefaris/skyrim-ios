@@ -1846,8 +1846,11 @@ static void reg_fn(CPU *c, uint32_t reg, const char *cls, const char *name, int 
     P32(fn_obj + 0x14u, resolve_type(c, reg, ret_type));
     uint32_t params_arr = G32(fn_obj + 0x18u);
     if (params_arr && arg_types) {
-        static const char *pnames[8] = { "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "arg6", "arg7" };
-        for (int i = 0; i < nargs && i < 8; i++) {
+        static const char *pnames[12] = {
+            "arg0", "arg1", "arg2", "arg3", "arg4", "arg5",
+            "arg6", "arg7", "arg8", "arg9", "arg10", "arg11"
+        };
+        for (int i = 0; i < nargs && i < 12; i++) {
             uint32_t slot = params_arr + (uint32_t)(i * 8);
             skse_fixed_string_init(c, slot + 0u, pnames[i]);
             P32(slot + 4u, resolve_type(c, reg, arg_types[i]));

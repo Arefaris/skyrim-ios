@@ -687,6 +687,28 @@ int skse_mod_event_send(CPU *c, int32_t handle) {
     return 1;
 }
 
+void skse_events_queue_receiver_event(CPU *c, uint32_t receiver_form_ptr, const char *event_name,
+                                      int argc, const SKSEEventArg *args) {
+    if (!c || !MEM || !receiver_form_ptr || receiver_form_ptr <= 0x10000u ||
+        receiver_form_ptr >= 0xF0000000u || !event_name || !event_name[0]) {
+        return;
+    }
+    uint32_t reg = skse_get_registry();
+    if (!reg) return;
+    uint32_t policy = skse_call_vtable(c, reg, 0xB0u, 0, NULL);
+    uint32_t p_vt = policy ? G32(policy) : 0u;
+    uint32_t fn_create = p_vt ? G32(p_vt + 0x10u) : 0u;
+    if (!fn_create) return;
+
+    uint32_t ftype = (uint32_t)MEM[receiver_form_ptr + 0x12u];
+    uint32_t hi = 0u;
+    uint32_t hargs[2] = { ftype, receiver_form_ptr };
+    uint32_t lo = skse_call_raw(c, fn_create, 1, policy, 0, 0, 2, hargs, NULL, &hi);
+    uint64_t handle = ((uint64_t)hi << 32) | (uint64_t)lo;
+    if (!handle) return;
+    queue_papyrus_event(c, handle, event_name, argc, args);
+}
+
 int skse_ui_callback_send(CPU *c, int32_t handle) {
     if (!c || handle <= 0 || handle > MAX_EVENT_HANDLES) return 0;
     char menu_name[64] = "";

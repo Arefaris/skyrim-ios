@@ -1,4 +1,6 @@
 #include "skse_plugins.h"
+#include "skse_plugin_nioverride.h"
+#include "skse_plugin_chargen.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -15,6 +17,8 @@ static const PluginRegEntry kNativePlugins[] = {
     { { "mfgconsole",     "mfgConsoleFunc.dll", 1  }, "mfgConsoleFunc", "MfgFix" },
     { { "PapyrusUtil",    "PapyrusUtil.dll",    33 }, "StorageUtil",    "StorageUtil.dll" },
     { { "JContainers",    "JContainers.dll",    3  }, "JC",             "JContainers64" },
+    { { "nioverride",     "nioverride.dll",     6  }, "NiOverride",     "skee" },
+    { { "chargen",        "chargen.dll",        6  }, "CharGen",        "skee.dll" },
 };
 
 static const uint32_t kNativePluginCount = (uint32_t)(sizeof(kNativePlugins) / sizeof(kNativePlugins[0]));
@@ -51,8 +55,15 @@ void skse_register_native_plugins(CPU *c, uint32_t reg) {
     skse_register_plugin_jsonutil(c, reg);
     skse_register_plugin_miscutil(c, reg);
     skse_register_plugin_jcontainers(c, reg);
-    fprintf(stderr, "[skse-plugins] registered %u native plugins (ConsoleUtil v3, FISS v1.21, MfgConsoleFunc v1.1, PapyrusUtil v3.3, JContainers v3.3)\n",
+    skse_register_plugin_nioverride(c, reg);
+    skse_register_plugin_chargen(c, reg);
+    fprintf(stderr, "[skse-plugins] registered %u native plugins (ConsoleUtil v3, FISS v1.21, MfgConsoleFunc v1.1, PapyrusUtil v3.3, JContainers v3.3, nioverride v6, chargen v6)\n",
             kNativePluginCount);
+}
+
+void skse_register_native_plugin_scaleform(void) {
+    skse_nioverride_register_scaleform();
+    skse_chargen_register_scaleform();
 }
 
 void skse_plugins_reset(void) {
@@ -62,4 +73,6 @@ void skse_plugins_reset(void) {
     skse_plugin_jsonutil_reset();
     skse_plugin_miscutil_reset();
     skse_plugin_jcontainers_reset();
+    skse_plugin_nioverride_reset();
+    skse_plugin_chargen_reset();
 }

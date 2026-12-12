@@ -160,6 +160,12 @@ void skse_cosave_notify_save(const char *ess_host_path) {
     SKSEJson *jc = skse_jcontainers_export_json();
     if (jc) skse_json_obj_set(root, "jcontainers", jc, 0);
 
+    SKSEJson *nio = skse_nioverride_export_json();
+    if (nio) skse_json_obj_set(root, "nioverride", nio, 0);
+
+    SKSEJson *cg = skse_chargen_export_json();
+    if (cg) skse_json_obj_set(root, "chargen", cg, 0);
+
     if (skse_json_save_file(sidecar, root, 1) == 0) {
         fprintf(stderr, "[skse-cosave] saved %s\n", sidecar);
     }
@@ -173,6 +179,8 @@ void skse_cosave_notify_load(const char *ess_host_path) {
     skse_plugin_storageutil_reset();
     skse_plugin_jcontainers_reset();
     skse_plugin_actorutil_reset();
+    skse_plugin_nioverride_reset();
+    skse_plugin_chargen_reset();
 
     SKSEJson *root = skse_json_load_file(sidecar, NULL, 0u);
     if (!root) {
@@ -184,6 +192,10 @@ void skse_cosave_notify_load(const char *ess_host_path) {
         if (su) skse_storageutil_import_json(su);
         SKSEJson *jc = skse_json_obj_get(root, "jcontainers", 0);
         if (jc) skse_jcontainers_import_json(jc);
+        SKSEJson *nio = skse_json_obj_get(root, "nioverride", 0);
+        if (nio) skse_nioverride_import_json(nio);
+        SKSEJson *cg = skse_json_obj_get(root, "chargen", 0);
+        if (cg) skse_chargen_import_json(cg);
         fprintf(stderr, "[skse-cosave] loaded %s\n", sidecar);
     }
     skse_json_free(root);
