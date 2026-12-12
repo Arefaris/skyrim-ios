@@ -71,6 +71,8 @@
 #define TESV_VMIDENT_DTOR          0x00C30E90u  // __thiscall VMIdentifier ()
 #define TESV_OBJBIND_BINDOBJECT    0x00C2BCD0u  // __thiscall ObjectBindPolicy (VMIdentifier **obj_slot, uint64_t handle) RET 0xc
 #define TESV_VMUNPACK_FORM         0x008D90E0u  // __cdecl (VMValue*, VMClassRegistry*)
+#define TESV_VMUNPACK_ALIAS        0x008E8010u  // __cdecl (VMValue*, VMClassRegistry*)
+#define TESV_VMUNPACK_REFALIAS     0x008EC340u  // __cdecl (VMValue*, VMClassRegistry*)
 #define TESV_VMPACK_FORM           0x008C31B0u  // EAX=registry, __cdecl (VMValue *out, TESForm *form)
 #define TESV_VMPACK_ALIAS          0x00917010u  // EAX=registry, __cdecl (VMValue *out, BGSBaseAlias *alias)
 #define TESV_VMPACK_REFALIAS       0x008CE300u  // EAX=registry, __cdecl (VMValue *out, BGSRefAlias *alias)
@@ -182,6 +184,7 @@ void     skse_fixed_string_release(CPU *c, uint32_t fs_ptr);
 uint32_t skse_get_registry(void);
 uint32_t skse_lookup_form_by_id(CPU *c, uint32_t form_id);
 uint32_t skse_unpack_form(CPU *c, uint32_t vm_val_ptr, uint32_t registry);
+uint32_t skse_unpack_alias(CPU *c, uint32_t vm_val_ptr, uint32_t registry);
 void     skse_pack_form(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t form_ptr);
 void     skse_pack_form_typed(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t form_ptr, uint32_t form_type);
 void     skse_pack_alias(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t alias_ptr);

@@ -286,6 +286,12 @@ uint32_t skse_arr_form(PapyrusCtx *ctx, uint32_t arr, uint32_t idx) {
     return skse_unpack_form(ctx->c, e, ctx->reg);
 }
 
+uint32_t skse_arr_alias(PapyrusCtx *ctx, uint32_t arr, uint32_t idx) {
+    uint32_t e = arr_elem(arr, idx);
+    if (!e || !ctx->reg) return 0;
+    return skse_unpack_alias(ctx->c, e, ctx->reg);
+}
+
 const char *skse_arr_str(uint32_t arr, uint32_t idx) {
     uint32_t e = arr_elem(arr, idx);
     if (!e) return "";
@@ -2108,6 +2114,11 @@ float       skse_ctx_float(PapyrusCtx *ctx, int idx, float def)       { return c
 int         skse_ctx_bool(PapyrusCtx *ctx, int idx, int def)          { return ctx_bool(ctx, idx, def); }
 const char *skse_ctx_str(PapyrusCtx *ctx, int idx)                    { return ctx_str(ctx, idx); }
 uint32_t    skse_ctx_form(PapyrusCtx *ctx, int idx)                   { return ctx_form(ctx, idx); }
+uint32_t    skse_ctx_alias(PapyrusCtx *ctx, int idx) {
+    uint32_t v = ctx_raw_arg(ctx, idx);
+    if (!v || !ctx->reg) return 0;
+    return skse_unpack_alias(ctx->c, v, ctx->reg);
+}
 uint32_t    skse_ctx_self_form(PapyrusCtx *ctx)                       { return ctx_self_form(ctx); }
 uint64_t    skse_ctx_self_handle(PapyrusCtx *ctx)                     { return ctx_self_handle(ctx); }
 void skse_ctx_ret_bool(PapyrusCtx *ctx, int b)                        { ctx_ret_bool(ctx, b); }

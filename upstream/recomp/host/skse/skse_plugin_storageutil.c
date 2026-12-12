@@ -445,22 +445,23 @@ static void fn_SU_ListSet(PapyrusCtx *ctx, SUDataType t) {
     SKSEFormRef obj = ctx_obj_key(ctx, 0);
     const char *key = skse_ctx_str(ctx, 1);
     int32_t idx = skse_ctx_int(ctx, 2, 0);
-    SUListItem prev;
-    memset(&prev, 0, sizeof(prev));
+    SUListItem written;
+    memset(&written, 0, sizeof(written));
     int ok = 0;
     pthread_mutex_lock(&g_su_lock);
     SUListEntry *e = su_list_find(&g_su_lists[t], &obj, key, NULL);
     if (e && idx >= 0 && (size_t)idx < e->len) {
         ok = 1;
-        prev = e->items[idx]; // for SU_STRING, caller owns prev.s below
         if (t == SU_INT)         e->items[idx].i = skse_ctx_int(ctx, 3, 0);
         else if (t == SU_FLOAT)  e->items[idx].f = skse_ctx_float(ctx, 3, 0.0f);
-        else if (t == SU_STRING) e->items[idx].s = su_strdup(skse_ctx_str(ctx, 3));
+        else if (t == SU_STRING) { free(e->items[idx].s); e->items[idx].s = su_strdup(skse_ctx_str(ctx, 3)); }
         else                     e->items[idx].fval = skse_formref_from_ptr(skse_ctx_form(ctx, 3));
+        written = e->items[idx];
+        if (t == SU_STRING) written.s = su_strdup(written.s);
     }
     pthread_mutex_unlock(&g_su_lock);
-    ret_su_list_item(ctx, t, &prev, ok);
-    if (ok && t == SU_STRING) free(prev.s);
+    ret_su_list_item(ctx, t, &written, ok);
+    if (ok && t == SU_STRING) free(written.s);
 }
 
 static void fn_SU_ListPluck(PapyrusCtx *ctx, SUDataType t) {

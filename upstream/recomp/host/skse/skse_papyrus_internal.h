@@ -44,6 +44,7 @@ float       skse_ctx_float(PapyrusCtx *ctx, int idx, float def);
 int         skse_ctx_bool(PapyrusCtx *ctx, int idx, int def);
 const char *skse_ctx_str(PapyrusCtx *ctx, int idx);
 uint32_t    skse_ctx_form(PapyrusCtx *ctx, int idx);
+uint32_t    skse_ctx_alias(PapyrusCtx *ctx, int idx);
 uint32_t    skse_ctx_self_form(PapyrusCtx *ctx);
 uint64_t    skse_ctx_self_handle(PapyrusCtx *ctx);
 
@@ -65,6 +66,7 @@ float       skse_arr_float(uint32_t arr, uint32_t idx, float def);
 const char *skse_arr_str(uint32_t arr, uint32_t idx);
 int         skse_arr_bool(uint32_t arr, uint32_t idx, int def);
 uint32_t    skse_arr_form(PapyrusCtx *ctx, uint32_t arr, uint32_t idx);
+uint32_t    skse_arr_alias(PapyrusCtx *ctx, uint32_t arr, uint32_t idx);
 
 void skse_arr_set_int(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, int32_t val);
 void skse_arr_set_float(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, float val);

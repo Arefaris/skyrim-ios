@@ -203,6 +203,13 @@ uint32_t skse_unpack_form(CPU *c, uint32_t vm_val_ptr, uint32_t registry) {
     return skse_call_cdecl(c, TESV_VMUNPACK_FORM, 2, args);
 }
 
+uint32_t skse_unpack_alias(CPU *c, uint32_t vm_val_ptr, uint32_t registry) {
+    uint32_t args[2] = { vm_val_ptr, registry };
+    uint32_t p = skse_call_cdecl(c, TESV_VMUNPACK_ALIAS, 2, args);
+    if (!p) p = skse_call_cdecl(c, TESV_VMUNPACK_REFALIAS, 2, args);
+    return p;
+}
+
 void skse_pack_form(CPU *c, uint32_t registry, uint32_t out_vm_val_ptr, uint32_t form_ptr) {
     uint32_t args[2] = { out_vm_val_ptr, form_ptr };
     skse_call_raw(c, TESV_VMPACK_FORM, 0, 0, 1, registry, 2, args, NULL, NULL);

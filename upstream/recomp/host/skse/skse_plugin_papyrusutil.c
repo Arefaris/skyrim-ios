@@ -194,8 +194,8 @@ static PUVal pu_arg_val(PapyrusCtx *ctx, int idx, PUTypeKind kind) {
     case PU_T_FLOAT:  v.f = skse_ctx_float(ctx, idx, 0.0f); break;
     case PU_T_STRING: v.s = skse_ctx_str(ctx, idx); break;
     case PU_T_BOOL:   v.b = skse_ctx_bool(ctx, idx, 0) ? 1u : 0u; break;
+    case PU_T_ALIAS:  v.form = skse_ctx_alias(ctx, idx); break;
     case PU_T_FORM:
-    case PU_T_ALIAS:
     case PU_T_ACTOR:
     case PU_T_OBJREF: v.form = skse_ctx_form(ctx, idx); break;
     }
@@ -210,8 +210,8 @@ static PUVal pu_arr_val(PapyrusCtx *ctx, uint32_t arr, uint32_t idx, PUTypeKind 
     case PU_T_FLOAT:  v.f = skse_arr_float(arr, idx, 0.0f); break;
     case PU_T_STRING: v.s = skse_arr_str(arr, idx); break;
     case PU_T_BOOL:   v.b = skse_arr_bool(arr, idx, 0) ? 1u : 0u; break;
+    case PU_T_ALIAS:  v.form = skse_arr_alias(ctx, arr, idx); break;
     case PU_T_FORM:
-    case PU_T_ALIAS:
     case PU_T_ACTOR:
     case PU_T_OBJREF: v.form = skse_arr_form(ctx, arr, idx); break;
     }

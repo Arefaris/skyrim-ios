@@ -655,20 +655,20 @@ static void fn_JU_ListSet(PapyrusCtx *ctx, JUListType t) {
     const char *fn = skse_ctx_str(ctx, 0), *k = skse_ctx_str(ctx, 1);
     int32_t idx = skse_ctx_int(ctx, 2, 0);
     SKSEJson *nv = ju_make_list_json(ctx, t, 3);
-    SKSEJson *prev = NULL;
+    SKSEJson *ret_copy = NULL;
     pthread_mutex_lock(&g_ju_lock);
     JUDoc *d = ju_get_or_load_locked(fn, 0);
     SKSEJson *arr = d ? ju_section_arr(d, kJUListSec[t], k, 0) : NULL;
     if (arr && nv && idx >= 0 && (size_t)idx < skse_json_arr_len(arr)) {
-        prev = skse_json_clone(skse_json_arr_get(arr, (size_t)idx));
+        ret_copy = skse_json_clone(nv);
         skse_json_arr_set(arr, (size_t)idx, nv);
         nv = NULL;
         d->dirty = 1;
     }
     pthread_mutex_unlock(&g_ju_lock);
     skse_json_free(nv);
-    ju_ret_elem(ctx, t, prev, -1);
-    skse_json_free(prev);
+    ju_ret_elem(ctx, t, ret_copy, -1);
+    skse_json_free(ret_copy);
 }
 
 static void fn_JU_ListPluck(PapyrusCtx *ctx, JUListType t) {
