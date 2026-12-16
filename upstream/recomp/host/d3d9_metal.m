@@ -38,6 +38,7 @@ extern unsigned fnv_output_height(void);
 extern int fnv_display_refresh(void);
 extern int fnv_graphics_upscaler(void);
 extern int fnv_graphics_aa(void);
+__attribute__((weak)) void fnv_display_record_fps(float fps) { (void)fps; }
 
 // ---- guest object layout (mirrors d3d9.c) ---------------------------------------------------------
 #define OBJ_KIND(o) G32((o) + 8)
@@ -2856,12 +2857,18 @@ static void d3d_backend_present_impl(D3DState *s) {
 #endif
         ring_idx = (ring_idx + 1) % 3; ring_off = 0;
         // stats
-        static uint64_t t0, f0, d0;
+        static uint64_t t0, f0, d0, fps_t0, fps_f0;
         uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (!t0) t0 = now;
+        if (!fps_t0) fps_t0 = now;
         s->frames++;
         { static uint64_t prev_draws; input_frame_draws(s->draws - prev_draws); prev_draws = s->draws; }
         input_script_tick(s->frames);
+        if (now - fps_t0 >= 500000000ull) {
+            double fsec = (double)(now - fps_t0) / 1e9;
+            fnv_display_record_fps((float)((double)(s->frames - fps_f0) / fsec));
+            fps_t0 = now; fps_f0 = s->frames;
+        }
         if (now - t0 >= 2000000000ull) {
             double sec = (double)(now - t0) / 1e9;
             fprintf(stderr, "[metal] frame %llu: %.1f fps, %.0f draws/frame (%.0f rendered), %lu pipelines, ff-skipped %llu\n",

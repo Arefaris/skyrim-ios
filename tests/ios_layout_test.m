@@ -37,7 +37,8 @@ static int g_padCalls; static uint16_t g_padMask; static int g_padDown;
 void fnv_pad_button(uint16_t mask, int down) { g_padMask = mask; g_padDown = down; g_padCalls++; }
 void fnv_pad_trigger(int right, int down) { (void)right; (void)down; g_padCalls++; }
 void fnv_pad_reset(void) {}
-static int g_menuDepth = -1, g_worldLoaded = -1, g_journalOpen = -1, g_loadScreen = -1;
+void fnv_pad_reset_touch(void) {}
+static int g_menuDepth = -1, g_worldLoaded = -1, g_journalOpen = -1, g_loadScreen = -1, g_raceSexOpen = 0;
 void input_key(int dik, int down) { (void)dik; (void)down; }
 int fnv_menu_depth(void) { return g_menuDepth; }
 int fnv_world_loaded(void) { return g_worldLoaded; }
@@ -46,6 +47,7 @@ int fnv_journal_open(void) { return g_journalOpen; }
 int fnv_dialogue_open(void) { return -1; }
 int fnv_text_input_wanted(void) { return -1; }
 int fnv_load_screen(int depth, int world) { (void)depth; (void)world; return g_loadScreen; }
+int fnv_racesex_open(void) { return g_raceSexOpen; }
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d  ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -1351,6 +1353,57 @@ static void TestJournalSwitchImmediate(void) {
     g_menuDepth = -1; g_worldLoaded = -1; g_journalOpen = -1; g_loadScreen = -1;
 }
 
+static void TestRaceSexMenuAndControlsHidden(void) {
+    FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
+    CGRect b = kScreens[0].b; UIEdgeInsets in = kScreens[0].in;
+    TestOverlay *v = OpenOverlay(b, in, 62);
+
+    // Settle on Frontend first, then even while g_worldLoaded=0 and g_loadScreen=1, opening RaceSex Menu immediately forces FNVModeMenu and captions X -> "Done".
+    g_worldLoaded = 0; g_menuDepth = 0; g_journalOpen = 0; g_loadScreen = 0; g_raceSexOpen = 0;
+    for (int t = 0; t < 4; t++) Call1(v, @"onTick", nil);
+    CHECK([Peek(v, @"_gameMode") unsignedCharValue] == FNVModeFrontend, "setup frontend");
+
+    g_loadScreen = 1;
+    g_raceSexOpen = 1;
+    for (int t = 0; t < 4; t++) Call1(v, @"onTick", nil);
+    [v layoutIfNeeded];
+    CHECK([Peek(v, @"_gameMode") unsignedCharValue] == FNVModeMenu,
+          "RaceSex Menu did not switch immediately to FNVModeMenu (got %d)", [Peek(v, @"_gameMode") intValue]);
+
+    UIView *xView = nil;
+    for (UIView *c in (NSArray *)Peek(v, @"_controls")) {
+        NSInteger idx = [[c valueForKey:@"index"] integerValue];
+        if (!strcmp(kFNVControls[idx].id, "xbutton")) { xView = c; break; }
+    }
+    CHECK(xView != nil && !xView.hidden && [[[xView valueForKey:@"caption"] text] isEqualToString:@"Done"],
+          "RaceSex Menu xbutton expected visible 'Done', got hidden=%d text=%s",
+          xView ? xView.hidden : -1, xView ? [[xView valueForKey:@"caption"] text].UTF8String : "(null)");
+
+    g_raceSexOpen = 0; g_worldLoaded = 1; g_menuDepth = 1; g_loadScreen = 0;
+    for (int t = 0; t < 4; t++) Call1(v, @"onTick", nil);
+    [v layoutIfNeeded];
+    CHECK(xView != nil && !xView.hidden && [[[xView valueForKey:@"caption"] text] isEqualToString:@"X"],
+          "normal menu xbutton did not revert to 'X'");
+
+    // controlsHidden hides every control and stick visual while keeping v.hidden == NO for UIKeyInput.
+    v.controlsHidden = YES;
+    [v layoutIfNeeded];
+    CHECK(!v.hidden && !v.userInteractionEnabled, "controlsHidden should disable touches without hiding view");
+    for (UIView *c in (NSArray *)Peek(v, @"_controls")) {
+        CHECK(c.hidden, "control view remained visible when controlsHidden=YES");
+    }
+    CHECK([Peek(v, @"_stickRing") isHidden] && [Peek(v, @"_stickThumb") isHidden],
+          "stick views remained visible when controlsHidden=YES");
+
+    v.controlsHidden = NO;
+    [v layoutIfNeeded];
+    CHECK(!v.hidden && v.userInteractionEnabled, "controlsHidden=NO did not re-enable interaction");
+    CHECK(![Peek(v, @"_stickRing") isHidden] && ![Peek(v, @"_stickThumb") isHidden],
+          "stick views stayed hidden after controlsHidden=NO");
+
+    g_menuDepth = -1; g_worldLoaded = -1; g_journalOpen = -1; g_loadScreen = -1; g_raceSexOpen = 0;
+}
+
 static NSString *Slurp(NSString *p) {
     return [NSString stringWithContentsOfFile:p encoding:NSISOLatin1StringEncoding error:NULL];
 }
@@ -2555,6 +2608,36 @@ static void TestSettingsScreen(void) {
     [NSFileManager.defaultManager removeItemAtPath:f.dir error:NULL];
 }
 
+static void TestFPSCounterAndControllerDetection(void) {
+    FNVSettings *s = FNVSettings.shared;
+    CHECK(FNVSettingsControllerDetectionWired == YES, "FNVSettingsControllerDetectionWired should be YES");
+    CHECK(!s.showFPSCounter, "showFPSCounter should default to NO");
+
+    s.showFPSCounter = YES;
+    CHECK([[NSUserDefaults.standardUserDefaults objectForKey:@"fnv.settings.showFPSCounter"] boolValue],
+          "showFPSCounter not persisted");
+    fnv_display_record_fps(59.4f);
+    CHECK(fabsf(fnv_current_fps() - 59.4f) < 0.11f, "fnv_current_fps mismatch: %.2f", fnv_current_fps());
+
+    UITableView *inGame = OpenScreen([[FNVSettingsViewController alloc] initWithMode:FNVSettingsModeInGame]);
+    UITableViewCell *fpsRow = CellTitled(inGame, @"FPS counter");
+    CHECK(fpsRow != nil && [[fpsRow valueForKey:@"segments"] selectedSegmentIndex] == 1,
+          "in-game FPS counter row missing or not On");
+    UITableViewCell *visRow = CellTitled(inGame, @"On-screen controls");
+    CHECK(visRow != nil && ![Text(visRow, @"noteLabel") containsString:@"not built yet"],
+          "Automatic controller note still claims support is not built: %s",
+          Text(visRow, @"noteLabel").UTF8String);
+
+    UITableView *launcher = OpenScreen([[FNVSettingsViewController alloc] initWithMode:FNVSettingsModeLauncher]);
+    CHECK(CellTitled(launcher, @"FPS counter") != nil, "launcher FPS counter row missing");
+
+    [s resetLiveRenderingSettings];
+    CHECK(!s.showFPSCounter, "resetLiveRenderingSettings did not reset showFPSCounter");
+    s.showFPSCounter = YES;
+    [s resetGraphicsSettings];
+    CHECK(!s.showFPSCounter, "resetGraphicsSettings did not reset showFPSCounter");
+}
+
 static void TestGameGraphics(void) {
     TestIniPrimitives();
     RunGraphicsSuite(@"fixture", nil);
@@ -2593,9 +2676,11 @@ int main(void) {
         TestEditorChromeFollowsTheLayout();
         TestEditorMovesTheStick();
         TestJournalSwitchImmediate();
+        TestRaceSexMenuAndControlsHidden();
         TestRenderSizeMatchesDisplay();
         TestSettingsAndIni();
         TestGameGraphics();
+        TestFPSCounterAndControllerDetection();
         [NSUserDefaults.standardUserDefaults removePersistentDomainForName:domain];
     }
     if (failures) { printf("%d failure(s)\n", failures); return 1; }

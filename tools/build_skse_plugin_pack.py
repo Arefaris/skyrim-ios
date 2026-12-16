@@ -43,8 +43,8 @@ if str(ROOT / 'tools') not in sys.path:
 import papyrus_pex
 from pex_asm import PexScript, Ident
 
-PACK_VERSION = '3.1'
-PACK_PLUGINS = ['ConsoleUtil', 'FISS', 'MfgConsoleFunc', 'PapyrusUtil', 'JContainers', 'NiOverride', 'CharGen']
+PACK_VERSION = '2.1'
+PACK_PLUGINS = ['ConsoleUtil', 'FISS', 'MfgConsoleFunc', 'PapyrusUtil', 'JContainers']
 
 
 def _sub(tag: str, payload: bytes) -> bytes:
@@ -742,8 +742,6 @@ def build_pack_zip(output_zip: Path) -> Path:
             'Scripts/JDB.pex': build_jdb_pex(tmp),
             'Scripts/JFormDB.pex': build_jformdb_pex(tmp),
             'Scripts/JString.pex': build_jstring_pex(tmp),
-            'Scripts/NiOverride.pex': build_nioverride_pex(tmp),
-            'Scripts/CharGen.pex': build_chargen_pex(tmp),
         }
         manifest = {
             'version': PACK_VERSION,

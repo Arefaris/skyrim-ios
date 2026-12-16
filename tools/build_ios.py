@@ -96,7 +96,7 @@ def main():
             (args.cache/'manifest.json').unlink(missing_ok=True)
             print('object cache: cleared, the key has changed',flush=True)
     name = 'FNVShimProbe' if probe else 'SKYgame'
-    sources = [I/'FNVApp.m',I/'FNVGameplayTouchView.m',I/'FNVPad.c',I/'FNVDisplay.c',H/'d3d9_metal.m']
+    sources = [I/'FNVApp.m',I/'FNVGameplayTouchView.m',I/'FNVGameController.m',I/'FNVPad.c',I/'FNVDisplay.c',H/'d3d9_metal.m']
     sources += [I/f for f in ('FNVSettings.m','FNVGameGraphics.m','FNVSettingsCoordinator.m','FNVSettingsViewController.m','FNVLayoutStore.m','FNVLayoutEditorController.m','FNVLayoutProfiles.m')]
     if probe:
         sources += [I/'FNVProbe.c', I/'ProbeRuntime.c']
@@ -127,7 +127,8 @@ def main():
         # iOS does not grant, so it is left out; rt_dispatch.c's weak rt_fallback traps instead.
         sources += [f for f in H.glob('*.c') if f.name not in ('d3d9_null.c', 'fallback.c')]
         if (H / 'skse').is_dir():
-            sources += sorted((H / 'skse').glob('*.c'))
+            sources += sorted(f for f in (H / 'skse').glob('*.c')
+                              if f.name not in ('skse_plugin_nioverride.c', 'skse_plugin_chargen.c'))
         sources += [H/'dshow.m',R/'rt_dispatch.c']
         if not host_check:
             sources += [args.generated/'table.c',args.generated/'stubs.c']
@@ -238,7 +239,7 @@ def main():
         if host_check:
             print(f'PASS: compiled {len(objects)} public game-host sources; no game inputs or package')
             return
-        frameworks=['Foundation','UIKit','Metal','MetalFX','QuartzCore','CoreGraphics','CoreImage','AVFoundation','CoreVideo','CoreMedia','ImageIO','UniformTypeIdentifiers','Security']
+        frameworks=['Foundation','UIKit','Metal','MetalFX','QuartzCore','CoreGraphics','CoreImage','AVFoundation','CoreVideo','CoreMedia','ImageIO','UniformTypeIdentifiers','Security','GameController']
         if not probe: frameworks.append('WebKit')
         libraries=[str(codec/'lib'/('lib'+n+'.a')) for n in ['vorbisfile','vorbis','ogg']] if codec else []
         if ffmpeg:libraries+=[str(ffmpeg/'lib'/('lib'+n+'.a')) for n in ['avcodec','swresample','avutil']]
@@ -279,7 +280,9 @@ def main():
         if codec:shutil.copytree(codec/'licenses',app/'Licenses')
         info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable=name,CFBundleName=name,CFBundleDisplayName=name,
                   CFBundleIdentifier='dev.fnvshim.'+args.target,CFBundlePackageType='APPL',CFBundleVersion=os.environ.get('GITHUB_RUN_NUMBER','1'),
-                  CFBundleShortVersionString='0.1',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='18.0',
+                  CFBundleShortVersionString='0.2',CFBundleInfoDictionaryVersion='6.0',MinimumOSVersion='18.0',
+                  GCSupportedGameControllers=[{'ProfileName':'ExtendedGamepad'}],
+                  GCSupportsControllerUserInteraction=True,
                   CFBundleSupportedPlatforms=['iPhoneOS'],UIDeviceFamily=[1,2],LSRequiresIPhoneOS=True,
                   UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,UILaunchScreen={},
                   UISupportedInterfaceOrientations=['UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'],

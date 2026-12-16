@@ -2,6 +2,7 @@
 #import <TargetConditionals.h>
 #import "FNVSurface.h"
 #import "FNVGameplayTouchView.h"
+#import "FNVGameController.h"
 #import "FNVPad.h"
 #import "FNVSettings.h"
 #include "FNVDisplay.h"
@@ -275,6 +276,7 @@ static uint16_t fnv_key_button(long code) {
     [view addSubview:self.touch];
     vc.touch = self.touch;
     FNVSettingsInstall(vc, self.touch);
+    [[FNVGameController shared] start];
     self.status = [UILabel new];
     self.status.numberOfLines = 0; self.status.textColor = UIColor.whiteColor;
     self.status.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.5];
@@ -522,6 +524,8 @@ static uint16_t fnv_key_button(long code) {
 - (void)sceneWillResignActive:(UIScene *)scene {
     if (self.gameStarted) {
         [self.touch resetTouches];
+        fnv_pad_reset();
+        [[FNVGameController shared] setPaused:YES];
 #ifndef FNV_PROBE
         fnv_media_active(0);
         for (int i=0; i<2; ++i) input_mouse_button(i, 0);
@@ -544,6 +548,9 @@ static uint16_t fnv_key_button(long code) {
     }
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+    if (self.gameStarted) {
+        [[FNVGameController shared] setPaused:NO];
+    }
 #ifndef FNV_PROBE
     if (self.gameStarted) fnv_media_active(1);
 #endif
@@ -652,10 +659,28 @@ static int runHeadlessCatalyst(void) {
     thread.stackSize = 8 * 1024 * 1024;
     [thread start];
 
+    const char *ovProbeEnv = getenv("FNV_OVERLAY_PROBE");
+    BOOL ovProbe = ovProbeEnv && ovProbeEnv[0] && strcmp(ovProbeEnv, "0") != 0;
+    int lastD = -99, lastW = -99, lastM = -99, lastH = -99, lastR = -99;
+
     while (dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) != 0) {
         @autoreleasepool {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+            if (ovProbe) {
+                int d = fnv_menu_depth(), w = fnv_world_loaded();
+                int m = fnv_menu_is_open("Main Menu"), h = fnv_menu_is_open("HUD Menu"), r = fnv_racesex_open();
+                if (d != lastD || w != lastW || m != lastM || h != lastH || r != lastR) {
+                    lastD = d; lastW = w; lastM = m; lastH = h; lastR = r;
+                    fprintf(stderr, "[overlay-probe] depth=%d world=%d main=%d hud=%d racesex=%d fps=%.1f\n",
+                            d, w, m, h, r, fnv_current_fps());
+                }
+            }
         }
+    }
+    if (ovProbe) {
+        fprintf(stderr, "[overlay-probe] exit depth=%d world=%d main=%d hud=%d racesex=%d fps=%.1f\n",
+                fnv_menu_depth(), fnv_world_loaded(), fnv_menu_is_open("Main Menu"),
+                fnv_menu_is_open("HUD Menu"), fnv_racesex_open(), fnv_current_fps());
     }
     return gameRc;
 }

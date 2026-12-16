@@ -30,13 +30,16 @@ A native `arm64` iOS and iPadOS port of **The Elder Scrolls V: Skyrim** (32-bit 
 - **One-Time Shader Precompilation & Sharded `MTLBinaryArchive` Pipeline Cache:**
   - At first launch, **Optimizing Shaders** extracts all unique DX9 shaders (`6,659` unique shaders across `Skyrim - Shaders.bsa`) and compiles them in parallel into Metal's system source cache (with a progress bar and **Skip for Now** button).
   - Pipelines are built synchronously on first sight (eliminating missing/popping geometry) and persisted across sessions into write-once **sharded `MTLBinaryArchive` files** (`UserDocuments/pipelines_cache/*.metallib`) when the app enters the background.
-- **MetalFX Spatial Upscaling & Full Graphics Settings:**
-  - Built-in **Graphics Settings** screen in both the launcher and in-game pause overlay: render scale slider, **MetalFX** spatial upscaler or native scaling, anti-aliasing (`Off`, `FXAA`, `SMAA`), camera sensitivity, and direct `SkyrimPrefs.ini` controls (`Low`–`Very High` presets, texture detail, shadow resolution, shadow distance, anisotropic filtering, object/grass draw distances) — exposing settings Skyrim does not have an in-game menu for.
-- **Customizable Touch Controls & Automatic Context Switching:**
+- **MetalFX Spatial Upscaling, FPS Counter & Full Graphics Settings:**
+  - Built-in **Graphics Settings** screen in both the launcher and in-game pause overlay: render scale slider, **MetalFX** spatial upscaler or native scaling, anti-aliasing (`Off`, `FXAA`, `SMAA`), optional live **FPS counter** badge (`Off`/`On`), camera sensitivity, and direct `SkyrimPrefs.ini` controls (`Low`–`Very High` presets, texture detail, shadow resolution, shadow distance, anisotropic filtering, object/grass draw distances) — exposing settings Skyrim does not have an in-game menu for.
+- **Physical Controller Support, Customizable Touch Controls & Automatic Context Switching:**
+  - Full **MFi / Xbox / PlayStation / DualSense** gamepad support via `GameController.framework` (`FNVGameController.m`) alongside touch controls: automatically hides touch controls when set to **Automatic** while keeping on-screen keyboard input working for character naming and console.
   - Floating analog movement stick whose stick origin and touch activation zone can be moved **independently** in the layout editor.
   - Drag, resize, and hide any control with separate saved layouts for **gameplay** and **menus/journal**.
-  - Automatic game-state detection switches instantly between gameplay, menus, journal, dialogue, lockpicking/loading screens, and native iOS text entry (character naming / console).
+  - Automatic game-state detection via `MenuManager` + draw-count/flag tracking switches cleanly between gameplay, menus, journal, `RaceSex Menu` (`Done`), dialogue, loading screens, and native iOS text entry (character naming / console).
   - Ships per-device default control profiles (`ios/FNVLayoutProfiles.m`).
+- **Built-In SKSE 1.7.3 Runtime & Native Plugin Pack:**
+  - Built-in clean-room **SKSE 1.7.3** runtime (789+ Papyrus natives + Scaleform/cosave/event bridges) and 1-tap **Native Plugin Pack** (`PapyrusUtil`, `JContainers`, `ConsoleUtil`, `FISS`, `Mfg Console`) with zero JIT or external DLL injection.
 - **Steam Cloud Save Sync with Conflict Protection:**
   - Passwordless **Steam QR sign-in** backed by the iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) — saves survive deleting or reinstalling the IPA.
   - Configurable sync cap (autosaves/quicksaves + latest `3`, `5`, `10`, or `All` manual `.ess` saves) so tens of gigabytes of PC saves do not fill mobile storage.
@@ -132,8 +135,8 @@ python3 tools/verify_ipa.py build/SKYgame.ipa --target game
 
 ## Touch Controls & Settings
 
-- **Movement & Camera:** Left-side floating analog stick; right-half drag looks around; contextual main button adapts to gameplay and prompts.
-- **Customization:** Open **Settings → Edit Layout** (available in the launcher and over any in-game menu) to drag, resize, reset, or hide buttons. Gameplay and Menu/Journal layouts are edited independently, and the **movement stick** and **stick activation zone** can be positioned separately.
+- **Movement, Camera & Controllers:** Left-side floating analog stick; right-half drag looks around; contextual main button adapts to gameplay and prompts; hardware MFi/Xbox/PlayStation controllers via `GameController.framework` work automatically (touch controls auto-hide under **On-screen controls: Automatic**).
+- **Customization & Diagnostics:** Open **Settings** (in the launcher or over any in-game menu) to adjust graphics, toggle the live **FPS counter** badge, switch **On-screen controls** (`Automatic` / `Always` / `Never`), or tap **Edit Control Layout…** to drag, resize, reset, or hide buttons. Gameplay and Menu/Journal layouts are edited independently, and the **movement stick** and **stick activation zone** can be positioned separately.
 - **Documentation:** [`docs/TOUCH-CONTROLS.md`](docs/TOUCH-CONTROLS.md), [`docs/TOUCH-SETTINGS.md`](docs/TOUCH-SETTINGS.md), [`docs/TOUCH-DESIGN.md`](docs/TOUCH-DESIGN.md).
 
 ---

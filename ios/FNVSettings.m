@@ -6,7 +6,7 @@
 #include <stdio.h>
 
 NSNotificationName const FNVSettingsDidChangeNotification = @"FNVSettingsDidChange";
-const BOOL FNVSettingsControllerDetectionWired = NO;
+const BOOL FNVSettingsControllerDetectionWired = YES;
 
 // One prefix for everything this screen stores, so a defaults dump shows at a glance what
 // belongs to it and a reset can be as blunt as "remove every key that starts with this".
@@ -55,6 +55,7 @@ static CGFloat DefaultControlScale(void) {
     _upscaler = [self integer:KEY("upscaler") fallback:1 from:ud] ? 1 : 0;
     NSInteger aa = [self integer:KEY("antiAliasing") fallback:0 from:ud];
     _antiAliasing = (aa >= 0 && aa <= 2) ? aa : 0;
+    _showFPSCounter = [self integer:KEY("showFPSCounter") fallback:0 from:ud] != 0;
     _controlScale = Clamp([self real:KEY("controlScale") fallback:DefaultControlScale() from:ud],
                           FNVSettings.controlScaleMin, FNVSettings.controlScaleMax);
     _controlOpacity = Clamp([self real:KEY("controlOpacity") fallback:1.0 from:ud],
@@ -120,6 +121,12 @@ static CGFloat DefaultControlScale(void) {
     [self applyGraphics];
     [self changedKey:KEY("antiAliasing") value:@(aa)];
 }
+- (void)setShowFPSCounter:(BOOL)show {
+    BOOL next = show ? YES : NO;
+    if (next == _showFPSCounter) return;
+    _showFPSCounter = next;
+    [self changedKey:KEY("showFPSCounter") value:@(next)];
+}
 
 // --- Controls -------------------------------------------------------------------------------
 - (void)setControlScale:(CGFloat)v {
@@ -174,10 +181,10 @@ static CGFloat DefaultControlScale(void) {
     self.movementRadius = 62.0; self.controlsVisibility = FNVControlsAutomatic;
 }
 - (void)resetGraphicsSettings {
-    self.renderScalePct = 65; self.upscaler = 1; self.antiAliasing = 0;
+    self.renderScalePct = 65; self.upscaler = 1; self.antiAliasing = 0; self.showFPSCounter = NO;
 }
 - (void)resetLiveRenderingSettings {
-    self.upscaler = 1; self.antiAliasing = 0;
+    self.upscaler = 1; self.antiAliasing = 0; self.showFPSCounter = NO;
 }
 
 // Same rounding as fnv_display_configure_scaled, which cannot be called to ask: it mutates the

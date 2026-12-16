@@ -3,6 +3,7 @@
 #import "FNVLayoutEditorController.h"
 #import "FNVLayoutStore.h"
 #import "FNVGameplayTouchView.h"
+#include "FNVDisplay.h"
 
 // Glue between the settings screens and the running game. It owns the Settings button, applies
 // the saved settings to the overlay, and decides when the overlay is on screen at all. It
@@ -43,6 +44,9 @@ static const NSTimeInterval kPollInterval = 0.1;
     __weak UIViewController *_host;
     __weak FNVGameplayTouchView *_touch;
     UIButton *_entry;
+    UIView *_fpsBadge;
+    UILabel *_fpsLabel;
+    int _fpsTicks;
     NSTimer *_poll;
     BOOL _presented;        // the settings sheet or the editor is up
     BOOL _editing;          // the editor is up, and the real overlay must stay hidden
@@ -53,6 +57,7 @@ static const NSTimeInterval kPollInterval = 0.1;
     if (!self) return self;
     _host = host; _touch = touch;
     [self buildEntry];
+    [self buildFPSBadge];
     [self applySettings];
 
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -96,6 +101,51 @@ static const NSTimeInterval kPollInterval = 0.1;
     ]];
 }
 
+- (void)buildFPSBadge {
+    UIViewController *host = _host;
+    _fpsBadge = [UIView new];
+    _fpsBadge.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.48];
+    _fpsBadge.layer.cornerRadius = 11;
+    _fpsBadge.layer.borderWidth = 1.0;
+    _fpsBadge.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.32].CGColor;
+    _fpsBadge.clipsToBounds = YES;
+    _fpsBadge.userInteractionEnabled = NO;
+    _fpsBadge.hidden = YES;
+    _fpsBadge.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _fpsLabel = [UILabel new];
+    _fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+    _fpsLabel.textColor = UIColor.whiteColor;
+    _fpsLabel.text = @"-- FPS";
+    _fpsLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_fpsBadge addSubview:_fpsLabel];
+    [host.view addSubview:_fpsBadge];
+
+    UILayoutGuide *g = host.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_fpsLabel.leadingAnchor constraintEqualToAnchor:_fpsBadge.leadingAnchor constant:9],
+        [_fpsLabel.trailingAnchor constraintEqualToAnchor:_fpsBadge.trailingAnchor constant:-9],
+        [_fpsLabel.topAnchor constraintEqualToAnchor:_fpsBadge.topAnchor constant:3],
+        [_fpsLabel.bottomAnchor constraintEqualToAnchor:_fpsBadge.bottomAnchor constant:-3],
+        [_fpsBadge.topAnchor constraintEqualToAnchor:g.topAnchor constant:12],
+        [_fpsBadge.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:12],
+        [_fpsBadge.heightAnchor constraintEqualToConstant:24],
+    ]];
+}
+
+- (void)refreshFPSLabel {
+    float fps = fnv_current_fps();
+    if (fps > 0.05f) {
+        _fpsLabel.text = [NSString stringWithFormat:@"%.0f FPS", fps];
+        _fpsLabel.textColor = fps >= 50.0f ? [UIColor colorWithRed:0.45 green:0.95 blue:0.55 alpha:1.0]
+                           : (fps >= 30.0f ? [UIColor colorWithRed:0.98 green:0.84 blue:0.35 alpha:1.0]
+                                           : [UIColor colorWithRed:0.98 green:0.52 blue:0.35 alpha:1.0]);
+    } else {
+        _fpsLabel.text = @"-- FPS";
+        _fpsLabel.textColor = UIColor.whiteColor;
+    }
+}
+
 // ---- applying -----------------------------------------------------------------------------
 - (void)applySettings {
     FNVGameplayTouchView *t = _touch; FNVSettings *s = FNVSettings.shared;
@@ -113,15 +163,21 @@ static const NSTimeInterval kPollInterval = 0.1;
 - (void)tick {
     FNVGameplayTouchView *t = _touch;
     if (!t) return;
-    // The overlay is hidden, not just faded: a hidden view takes no touches, so with the
-    // controls off a finger on the glass sends nothing to the game. Its own frame tick keeps
-    // running, so the menu state below stays current while it is out of sight.
+    // Hide only the visual controls & touch handling, NOT the view itself: keeping `t.hidden = NO`
+    // allows FNVGameplayTouchView (UIKeyInput) to remain first responder when a hardware controller
+    // is connected and the user opens a text field (console, character naming, item rename).
     BOOL want = FNVSettings.shared.overlayWanted && !_editing;
-    if (t.hidden == want) {
-        t.hidden = !want;
-        if (!want) [t resetTouches];     // nothing may stay held down behind a hidden overlay
-    }
+    t.controlsHidden = !want;
     _entry.hidden = !(t.isMenuOpen && !_presented);
+
+    BOOL showFPS = FNVSettings.shared.showFPSCounter && !_editing;
+    if (_fpsBadge.hidden == showFPS) {
+        _fpsBadge.hidden = !showFPS;
+        _fpsTicks = 0;
+        if (showFPS) [self refreshFPSLabel];
+    } else if (showFPS && (++_fpsTicks % 5) == 0) {
+        [self refreshFPSLabel];
+    }
 }
 
 // ---- presenting ---------------------------------------------------------------------------

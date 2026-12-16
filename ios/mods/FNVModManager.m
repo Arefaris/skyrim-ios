@@ -1015,14 +1015,13 @@ static BOOL DirectoryHasSKSEScriptPex(NSURL *dataRootURL) {
         names = [NSSet setWithObjects:
                  @"consoleutil.dll", @"fiss.dll", @"mfgconsolefunc.dll",
                  @"papyrusutil.dll", @"storageutil.dll", @"jcontainers.dll",
-                 @"nioverride.dll", @"chargen.dll", @"skee.dll",
                  nil];
     });
     return names;
 }
 
 + (NSString *)bundledSKSEPluginPackVersion {
-    return @"3.1";
+    return @"2.1";
 }
 
 + (nullable NSURL *)bundledSKSEPluginPackURL {
@@ -1050,9 +1049,7 @@ static BOOL DirectoryHasSKSEScriptPex(NSURL *dataRootURL) {
             [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JValue.pex"].path] &&
             [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JMap.pex"].path] &&
             [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JArray.pex"].path] &&
-            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JDB.pex"].path] &&
-            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/NiOverride.pex"].path] &&
-            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/CharGen.pex"].path]) {
+            [fm fileExistsAtPath:[dir URLByAppendingPathComponent:@"Scripts/JDB.pex"].path]) {
             return YES;
         }
     }

@@ -1,4 +1,5 @@
 #include "FNVDisplay.h"
+#include <math.h>
 
 // Configured on the UI thread before the guest starts.
 //
@@ -9,6 +10,7 @@
 static unsigned width = 1280, height = 720, client_width = 1280, client_height = 720;
 static unsigned output_width = 0, output_height = 0;
 static int display_refresh_hz = 60;
+static uint32_t current_fps_tenths = 0;
 static int graphics_upscaler = 1; // 0 = Bilinear, 1 = MetalFX Spatial
 static int graphics_aa = 0;       // 0 = Off, 1 = SMAA, 2 = FXAA
 
@@ -58,6 +60,16 @@ unsigned fnv_client_height(void) { return client_height; }
 
 void fnv_display_set_refresh(int hz) { if (hz > 0) display_refresh_hz = hz; }
 int fnv_display_refresh(void) { return display_refresh_hz; }
+
+void fnv_display_record_fps(float fps) {
+    if (!(fps >= 0.0f) || isinf(fps) || isnan(fps)) return;
+    float clamped = fps > 999.9f ? 999.9f : fps;
+    __atomic_store_n(&current_fps_tenths, (uint32_t)lroundf(clamped * 10.0f), __ATOMIC_RELAXED);
+}
+
+float fnv_current_fps(void) {
+    return (float)__atomic_load_n(&current_fps_tenths, __ATOMIC_RELAXED) / 10.0f;
+}
 
 void fnv_graphics_configure(int upscaler, int aa) {
     graphics_upscaler = upscaler;

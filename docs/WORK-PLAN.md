@@ -1028,5 +1028,23 @@ with the reason beside them, and `tools/translate/README.md` says it too. The sh
 
 **Found there while looking, not fixed:** `macos/FNVApp.m`'s `applyIniSettings` writes the last section
 without a final newline and splits CRLF text on both characters, and the host's `WritePrivateProfileStringA`
-appends to an unterminated last line without a terminator. The Mac's own `SkyrimPrefs.ini` shows both: a blank
+append to an unterminated last line without a terminator. The Mac's own `SkyrimPrefs.ini` shows both: a blank
 line after most lines, and `bReflectSky=0iWaterReflectHeight=512` where two lines belong.
+
+---
+
+## 15. RaceMenu (`NiOverride` & `CharGen`) — deferred past v0.2
+
+**Status:** Excluded from the shipping `v0.2` build while keeping the clean-room source code on disk.
+
+**What is already built (retained in repo):**
+- `upstream/recomp/host/skse/skse_plugin_nioverride.{c,h}` and `upstream/recomp/host/skse/skse_plugin_chargen.{c,h}`: clean-room `NiOverride` v6 (157 Papyrus natives, node/armor/weapon/skin overrides, overlays, body morphs, transforms, extra data, dye colors, Scaleform plugin) and `CharGen` v6 (`.jslot`/`.slot` presets, Scaleform plugin).
+- Cosave hooks (`skse_cosave.c`), plugin pack generator helpers (`tools/build_skse_plugin_pack.py`), and headless unit tests (`tests/skse_test.c`, `#ifdef SKSE_ENABLE_RACEMENU`).
+
+**Why it was deferred from v0.2:**
+- On-device testing with real RaceMenu (`RaceMenu.esp` / `RaceMenuPlugin.esp` + `SkyUI`) hit runtime errors/compat gaps that need focused debugging in the real `RaceSex Menu` environment before bundling as supported.
+
+**What remains for a follow-up release:**
+1. Diagnose and fix the device RaceMenu runtime error(s) (Scaleform `RaceMenuBase` / `RaceMenu.swf` lifecycle, `NiOverride`/`CharGen` init order, `NiNode` / `NiAVObject` / `FaceGen` guest struct bindings, and `CharGen` preset/slider integration).
+2. Verify end-to-end with real RaceMenu 3.4.5 installed on Mac and iOS without warnings or missing features.
+3. Re-enable `skse_plugin_nioverride.c` and `skse_plugin_chargen.c` in `tools/build_ios.py`, `skse_plugins.c`, `skse_cosave.c`, `tools/build_skse_plugin_pack.py`, `ios/mods/FNVModManager.m`, `ios/mods/FNVModOrganizerViewController.m`, and `tests/`.

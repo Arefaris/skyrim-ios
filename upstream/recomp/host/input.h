@@ -46,3 +46,6 @@ int fnv_load_screen(int depth, int world);
 // 1 while a conversation is on screen, -1 if unknown. Also 1 on the main menu, so ask it only
 // with a world loaded and no menu holding input.
 int fnv_dialogue_open(void);
+// 1 when MenuManager's menuTable has `menu_name` instantiated and open (flag 0x40), 0 otherwise.
+int fnv_menu_is_open(const char *menu_name);
+int fnv_racesex_open(void);

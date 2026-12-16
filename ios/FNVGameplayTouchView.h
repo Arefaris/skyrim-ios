@@ -7,6 +7,7 @@
 @property (nonatomic) CGFloat movementRadius;  // UIKit points; the stick's own size in the layout editor multiplies it
 @property (nonatomic) CGFloat controlScale;    // size and spacing of the on-screen controls
 @property (nonatomic) CGFloat controlOpacity;
+@property (nonatomic) BOOL controlsHidden;     // hides touch subviews without hiding the UIKeyInput view itself
 - (void)resetTouches;
 
 // Hardware keyboard, used by the Mac debug build; -1..1 on each axis.

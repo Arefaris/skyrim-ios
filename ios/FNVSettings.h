@@ -71,6 +71,7 @@ extern const BOOL FNVSettingsControllerDetectionWired;
 @property (nonatomic) NSInteger renderScalePct;      // 50..100, steps of 5; applies next launch
 @property (nonatomic) NSInteger upscaler;            // 0 Bilinear, 1 MetalFX Spatial; live
 @property (nonatomic) NSInteger antiAliasing;        // 0 Off, 1 SMAA, 2 FXAA; live
+@property (nonatomic) BOOL showFPSCounter;           // live HUD badge in top-left corner
 // What this session actually started with. renderScalePct differing from it means a restart
 // is pending.
 @property (nonatomic, readonly) NSInteger launchRenderScalePct;

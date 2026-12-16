@@ -2707,6 +2707,7 @@ int main(void) {
         call_papyrus(&cpu, "JValue", "release", 0, 1, (uint32_t[1]){ make_vm_val_int(jmap_id) }, res);
         assert(G32(res + 4u) == 0u);
 
+#ifdef SKSE_ENABLE_RACEMENU
         /* 8. RaceMenu NiOverride & CharGen Papyrus + Scaleform Plugins + ExtraData + .jslot + Cosave */
         {
             /* 8a. Plugin versions & aliases */
@@ -3038,6 +3039,7 @@ int main(void) {
                          (uint32_t[5]){ player_val, make_vm_val_bool(0), make_vm_val_bool(1), node_head, make_vm_val_str("unit_xf") }, res);
             { float f = 0.0f; uint32_t b = G32(res + 4u); memcpy(&f, &b, 4); assert(fabsf(f - 1.25f) < 1e-4f); }
         }
+#endif
 
         if (prev_root2[0]) setenv("SKYRIM_ROOT", prev_root2, 1); else unsetenv("SKYRIM_ROOT");
         {

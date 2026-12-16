@@ -17,6 +17,8 @@ unsigned fnv_client_height(void);
 
 void fnv_display_set_refresh(int hz);
 int fnv_display_refresh(void);
+void fnv_display_record_fps(float fps);
+float fnv_current_fps(void);
 
 // upscaler: 0 = Bilinear, 1 = MetalFX Spatial.  aa: 0 = Off, 1 = SMAA, 2 = FXAA.
 void fnv_graphics_configure(int upscaler, int aa);

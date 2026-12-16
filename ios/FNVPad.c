@@ -124,12 +124,20 @@ void fnv_pad_snapshot(FNVPadState *state) {
     pthread_mutex_unlock(&lock);
 }
 
-void fnv_pad_reset(void) {
+void fnv_pad_reset_touch(void) {
     fnv_move(0, 0);
     pthread_mutex_lock(&lock);
-    if (buttons || triggers[0] || triggers[1]) {
-        buttons = 0; triggers[0] = triggers[1] = 0; packet++;
+    if (buttons || triggers[0] || triggers[1] || look_x || look_y) {
+        buttons = 0; triggers[0] = triggers[1] = 0;
+        look_x = 0; look_y = 0; look_ns = 0;
+        packet++;
     }
+    pthread_mutex_unlock(&lock);
+}
+
+void fnv_pad_reset(void) {
+    fnv_pad_reset_touch();
+    pthread_mutex_lock(&lock);
     uint32_t next_pkt = physical.packet + 1;
     memset(&physical, 0, sizeof physical);
     physical.packet = next_pkt;

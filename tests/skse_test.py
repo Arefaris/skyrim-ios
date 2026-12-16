@@ -63,7 +63,11 @@ def test_hook_injector():
 def test_c_runtime():
     host_dir = ROOT / 'upstream/recomp/host'
     skse_dir = host_dir / 'skse'
-    sources = [ROOT / 'tests/skse_test.c'] + sorted(skse_dir.glob('*.c')) + [ROOT / 'upstream/recomp/rt_dispatch.c']
+    skse_sources = sorted(
+        f for f in skse_dir.glob('*.c')
+        if f.name not in ('skse_plugin_nioverride.c', 'skse_plugin_chargen.c')
+    )
+    sources = [ROOT / 'tests/skse_test.c'] + skse_sources + [ROOT / 'upstream/recomp/rt_dispatch.c']
     with tempfile.TemporaryDirectory() as td:
         exe = Path(td) / 'skse_test'
         cmd = [

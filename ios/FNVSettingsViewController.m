@@ -420,6 +420,14 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
                 : @"Applies immediately. Runs on the game's internal image, before it is scaled up. SMAA makes more passes per frame than FXAA.";
         }];
 
+    FNVRow *fps = [self segmentsTitled:@"FPS counter"
+        options:@[@"Off", @"On"] values:@[@0, @1]
+        get:^double{ return s.showFPSCounter ? 1.0 : 0.0; }
+        set:^(double v){ s.showFPSCounter = (v != 0.0); }
+        note:^NSString *{
+            return @"Shows a live frame rate badge in the top-left corner while playing.";
+        }];
+
     NSMutableArray<NSString *> *titles = [NSMutableArray array], *footers = [NSMutableArray array];
     NSMutableArray<NSArray<FNVRow *> *> *sections = [NSMutableArray array];
     void (^add)(NSString *, NSArray<FNVRow *> *, NSString *) = ^(NSString *t, NSArray<FNVRow *> *r, NSString *f) {
@@ -455,7 +463,7 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
             : @"");
         if (detail.count)
             add(@"Detail", detail, @"Anti-aliasing is set under Rendering; the anti-aliasing lines in the preset files are not used.");
-        add(@"Rendering", @[scale, up, aa], @"Render scale is written to SkyrimPrefs.ini when you tap Play. Upscaler and anti-aliasing can also be adjusted in-game.");
+        add(@"Rendering", @[scale, up, aa, fps], @"Render scale is written to SkyrimPrefs.ini when you tap Play. Upscaler, anti-aliasing and FPS counter can also be adjusted in-game.");
 
         FNVRow *cloudLimit = [self segmentsTitled:@"Saves to sync"
             options:@[@"Auto + 3", @"Auto + 5", @"Auto + 10", @"All"]
@@ -564,8 +572,8 @@ static NSString *Pending(NSString *plain, BOOL changed, NSString *runningWith) {
         reset.kind = FNVRowAction; reset.title = @"Reset Settings to Defaults"; reset.destructive = YES;
         reset.action = ^{ [weak confirmReset]; };
 
-        add(@"Rendering", @[up, aa],
-            @"Upscaler and anti-aliasing apply at once. Quality presets, texture detail, shadows, draw distances and render scale are configured in the launcher before starting the game.");
+        add(@"Rendering", @[up, aa, fps],
+            @"Upscaler, anti-aliasing and FPS counter apply at once. Quality presets, texture detail, shadows, draw distances and render scale are configured in the launcher before starting the game.");
         add(@"On-screen controls", @[vis, size, opacity, look, radius], @"");
         add(@"Layout", @[edit], @"Move, resize or hide individual buttons, separately for play and for menus.");
         add(@"", @[reset],

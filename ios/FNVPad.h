@@ -26,3 +26,4 @@ int fnv_pad_connected(void);
 int fnv_analog_enabled(void);
 void fnv_pad_snapshot(FNVPadState *state);
 void fnv_pad_reset(void);
+void fnv_pad_reset_touch(void);

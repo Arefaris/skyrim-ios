@@ -37,6 +37,7 @@
     int _textSeen;            // the last reading of that count, 2 until there has been one: for the log
     BOOL _raiseFailLogged;    // one line per field that could not get the keyboard, not one per retry
     BOOL _weaponDrawn;
+    BOOL _raceSexOpen;
     uint8_t _gameMode;        // 0 while playing; otherwise FNVModeMenu or FNVModeFrontend
     uint32_t _latched;        // bit per control: toggle buttons that are currently on
     uint8_t _pendingMode; int _pendingTicks;   // see onTick: the overlay settles before it switches
@@ -148,19 +149,22 @@ static const CGFloat kLookDeadZone = 7.0;
     }
     CGFloat s = MAX(0.6, MIN(1.6, self.controlScale));
     FNVLayoutSpace space = { UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets), img, s, self.movementRadius };
+    BOOL hideAll = _controlsHidden;
 
     for (FNVControlView *v in _controls) {
         const FNVControl *c = &kFNVControls[v.index];
         if (c->kind == FNVControlStick) { v.hidden = YES; continue; }   // the ring below is its view
         uint8_t mode = _gameMode ? _gameMode : (_weaponDrawn ? FNVModeDrawn : FNVModeSheathed);
-        v.hidden = !(c->modes & mode);
+        v.hidden = hideAll || !(c->modes & mode);
         if (c->kind == FNVControlPrimary)
             v.caption.text = _gameMode ? @"Accept" : (_weaponDrawn ? @"Attack" : @"Interact");
         else if (c->mask == 0x2000 && c->kind == FNVControlButton)
             v.caption.text = (_gameMode & FNVModeDialogue) ? @"Exit"
                            : _gameMode ? @"Back" : @"Menu";
         else if (c->mask == 0x4000 && c->kind == FNVControlButton && (c->modes & FNVModePlay))
-            v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";   // the menu copy stays "X"
+            v.caption.text = _weaponDrawn ? @"Sheathe" : @"Draw";   // the menu copy stays "X" (or "Done" in RaceSex Menu)
+        else if (c->mask == 0x4000 && c->kind == FNVControlButton && !(c->modes & FNVModePlay))
+            v.caption.text = _raceSexOpen ? @"Done" : @"X";
         else if (c->kind == FNVControlTriggerLeft && c->fx == 0)
             v.caption.text = [self leftHandLabel];
         // Table position and size, then the player's overrides on top (FNVLayoutStore.h).
@@ -205,6 +209,16 @@ static const CGFloat kLookDeadZone = 7.0;
     if (!_moveTouch) _stickThumb.center = _moveOrigin;
     _stickThumb.layer.cornerRadius = 23;
     _stickRing.alpha = _stickThumb.alpha = self.controlOpacity;
+    _stickRing.hidden = _stickThumb.hidden = hideAll;
+}
+
+- (void)setControlsHidden:(BOOL)controlsHidden {
+    BOOL next = controlsHidden ? YES : NO;
+    if (next == _controlsHidden) return;
+    _controlsHidden = next;
+    self.userInteractionEnabled = !next;
+    if (next) [self resetTouches];
+    [self setNeedsLayout];
 }
 
 // ---- control hit testing -----------------------------------------------------------------
@@ -376,7 +390,7 @@ static const CGFloat kLookDeadZone = 7.0;
     _moveTouch = nil; _lookTouch = nil; _lookDeflect = CGVectorMake(0, 0);
     if (self.movementChanged) self.movementChanged(0, 0);
     if (self.lookChanged) self.lookChanged((float)_keyLook.dx, (float)_keyLook.dy);
-    fnv_pad_reset();
+    fnv_pad_reset_touch();
     [self setNeedsLayout];
 }
 
@@ -406,7 +420,18 @@ static const CGFloat kLookDeadZone = 7.0;
     int drawn = fnv_weapon_drawn();
     if (drawn >= 0 && (BOOL)drawn != _weaponDrawn) { _weaponDrawn = (BOOL)drawn; [self setNeedsLayout]; }
 
+    BOOL raceSex = fnv_racesex_open() == 1;
+    if (raceSex != _raceSexOpen) {
+        _raceSexOpen = raceSex;
+        fprintf(stderr, "[overlay] RaceSex Menu %s\n", raceSex ? "open" : "closed");
+        [self setNeedsLayout];
+    }
+
     int depth = fnv_menu_depth(), world = fnv_world_loaded();
+    if (raceSex) {
+        if (world < 1) world = 1;
+        if (depth < 1) depth = 1;
+    }
     if (depth >= 0 && world >= 0) {
         // Gameplay layout only when a world is up and nothing is holding input. On the main
         // menu the count dips to zero for a frame or two while the menu is being built, and
@@ -416,7 +441,7 @@ static const CGFloat kLookDeadZone = 7.0;
         // the controls used to swap to the menu set for the length of it and back afterwards.
         // fnv_load_screen() says when what holds input is a load and not a menu the player can
         // act in (load_screen.h has how), and while it does the layout stays exactly as it is.
-        int loading = fnv_load_screen(depth, world) == 1;
+        int loading = raceSex ? 0 : (fnv_load_screen(depth, world) == 1);
         // The Journal draws ~49 calls/frame once open, below FNV_LOAD_DRAWS (100), so
         // fnv_load_screen takes it for a doorway load and holds gameplay controls until the 15 s
         // timeout. When the player just tapped Journal, Menu or Wait from play, believe depth > 0
