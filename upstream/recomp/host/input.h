@@ -49,3 +49,5 @@ int fnv_dialogue_open(void);
 // 1 when MenuManager's menuTable has `menu_name` instantiated and open (flag 0x40), 0 otherwise.
 int fnv_menu_is_open(const char *menu_name);
 int fnv_racesex_open(void);
+int fnv_loading_menu_open(void);
+int fnv_interactive_menu_open(void);

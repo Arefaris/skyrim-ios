@@ -283,8 +283,83 @@ int fnv_menu_open(void) { int d = fnv_menu_depth(); return d > 0; }
 // The overlay needs this because the tab arrows stand for LT and RT, and only the journal has
 // top-level tabs for them to switch. The menu counter says how many menus are open, not which.
 #define FNV_JOURNAL_FLAG_DEFAULT 0x01b3911cu
+#define FNV_MENUMANAGER_PTR_DEFAULT 0x012E3548u
+
+static int fnv_guest_va_ok(uint32_t va, uint32_t size) {
+    return va >= 0x10000u && va < 0xF0000000u && size <= (0xF0000000u - va);
+}
+
+static int fnv_menu_table_info(uint32_t *out_cap, uint32_t *out_entries) {
+    if (!MEM || !host_image_base) return 0;
+    uint32_t mm = 0;
+    memcpy(&mm, MEM + host_image_base + (FNV_MENUMANAGER_PTR_DEFAULT - 0x400000u), 4);
+    if (!fnv_guest_va_ok(mm, 0xC0u)) return 0;
+    uint32_t cap = 0, entries = 0;
+    memcpy(&cap, MEM + mm + 0xA8u, 4);     // menuTable + 0x04
+    memcpy(&entries, MEM + mm + 0xBCu, 4); // menuTable + 0x18
+    if (cap == 0u || cap > 4096u || !fnv_guest_va_ok(entries, cap * 16u)) return 0;
+    if (out_cap) *out_cap = cap;
+    if (out_entries) *out_entries = entries;
+    return 1;
+}
+
+static int fnv_menu_manager_ready(void) {
+    return fnv_menu_table_info(NULL, NULL);
+}
+
+// Read-only scan of MenuManager::menuTable matching TESV 0x00A5CE90 (imenu != NULL && flags & 0x40).
+static int fnv_menu_any_open(const char * const *names, size_t count) {
+    uint32_t cap = 0, entries = 0;
+    if (!names || !count || !fnv_menu_table_info(&cap, &entries)) return 0;
+    for (uint32_t i = 0; i < cap; i++) {
+        uint32_t ent = entries + i * 16u;
+        uint32_t next = 0;
+        memcpy(&next, MEM + ent + 0x0Cu, 4);
+        if (next == 0u) continue;
+        uint32_t name_va = 0;
+        memcpy(&name_va, MEM + ent, 4);
+        if (!fnv_guest_va_ok(name_va, 64u)) continue;
+        const char *nm = (const char *)(MEM + name_va);
+        size_t nlen = strnlen(nm, 64u);
+        for (size_t k = 0; k < count; k++) {
+            size_t want_len = strlen(names[k]);
+            if (want_len >= 64u || nlen != want_len || strncasecmp(nm, names[k], want_len) != 0) continue;
+            uint32_t imenu = 0;
+            memcpy(&imenu, MEM + ent + 0x04u, 4);
+            if (fnv_guest_va_ok(imenu, 0x14u) && (MEM[imenu + 0x10u] & 0x40u) != 0u)
+                return 1;
+            break;
+        }
+    }
+    return 0;
+}
+
+int fnv_menu_is_open(const char *menu_name) {
+    if (!menu_name || !menu_name[0]) return 0;
+    return fnv_menu_any_open(&menu_name, 1u);
+}
+
+int fnv_racesex_open(void) {
+    return fnv_menu_is_open("RaceSex Menu");
+}
+
+int fnv_loading_menu_open(void) {
+    return fnv_menu_is_open("Loading Menu");
+}
+
+int fnv_interactive_menu_open(void) {
+    static const char * const kInteractiveMenus[] = {
+        "Journal Menu", "TweenMenu", "RaceSex Menu", "InventoryMenu",
+        "MagicMenu", "MapMenu", "StatsMenu", "Sleep/Wait Menu",
+        "ContainerMenu", "BarterMenu", "FavoritesMenu", "MessageBoxMenu",
+        "Book Menu", "Lockpicking Menu", "GiftMenu", "Training Menu",
+        "Crafting Menu", "Console",
+    };
+    return fnv_menu_any_open(kInteractiveMenus, sizeof kInteractiveMenus / sizeof kInteractiveMenus[0]);
+}
 
 int fnv_journal_open(void) {
+    if (fnv_menu_manager_ready()) return fnv_menu_is_open("Journal Menu");
     static uint32_t addr = 0;
     if (!addr) {
         const char *e = getenv("FNV_JOURNAL_FLAG");
@@ -334,46 +409,6 @@ int fnv_weapon_drawn(void) {
 // only consults it once a world is loaded and no menu is holding input, where the two cases
 // cannot be confused.
 #define FNV_DIALOGUE_FLAG_DEFAULT 0x01b3e438u
-#define FNV_MENUMANAGER_PTR_DEFAULT 0x012E3548u
-
-static int fnv_guest_va_ok(uint32_t va, uint32_t size) {
-    return va >= 0x10000u && va < 0xF0000000u && size <= (0xF0000000u - va);
-}
-
-// Read-only scan of MenuManager::menuTable matching TESV 0x00A5CE90 (imenu != NULL && flags & 0x40).
-int fnv_menu_is_open(const char *menu_name) {
-    if (!MEM || !host_image_base || !menu_name || !menu_name[0]) return 0;
-    uint32_t mm = 0;
-    memcpy(&mm, MEM + host_image_base + (FNV_MENUMANAGER_PTR_DEFAULT - 0x400000u), 4);
-    if (!fnv_guest_va_ok(mm, 0xC0u)) return 0;
-    uint32_t cap = 0, entries = 0;
-    memcpy(&cap, MEM + mm + 0xA8u, 4);     // menuTable + 0x04
-    memcpy(&entries, MEM + mm + 0xBCu, 4); // menuTable + 0x18
-    if (cap == 0u || cap > 4096u || !fnv_guest_va_ok(entries, cap * 16u)) return 0;
-    size_t want_len = strlen(menu_name);
-    if (want_len >= 64u) return 0;
-    for (uint32_t i = 0; i < cap; i++) {
-        uint32_t ent = entries + i * 16u;
-        uint32_t next = 0;
-        memcpy(&next, MEM + ent + 0x0Cu, 4);
-        if (next == 0u) continue;
-        uint32_t name_va = 0;
-        memcpy(&name_va, MEM + ent, 4);
-        if (!fnv_guest_va_ok(name_va, 64u)) continue;
-        const char *nm = (const char *)(MEM + name_va);
-        size_t nlen = strnlen(nm, 64u);
-        if (nlen != want_len || strncasecmp(nm, menu_name, want_len) != 0) continue;
-        uint32_t imenu = 0;
-        memcpy(&imenu, MEM + ent + 0x04u, 4);
-        if (!fnv_guest_va_ok(imenu, 0x14u)) return 0;
-        return (MEM[imenu + 0x10u] & 0x40u) != 0u ? 1 : 0;
-    }
-    return 0;
-}
-
-int fnv_racesex_open(void) {
-    return fnv_menu_is_open("RaceSex Menu");
-}
 
 int fnv_dialogue_open(void) {
     static uint32_t addr = 0;

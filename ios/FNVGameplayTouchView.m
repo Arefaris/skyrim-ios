@@ -441,11 +441,14 @@ static const CGFloat kLookDeadZone = 7.0;
         // the controls used to swap to the menu set for the length of it and back afterwards.
         // fnv_load_screen() says when what holds input is a load and not a menu the player can
         // act in (load_screen.h has how), and while it does the layout stays exactly as it is.
-        int loading = raceSex ? 0 : (fnv_load_screen(depth, world) == 1);
+        BOOL loadingMenu = fnv_loading_menu_open() == 1;
+        BOOL interactiveMenu = fnv_interactive_menu_open() == 1;
+        int loading = (raceSex || (!loadingMenu && interactiveMenu && depth > 0))
+            ? 0
+            : (fnv_load_screen(depth, world) == 1);
         // The Journal draws ~49 calls/frame once open, below FNV_LOAD_DRAWS (100), so
         // fnv_load_screen takes it for a doorway load and holds gameplay controls until the 15 s
-        // timeout. When the player just tapped Journal, Menu or Wait from play, believe depth > 0
-        // immediately so the controls switch right away while doorway loads stay held.
+        // timeout. Fallback for tests or unmapped MenuManager when the player just tapped a menu button.
         if (_menuRequestedAt > 0) {
             if (!world || _gameMode != 0 || CACurrentMediaTime() - _menuRequestedAt >= 1.5)
                 _menuRequestedAt = 0;

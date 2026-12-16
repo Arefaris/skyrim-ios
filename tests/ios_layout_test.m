@@ -39,6 +39,7 @@ void fnv_pad_trigger(int right, int down) { (void)right; (void)down; g_padCalls+
 void fnv_pad_reset(void) {}
 void fnv_pad_reset_touch(void) {}
 static int g_menuDepth = -1, g_worldLoaded = -1, g_journalOpen = -1, g_loadScreen = -1, g_raceSexOpen = 0;
+static int g_loadingMenu = 0, g_interactiveMenu = 0;
 void input_key(int dik, int down) { (void)dik; (void)down; }
 int fnv_menu_depth(void) { return g_menuDepth; }
 int fnv_world_loaded(void) { return g_worldLoaded; }
@@ -48,6 +49,8 @@ int fnv_dialogue_open(void) { return -1; }
 int fnv_text_input_wanted(void) { return -1; }
 int fnv_load_screen(int depth, int world) { (void)depth; (void)world; return g_loadScreen; }
 int fnv_racesex_open(void) { return g_raceSexOpen; }
+int fnv_loading_menu_open(void) { return g_loadingMenu; }
+int fnv_interactive_menu_open(void) { return g_interactiveMenu; }
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d  ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -1402,6 +1405,35 @@ static void TestRaceSexMenuAndControlsHidden(void) {
           "stick views stayed hidden after controlsHidden=NO");
 
     g_menuDepth = -1; g_worldLoaded = -1; g_journalOpen = -1; g_loadScreen = -1; g_raceSexOpen = 0;
+    g_loadingMenu = 0; g_interactiveMenu = 0;
+}
+
+static void TestGamepadMenuImmediate(void) {
+    FNVLayoutStore *st = FNVLayoutStore.shared; [st resetAll];
+    CGRect b = kScreens[0].b; UIEdgeInsets in = kScreens[0].in;
+    TestOverlay *v = OpenOverlay(b, in, 62);
+
+    // 1. Settle in gameplay.
+    g_worldLoaded = 1; g_menuDepth = 0; g_journalOpen = 0; g_loadScreen = 0;
+    g_raceSexOpen = 0; g_loadingMenu = 0; g_interactiveMenu = 0;
+    for (int t = 0; t < 4; t++) Call1(v, @"onTick", nil);
+    CHECK([Peek(v, @"_gameMode") unsignedCharValue] == 0 && !v.isMenuOpen, "setup gameplay");
+
+    // 2. Real loading screen (Loading Menu open, interactive menu closed) stays held even with depth=1.
+    g_menuDepth = 1; g_loadScreen = 1; g_loadingMenu = 1; g_interactiveMenu = 0;
+    for (int t = 0; t < 10; t++) Call1(v, @"onTick", nil);
+    CHECK([Peek(v, @"_gameMode") unsignedCharValue] == 0 && !v.isMenuOpen, "real Loading Menu should hold gameplay layout");
+
+    // 3. Journal opened via gamepad (no touch tap -> _menuRequestedAt == 0, low draws -> g_loadScreen == 1):
+    //    switches immediately and exposes isMenuOpen == YES so Settings button appears right away.
+    g_loadingMenu = 0; g_interactiveMenu = 1; g_journalOpen = 1;
+    for (int t = 0; t < 4; t++) Call1(v, @"onTick", nil);
+    CHECK([Peek(v, @"_gameMode") unsignedCharValue] == (FNVModeMenu | FNVModeJournal) && v.isMenuOpen,
+          "gamepad-opened Journal did not unlock menu/Settings immediately (mode=%d menuOpen=%d)",
+          [Peek(v, @"_gameMode") intValue], v.isMenuOpen);
+
+    g_menuDepth = -1; g_worldLoaded = -1; g_journalOpen = -1; g_loadScreen = -1;
+    g_raceSexOpen = 0; g_loadingMenu = 0; g_interactiveMenu = 0;
 }
 
 static NSString *Slurp(NSString *p) {
@@ -2677,6 +2709,7 @@ int main(void) {
         TestEditorMovesTheStick();
         TestJournalSwitchImmediate();
         TestRaceSexMenuAndControlsHidden();
+        TestGamepadMenuImmediate();
         TestRenderSizeMatchesDisplay();
         TestSettingsAndIni();
         TestGameGraphics();
